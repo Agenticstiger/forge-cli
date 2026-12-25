@@ -129,7 +129,7 @@ def build_driver(
 
     ``readable_paths`` is the operator's ``--readable-paths`` allowlist. It
     MUST be forwarded to the driver: the file-backed drivers gate
-    ``binding.location.path`` / ``attach`` / ``dbFile`` against it, and a
+    ``binding.location.path`` and the ``dbFile`` / ``attach`` of the binding against it, and a
     driver built without it silently reads any host path the served contract
     names. Callers that omit it get an unconfined driver, which is only
     correct for in-process/test construction.

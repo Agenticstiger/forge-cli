@@ -53,7 +53,10 @@ def _database(path: Path) -> Path:
 def _doctor(
     project: Path, location: Dict[str, Any], capsys: pytest.CaptureFixture[str], *flags: str
 ) -> Dict[str, Any]:
-    """The report, whose exit code is checked against its status."""
+    """The report, whose exit code is checked against its status. A file key that no schema has
+    in ``location`` is written under ``properties``."""
+    properties = {key: location[key] for key in ("dbFile", "attach") if key in location}
+    location = {key: value for key, value in location.items() if key not in properties}
     contract = {
         "fluidVersion": "0.7.6",
         "kind": "DataProduct",
@@ -68,6 +71,7 @@ def _doctor(
                     "platform": "local",
                     "format": "csv",
                     "location": {"table": "loans", **location},
+                    "properties": properties,
                 },
                 "contract": {"schema": [{"name": "loan_id", "type": "integer"}]},
             }
@@ -82,6 +86,11 @@ def _doctor(
     return report
 
 
+def _driver_load(report: Dict[str, Any]) -> Dict[str, Any]:
+    (check,) = (check for check in report["checks"] if check["name"] == "driver_load")
+    return check
+
+
 @pytest.mark.parametrize("key", ["path", "dbFile", "attach"])
 def test_a_file_elsewhere_is_refused_the_same_with_and_without_it(
     project: Path, outside: Path, capsys: pytest.CaptureFixture[str], key: str
@@ -91,8 +100,8 @@ def test_a_file_elsewhere_is_refused_the_same_with_and_without_it(
     without = _doctor(project, location, capsys)
     _database(file) if key != "path" else _file(file)
     assert _doctor(project, location, capsys) == without
-    (check,) = without["checks"]
-    assert check["name"] == "driver_load" and check["status"] == "fail"
+    check = _driver_load(without)
+    assert without["checks"][-1] == check and check["status"] == "fail"
     assert REFUSED in check["detail"]
 
 
@@ -101,7 +110,7 @@ def test_a_relative_path_out_of_the_project_is_refused(
 ) -> None:
     _file(outside / "loans.csv")
     report = _doctor(project, {"path": "../elsewhere/loans.csv"}, capsys)
-    assert REFUSED in report["checks"][0]["detail"]
+    assert REFUSED in report["checks"][-1]["detail"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a right most accounts lack")
@@ -112,7 +121,7 @@ def test_a_refused_link_is_named_and_not_where_it_leads(
     (project / "loans.csv").symlink_to(_file(outside / "members.csv"))
     declared = "loans.csv" if key == "path" else str(project / "loans.csv")
     report = _doctor(project, {key: [declared] if key == "attach" else declared}, capsys)
-    detail = report["checks"][0]["detail"]
+    detail = report["checks"][-1]["detail"]
     assert REFUSED in detail and "loans.csv" in detail
     assert "members" not in detail and "elsewhere" not in detail
 
@@ -121,7 +130,7 @@ def test_a_refused_path_is_named_as_it_is_spelled(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     report = _doctor(project, {"path": "../project/../elsewhere/loans.csv"}, capsys)
-    assert "/project/../project/../elsewhere/loans.csv is outside" in report["checks"][0]["detail"]
+    assert "/project/../project/../elsewhere/loans.csv is outside" in report["checks"][-1]["detail"]
 
 
 def test_a_file_of_the_project_is_read(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -141,4 +150,4 @@ def test_readable_paths_names_other_directories(
     assert _doctor(project, location, capsys, *flags)["status"] == "ok"
     _file(project / "loans.csv")
     only = _doctor(project, {"path": "loans.csv"}, capsys, "--readable-paths", str(outside))
-    assert REFUSED in only["checks"][0]["detail"], "it replaces the default"
+    assert REFUSED in only["checks"][-1]["detail"], "it replaces the default"

@@ -164,7 +164,7 @@ def test_the_row_filter_refusal_masks_a_url_password_in_the_expose_id(
     serve = _serve_refusing(
         tmp_path, monkeypatch, capsys, f"dues://svc:{PASSWORD}@host/dues", row_filters=True
     )
-    rc, err, started = serve()
+    rc, err, started = serve(checked=False)
     assert rc == 2 and started == []
     assert "rowFilters" in err
     assert PASSWORD not in err
@@ -178,7 +178,7 @@ def test_the_row_filter_refusal_masks_a_registered_secret_in_the_expose_id(
     secret_registered: None,
 ) -> None:
     serve = _serve_refusing(tmp_path, monkeypatch, capsys, f"{SECRET}:dues", row_filters=True)
-    rc, err, _ = serve()
+    rc, err, _ = serve(checked=False)
     assert rc == 2
     assert "rowFilters" in err
     assert SECRET not in err
@@ -191,7 +191,7 @@ def test_the_jurisdiction_refusal_masks_a_registered_secret(
     secret_registered: None,
 ) -> None:
     serve = _serve_refusing(tmp_path, monkeypatch, capsys, "dues", jurisdiction=SECRET)
-    rc, err, _ = serve()
+    rc, err, _ = serve(checked=False)
     assert rc == 2
     assert "sovereignty.jurisdiction" in err
     assert SECRET not in err
@@ -204,7 +204,7 @@ def test_the_tool_name_refusal_masks_a_registered_secret(
     secret_registered: None,
 ) -> None:
     serve = _serve_refusing(tmp_path, monkeypatch, capsys, "dues")
-    rc, err, _ = serve(deny_tools=SECRET)
+    rc, err, _ = serve(deny_tools=SECRET, checked=False)
     assert rc == 2
     assert "names no such tool" in err
     assert SECRET not in err

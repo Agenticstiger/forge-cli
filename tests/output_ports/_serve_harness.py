@@ -5,7 +5,9 @@
 
 :func:`serve_runner` sets the auth environment a start needs, replaces the stdio transport with a
 recorder, and returns a callable that runs the command's handler with the flags it is given and
-answers ``(exit code, stderr, [what the transport was started with])``.
+answers ``(exit code, stderr, [what the transport was started with])``. With ``checked=False`` a
+start goes past the check of the contract, for a test of a refusal behind it: each of those holds
+by itself, also for a contract that the check does not let through today.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ def serve_runner(
 
     monkeypatch.setattr("fluid_build.output_ports.mcp.run_stdio", _fake_run_stdio)
 
-    def _serve(transport: str = "stdio", **flags: Any):
+    def _serve(transport: str = "stdio", *, checked: bool = True, **flags: Any):
         values: Dict[str, Any] = {
             "contract": str(contract),
             "env": None,
@@ -62,7 +64,10 @@ def serve_runner(
         }
         values.update(flags)
         args = type("Args", (), values)()
-        rc = cli_module._run_serve(args, logging.getLogger("test"))
+        with monkeypatch.context() as patched:
+            if not checked:
+                patched.setattr(cli_module, "_contract_refusal", lambda *_, **__: None)
+            rc = cli_module._run_serve(args, logging.getLogger("test"))
         return rc, capsys.readouterr().err, started
 
     return _serve

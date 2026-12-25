@@ -70,7 +70,7 @@ def test_an_entry_not_stated_well_is_refused_before_the_transport_starts(
     serve, tmp_path, entry, named
 ):
     _bind(tmp_path, _consumers.with_listed([entry]) | {"exposes": _exposes(tmp_path)})
-    rc, err, started = serve(consumer="c", expose_id="dues")
+    rc, err, started = serve(consumer="c", expose_id="dues", checked=False)
     assert rc == 1
     assert "consumer_declaration_invalid" in err and "'c'" in err and named in err
     assert "consumer_unknown" not in err
@@ -80,7 +80,7 @@ def test_an_entry_not_stated_well_is_refused_before_the_transport_starts(
 @pytest.mark.parametrize("block", BAD_BLOCKS)
 def test_a_malformed_block_is_refused_as_malformed(serve, tmp_path, block):
     _bind(tmp_path, _consumers.with_listed(block) | {"exposes": _exposes(tmp_path)})
-    rc, err, started = serve(consumer="c", expose_id="dues")
+    rc, err, started = serve(consumer="c", expose_id="dues", checked=False)
     assert rc == 1
     assert "consumer_declaration_invalid" in err and "malformed" in err
     assert "consumer_unknown" not in err
@@ -90,7 +90,7 @@ def test_a_malformed_block_is_refused_as_malformed(serve, tmp_path, block):
 def test_the_misspelt_clearance_no_longer_serves_a_confidential_table(serve, tmp_path):
     entries = [{"name": "c", "type": "application", "clearence": "public"}]
     _bind(tmp_path, _consumers.with_listed(entries) | {"exposes": _exposes(tmp_path)})
-    rc, err, started = serve(consumer="c", expose_id="dues")
+    rc, err, started = serve(consumer="c", expose_id="dues", checked=False)
     assert rc == 1 and "clearence" in err
     assert started == []
 

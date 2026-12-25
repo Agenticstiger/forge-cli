@@ -354,14 +354,16 @@ def test_the_server_does_not_start_on_a_rule_it_cannot_apply(
         "metadata": {"layer": "Silver", "owner": {"team": "library"}},
         **_serve(tmp_path, []).contract,
     }
+    for column in contract["exposes"][0]["contract"]["schema"]:
+        column["type"] = "string"
     path = tmp_path / "contract.fluid.yaml"
 
-    def serve(with_policy: Dict[str, Any]) -> Any:
+    def serve(with_policy: Dict[str, Any], **how: bool) -> Any:
         contract["exposes"][0]["policy"] = with_policy
         path.write_text(yaml.safe_dump(contract), encoding="utf-8")
-        return serve_runner(tmp_path, monkeypatch, capsys, path)()
+        return serve_runner(tmp_path, monkeypatch, capsys, path)(**how)
 
-    code, err, started = serve(policy)
+    code, err, started = serve(policy, checked=False)
     assert (code, started) == (2, []) and said in err
     code, err, started = serve({"authz": {"columnRestrictions": [_restriction_on_card("deny")]}})
     assert code == 0 and len(started) == 1, err

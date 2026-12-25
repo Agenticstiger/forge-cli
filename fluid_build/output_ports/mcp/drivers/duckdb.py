@@ -20,10 +20,11 @@ Connection model:
 * If ``binding.location.path`` is set, opens that file (read-only).
 * Else opens an in-memory database — used by tests to load CSV
   fixtures and serve them as exposes.
-* The optional ``binding.location.attach`` list can carry additional
-  files to attach (e.g. a parquet manifest); each entry must be a
-  string filesystem path that resolves under the server's
-  ``readable_paths`` allowlist.
+* If ``binding.properties.dbFile`` is set, opens that DuckDB database
+  file (read-only).
+* The optional ``binding.properties.attach`` list is checked and not used
+  yet; each entry must be a string filesystem path that resolves under
+  the server's ``readable_paths`` allowlist.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from fluid_build.providers._sql_safety import (
 )
 
 from .._circuit import engine_work
+from .._expose_utils import driver_setting
 from .base import (
     DriverDescriptor,
     EngineDriver,
@@ -57,10 +59,11 @@ class DuckDBDriver(EngineDriver):
     back to ``:memory:`` otherwise. Tables are referenced by their
     ``binding.location.table`` field, validated as a SQL identifier.
 
-    ``binding.location.dbFile`` optionally names a DuckDB database file
+    ``binding.properties.dbFile`` optionally names a DuckDB database file
     to open directly (``:memory:`` for an in-memory database). Like
     ``path`` and ``attach`` it is confined to ``--readable-paths`` when
-    that allowlist is configured.
+    that allowlist is configured. (``driver_setting`` reads both also from
+    ``binding.location``, where no schema allows them.)
     """
 
     name = "duckdb"
@@ -97,15 +100,12 @@ class DuckDBDriver(EngineDriver):
         path_raw = location.get("path")
         self._path: Optional[Path] = None
         if isinstance(path_raw, str) and path_raw:
-            candidate = Path(path_raw).expanduser().resolve()
-            if readable_paths and not _path_is_under(candidate, readable_paths):
-                raise UnsupportedBindingError(
-                    f"binding.location.path {_as_declared(path_raw)} is outside --readable-paths"
-                )
-            self._path = candidate
-        attach_paths_raw = location.get("attach") or []
+            self._path = _readable(path_raw, "binding.location.path", readable_paths)
+        attach_raw, attach_at = driver_setting(expose, "attach")
+        if attach_raw is not None and not isinstance(attach_raw, (list, tuple)):
+            raise UnsupportedBindingError(f"{attach_at} must be a list of paths")
         self._attach: Tuple[Path, ...] = tuple(
-            self._resolve_attach_path(item, readable_paths) for item in attach_paths_raw
+            self._resolve_attach_path(item, attach_at, readable_paths) for item in attach_raw or ()
         )
         # ``dbFile`` names a DuckDB database file to open directly. Like
         # ``path`` and ``attach`` it is a filesystem reference and MUST be held
@@ -114,15 +114,12 @@ class DuckDBDriver(EngineDriver):
         # bypassing the confinement an operator set (``read_only=True`` stops
         # writes, not reads). The literal ``:memory:`` sentinel is not a file
         # and is passed through; anything else resolves + is allowlist-gated.
-        db_file_raw = location.get("dbFile")
+        db_file_raw, db_file_at = driver_setting(expose, "dbFile")
+        if db_file_raw is not None and not isinstance(db_file_raw, str):
+            raise UnsupportedBindingError(f"{db_file_at} must be a path")
         self._db_file: Optional[Path] = None
-        if isinstance(db_file_raw, str) and db_file_raw and db_file_raw != ":memory:":
-            candidate = Path(db_file_raw).expanduser().resolve()
-            if readable_paths and not _path_is_under(candidate, readable_paths):
-                raise UnsupportedBindingError(
-                    f"binding.location.dbFile {_as_declared(db_file_raw)} is outside --readable-paths"
-                )
-            self._db_file = candidate
+        if db_file_raw and db_file_raw != ":memory:":
+            self._db_file = _readable(db_file_raw, db_file_at, readable_paths)
         self._connection = None  # lazy
         # The other exposes of the contract an as-of relationship of this expose reaches,
         # prepared once (related_table_reference), and why one cannot be read here.
@@ -388,15 +385,21 @@ class DuckDBDriver(EngineDriver):
         # driver narrow.
 
     @staticmethod
-    def _resolve_attach_path(item: Any, readable_paths: Tuple[Path, ...]) -> Path:
+    def _resolve_attach_path(item: Any, where: str, readable_paths: Tuple[Path, ...]) -> Path:
         if not isinstance(item, str) or not item:
             raise UnsupportedBindingError("attach entries must be non-empty strings")
-        candidate = Path(item).expanduser().resolve()
-        if readable_paths and not _path_is_under(candidate, readable_paths):
-            raise UnsupportedBindingError(
-                f"attach path {_as_declared(item)} is outside --readable-paths"
-            )
-        return candidate
+        return _readable(item, where, readable_paths)
+
+
+def _readable(declared: str, where: str, readable_paths: Tuple[Path, ...]) -> Path:
+    """The file ``declared`` names, links followed; refused outside ``readable_paths``. Every file
+    of a binding goes through here, wherever the contract names it (``where``)."""
+    found = Path(declared).expanduser().resolve()
+    if readable_paths and not _path_is_under(found, readable_paths):
+        raise UnsupportedBindingError(
+            f"{where} {_as_declared(declared)} is outside --readable-paths"
+        )
+    return found
 
 
 def _as_declared(path: str) -> str:

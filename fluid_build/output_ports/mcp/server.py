@@ -282,7 +282,7 @@ class SessionState:
                     logger=self.logger,
                     # The ``--readable-paths`` allowlist lives on the policy and
                     # MUST reach the driver: the file-backed drivers gate
-                    # ``binding.location.path`` / ``attach`` / ``dbFile`` against
+                    # the files a binding names (``path``, ``dbFile``, ``attach``) against
                     # it. Omitting it here left the sandbox unarmed — a served
                     # contract could point ``path`` at any host file and the
                     # ``sample`` / ``query`` tools returned its contents.
