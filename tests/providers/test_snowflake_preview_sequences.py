@@ -209,8 +209,8 @@ def _grant_on_the_copy_since_the_clone() -> Tuple[FakeSession, Dict[str, Any]]:
     session = account.session()
     function = {
         "privilege": "USAGE",
-        "granted_on": "FUNCTION",
-        "name": f"{P}.LENDING.SHELF_OF(NUMBER)",
+        "granted_on": "MODEL",
+        "name": f"{P}.LENDING.FORECAST",
     }
 
     def clone(sql: str) -> None:

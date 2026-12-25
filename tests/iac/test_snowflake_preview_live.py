@@ -6,7 +6,9 @@
 A library's loans table is applied with ``fluid apply`` (a mask and a row filter for a reviewer
 role, reader grants for it and for another role). Then ``fluid preview create`` clones it:
 
-* the preview is TRANSIENT, retention 0 and tagged; no copied grant is left on it; the reviewer
+* the preview is TRANSIENT, retention 0 and tagged; no copied grant is left on it, on a table, a
+  function, a procedure, a semantic view, a stage or another object, one its holder passed on
+  included, and the source keeps them all; the reviewer
   reads exactly what it reads on the source (masked, filtered), the other source reader reads
   nothing, and a reviewer with no access to the source reads nothing either;
 * ``fluid preview destroy`` refuses an untagged look-alike database and leaves it;
@@ -216,6 +218,88 @@ def governance(sf_connection: Any) -> Iterator[str]:
             cur.execute(f"DROP DATABASE IF EXISTS {_q(name)}")
 
 
+#: More objects of the product, on each of which another reader of the source holds a grant: the
+#: kind, its name, what makes it, and the privilege.
+_OTHERS = (
+    ("TABLE", "RETURNS", "TABLE {}.RETURNS (ID NUMBER)", "SELECT"),
+    ("VIEW", "RETURNS_V", "VIEW {0}.RETURNS_V AS SELECT ID FROM {0}.RETURNS", "SELECT"),
+    (
+        "PROCEDURE",
+        "CLOSE_YEAR(NUMBER)",
+        "PROCEDURE {}.CLOSE_YEAR(Y NUMBER) RETURNS NUMBER LANGUAGE SQL AS 'BEGIN RETURN 1; END'",
+        "USAGE",
+    ),
+    (
+        "FUNCTION",
+        "SHELF_OF(NUMBER, VARCHAR)",
+        "FUNCTION {}.SHELF_OF(N NUMBER, B VARCHAR DEFAULT 'N') RETURNS NUMBER AS 'N'",
+        "USAGE",
+    ),
+    ("FUNCTION", '"odd name"()', "FUNCTION {}.\"odd name\"() RETURNS NUMBER AS '1'", "USAGE"),
+    (
+        "SEMANTIC VIEW",
+        "MODEL",
+        'SEMANTIC VIEW {0}.MODEL TABLES ("R" AS {0}.RETURNS PRIMARY KEY ("ID")) METRICS ("R"."TOTAL" AS SUM("ID"))',
+        "SELECT",
+    ),
+    (
+        "STAGE",
+        "OPEN_DATA",
+        "STAGE {}.OPEN_DATA URL = 's3://snowflake-docs/tutorials/dataloading/'",
+        "USAGE",
+    ),
+    ("SEQUENCE", "IDS", "SEQUENCE {}.IDS", "USAGE"),
+    ("FILE FORMAT", "CSV_IN", "FILE FORMAT {}.CSV_IN TYPE = CSV", "USAGE"),
+    ("TAG", "SHELF", "TAG {}.SHELF", "APPLY"),
+    (
+        "TASK",
+        "NIGHTLY",
+        "TASK {}.NIGHTLY WAREHOUSE = {wh} SCHEDULE = '1440 MINUTE' AS SELECT 1",
+        "MONITOR",
+    ),
+)
+#: The kinds whose holder passes the grant on to a third role. That one is no reviewer role:
+#: create would find a reviewer's grants by its own list as well.
+_PASSED_ON = ("TABLE", "VIEW", "PROCEDURE")
+#: Snowflake's error for a grant on a task whose owner may not run one.
+_NO_EXECUTE_TASK = 91089
+
+
+def _held_on(cur: Any, kind: str, name: str) -> List[str]:
+    """The roles that hold more than ownership on an object."""
+    cur.execute(f"SHOW GRANTS ON {kind} {name}")
+    cols = [d[0] for d in cur.description]
+    rows = [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+    assert any(r["privilege"] == "OWNERSHIP" for r in rows), (kind, name, rows)
+    return sorted(str(r["grantee_name"]) for r in rows if r["privilege"] != "OWNERSHIP")
+
+
+def _grant_others(
+    cur: Any, home: str, roles: Dict[str, str], warehouse: str
+) -> Dict[Any, List[str]]:
+    """Make :data:`_OTHERS` in the source and grant on each: ``(kind, name)`` to its holders."""
+    import snowflake.connector
+
+    held: Dict[Any, List[str]] = {}
+    for kind, name, made_by, privilege in _OTHERS:
+        cur.execute(f"CREATE {made_by.format(home, wh=_q(warehouse))}")
+        grant = f"GRANT {privilege} ON {kind} {home}.{name} TO ROLE "
+        option = " WITH GRANT OPTION" if kind in _PASSED_ON else ""
+        try:
+            cur.execute(f"{grant}{_q(roles['OTHER'])}{option}")
+        except snowflake.connector.errors.ProgrammingError as exc:
+            assert (kind, exc.errno) == ("TASK", _NO_EXECUTE_TASK), exc
+            print("left out: the role may not grant on a task")
+            continue
+        if kind in _PASSED_ON:
+            passed = _as_role(roles["OTHER"], warehouse, f"{grant}{_q(roles['OWNER'])}")
+            assert passed is not None, f"{kind} not passed on"
+        holders = [roles["OTHER"], *([roles["OWNER"]] if kind in _PASSED_ON else [])]
+        held[kind, name] = sorted(holders)
+        assert _held_on(cur, kind, f"{home}.{name}") == held[kind, name]
+    return held
+
+
 def _drop(cur: Any, name: str, gov: str) -> None:
     """Teardown: drop ``name``, the masks of ``gov`` off its tags first."""
     with contextlib.suppress(Exception):
@@ -268,6 +352,15 @@ def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
         cur.execute(f"CREATE TAG {home}.LEVEL")
         cur.execute(f"ALTER TAG {home}.LEVEL SET MASKING POLICY {mask}")
         cur.execute(f"CREATE TABLE {home}.SHELVES (CODE VARCHAR WITH TAG ({home}.LEVEL = 'high'))")
+        others = _grant_others(cur, home, roles, warehouse)
+        # A dynamic table the reviewer reads as well: Snowflake wants it named as one.
+        cur.execute(
+            f"CREATE DYNAMIC TABLE {home}.NEWEST TARGET_LAG = '1 day' WAREHOUSE = {_q(warehouse)} "
+            f"INITIALIZE = ON_SCHEDULE AS SELECT ID FROM {home}.RETURNS"
+        )
+        for role in (roles["OTHER"], roles["REVIEW"]):
+            cur.execute(f"GRANT SELECT ON DYNAMIC TABLE {home}.NEWEST TO ROLE {_q(role)}")
+        cur.execute(f"GRANT MONITOR ON DYNAMIC TABLE {home}.NEWEST TO ROLE {_q(roles['OTHER'])}")
         made = _fluid(
             tmp_path,
             "preview",
@@ -300,7 +393,17 @@ def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
             f"SELECT GRANTEE, PRIVILEGE_TYPE, TABLE_NAME FROM {_q(preview)}.INFORMATION_SCHEMA.TABLE_PRIVILEGES "
             "WHERE PRIVILEGE_TYPE <> 'OWNERSHIP'"
         ).fetchall()
-        assert sorted(privileges) == [(roles["REVIEW"], "SELECT", _TABLE)], privileges
+        assert sorted(privileges) == [
+            (roles["REVIEW"], "SELECT", table) for table in (_TABLE, "NEWEST")
+        ], privileges
+        copied = f"{_q(preview)}.{_q(_SCHEMA)}.NEWEST"
+        assert _held_on(cur, "DYNAMIC TABLE", copied) == [roles["REVIEW"]]
+        print("create took", record["seconds"], "seconds, objects", len(others) + 3)
+
+        assert record["notes"] == [], record["notes"]
+        for (kind, name), holders in others.items():
+            assert _held_on(cur, kind, f"{_q(preview)}.{_q(_SCHEMA)}.{name}") == [], (kind, name)
+            assert _held_on(cur, kind, f"{home}.{name}") == holders, (kind, name)
 
         read = f"SELECT LOAN_ID, MEMBER_EMAIL, BRANCH FROM {{db}}.{_q(_SCHEMA)}.{_q(_TABLE)} ORDER BY 1"
         on_source = _as_role(roles["REVIEW"], warehouse, read.format(db=_q(live_db)))

@@ -230,7 +230,7 @@ class Snowflake:
             {"table_schema": "LENDING", "table_name": "LOANS", "table_type": "BASE TABLE"}
         ]
         self.preview_made = False
-        self.copied: Rows = copy.deepcopy(copied or [])  # TABLE_PRIVILEGES rows but ownership
+        self.copied: Rows = copy.deepcopy(copied or [])  # grants on its tables but ownership
         self.on_preview: Rows = []  # SHOW GRANTS ON DATABASE / SCHEMA rows but ownership
         self.closures: Dict[str, Rows] = {"DEPLOY": [], "PUBLIC": [], "REVIEW": [], "OTHER": []}
         self.source_grants: Dict[str, Rows] = {}
@@ -247,9 +247,9 @@ class Snowflake:
         if sql.startswith("CREATE TRANSIENT DATABASE"):
             self.preview_made = True
         if sql.startswith("REVOKE"):
-            found = re.match(r'REVOKE (\w+) ON (.+?) (\S+) FROM ROLE "?([^"]+)"?$', sql)
+            found = re.match(r'REVOKE (\w+) ON (.+?) (\S+) FROM ROLE "?([^" ]+)"?( CASCADE)?$', sql)
             if found:
-                privilege, on, name, holder = found.groups()
+                privilege, on, name, holder, _cascade = found.groups()
                 plain = name.replace('"', "")
                 self.copied = [
                     r
@@ -308,6 +308,17 @@ class Snowflake:
                 on = "DATABASE" if target == P else "SCHEMA"
                 return [_owner(target, on)] + [
                     dict(r) for r in self.on_preview if r.get("on") == on
+                ]
+            if re.match(r"\w+__PR_7\.", target):
+                kept = [_owner(target, "OBJECT")]
+                if not re.match(
+                    r"SHOW GRANTS ON (DYNAMIC |EXTERNAL |EVENT |MATERIALIZED )?(TABLE|VIEW)", sql
+                ):
+                    return kept
+                return kept + [
+                    _grant(r["privilege_type"], r["grantee"])
+                    for r in self.copied
+                    if target.endswith("." + r["table_name"])
                 ]
             return copy.deepcopy(self.source_grants.get(target, []))
 
@@ -386,6 +397,10 @@ class Snowflake:
             (r"TAG_REFERENCES\(", tag_refs),
             (r"GET_DDL\(", definition),
             (r"SHOW (MASKING|ROW ACCESS) POLICIES", []),
+            (
+                r"SHOW (STAGES|SEQUENCES|FILE FORMATS|STREAMS|TASKS|ALERTS|PIPES|SECRETS) IN SCHEMA",
+                [],
+            ),
             (r"SHOW EXTERNAL FUNCTIONS", []),
             (r"SHOW USER (FUNCTIONS|PROCEDURES)", []),
             (r"SYSTEM\$GET_TAG", lambda sql: [{"value": _tag_of(sql)}]),
@@ -467,8 +482,8 @@ def _held(account: Snowflake) -> List[str]:
 #: reviewer's roles stops at it.
 ODD_NAME = {
     "privilege": "USAGE",
-    "granted_on": "FUNCTION",
-    "name": f'{P}.LENDING."odd name"(NUMBER)',
+    "granted_on": "MODEL",
+    "name": f'{P}.LENDING."odd name"',
 }
 
 
@@ -487,7 +502,7 @@ class TestCreate:
             '"LIBRARY"."LENDING"."FLUID_PREVIEW_EXPIRES_AT" = \'2026-12-25T09:00:00Z\')',
             f'CREATE SCHEMA "{P}"."LENDING" CLONE "LIBRARY"."LENDING"',
             f'ALTER SCHEMA "{P}"."LENDING" SET DATA_RETENTION_TIME_IN_DAYS = 0',
-            f'REVOKE SELECT ON TABLE "{P}"."LENDING"."LOANS" FROM ROLE "ANALYST"',
+            f'REVOKE SELECT ON TABLE "{P}"."LENDING"."LOANS" FROM ROLE "ANALYST" CASCADE',
         ]
         assert not any(s.startswith("GRANT") for s in session.executed)
         record = result.record
@@ -591,7 +606,7 @@ class TestCreate:
             s.startswith(f'ALTER DATABASE "{P}" SET TAG') and "2026-12-25T09:00:00Z" in s
             for s in session.executed
         )
-        assert f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "OLD_REVIEW"' in session.executed
+        assert f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "OLD_REVIEW" CASCADE' in session.executed
 
     def test_reuse_of_a_database_that_is_not_a_preview_is_refused(self) -> None:
         account = Snowflake()
@@ -625,7 +640,7 @@ class TestCreate:
     def test_an_object_whose_ownership_the_role_cannot_see_fails_closed(self) -> None:
         account = Snowflake()
         session = account.session()
-        session.answers.insert(0, (r"TABLE_PRIVILEGES", []))
+        session.answers.insert(0, (rf'SHOW GRANTS ON TABLE "{P}"', []))
         with pytest.raises(sp.PrivacyFailed) as caught:
             _create(session)
         assert "cannot see who owns" in caught.value.record.notes[0]
@@ -656,9 +671,10 @@ class TestCreate:
             _create(session, reviewer_roles=("REVIEW",))
         assert "INTRUDER" in caught.value.record.notes[0]
         assert caught.value.not_private == () and _held(account) == []
-        assert f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "INTRUDER"' in session.executed
+        assert f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "INTRUDER" CASCADE' in session.executed
         assert (
-            f'REVOKE SELECT ON TABLE "{P}"."LENDING"."LOANS" FROM ROLE "REVIEW"' in session.executed
+            f'REVOKE SELECT ON TABLE "{P}"."LENDING"."LOANS" FROM ROLE "REVIEW" CASCADE'
+            in session.executed
         )
 
     def test_at_must_be_a_utc_time(self) -> None:
@@ -796,7 +812,7 @@ class TestReviewers:
         session = account.session()
         result = _create(session, reviewer_roles=("REVIEW",))
         assert not [s for s in session.executed if s.startswith("GRANT SELECT")]
-        assert any("cannot confirm to match their source" in w for w in result.warnings)
+        assert any("Reviewers get no SELECT on these objects" in w for w in result.warnings)
         assert result.record.reviewer_grants == ()
 
     def test_a_copy_with_every_policy_of_its_source_is_granted(self) -> None:
@@ -811,14 +827,14 @@ class TestReviewers:
     def test_a_copied_grant_a_reviewer_holds_on_any_preview_object_is_revoked(self) -> None:
         function = {
             "privilege": "USAGE",
-            "granted_on": "FUNCTION",
-            "name": f"{P}.LENDING.SHELF_OF(NUMBER)",
+            "granted_on": "MODEL",
+            "name": f"{P}.LENDING.FORECAST",
         }
         account = self._account({}, {"REVIEW": [function]})
         session = account.session()
         _create(session, reviewer_roles=("REVIEW",))
         assert (
-            f'REVOKE USAGE ON FUNCTION {P}.LENDING.SHELF_OF(NUMBER) FROM ROLE "REVIEW"'
+            f'REVOKE USAGE ON MODEL {P}.LENDING.FORECAST FROM ROLE "REVIEW" CASCADE'
             in session.executed
         )
 
@@ -983,8 +999,8 @@ class TestRevokingAgain:
         failure = self._reuse(session)
         assert _held(account) == []
         assert [s for s in session.executed if s.startswith("REVOKE")][:2] == [
-            f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "REVIEW"',
-            f'REVOKE USAGE ON SCHEMA "{P}"."LENDING" FROM ROLE "REVIEW"',
+            f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "REVIEW" CASCADE',
+            f'REVOKE USAGE ON SCHEMA "{P}"."LENDING" FROM ROLE "REVIEW" CASCADE',
         ]
         # The grant on the odd name is still there, so nothing says the preview is private.
         assert failure.not_private == (P,)
@@ -992,11 +1008,12 @@ class TestRevokingAgain:
 
     def test_a_read_that_fails_stops_no_revoke_and_is_not_read_as_nothing_left(self) -> None:
         account = _shared()
-        account.extra.append((r"TABLE_PRIVILEGES", RuntimeError("no active warehouse")))
+        lost = RuntimeError("connection reset")
+        account.extra.append((rf'SHOW GRANTS ON TABLE "{P}"', lost))
         failure = self._reuse(account.session())
         assert _held(account) == ["ANALYST SELECT LOANS", "REVIEW SELECT LOANS"]
         assert failure.not_private == (P,)
-        assert "cannot be read back: no active warehouse" in failure.record.notes[-1]
+        assert "cannot be read back: connection reset" in failure.record.notes[-1]
 
     def test_a_read_back_that_fails_never_counts_as_one_that_found_nothing(self) -> None:
         account = _shared()
@@ -1185,8 +1202,8 @@ class TestCreateAfterTheClone:
         session = account.session()
         function = {
             "privilege": "USAGE",
-            "granted_on": "FUNCTION",
-            "name": f"{P}.LENDING.SHELF_OF(NUMBER)",
+            "granted_on": "MODEL",
+            "name": f"{P}.LENDING.FORECAST",
         }
 
         def clone(sql: str) -> None:
@@ -1198,11 +1215,11 @@ class TestCreateAfterTheClone:
         result = _create(session, reviewer_roles=("REVIEW",))
         assert result.record.privacy == "done"
         assert (
-            f'REVOKE USAGE ON FUNCTION {P}.LENDING.SHELF_OF(NUMBER) FROM ROLE "REVIEW"'
+            f'REVOKE USAGE ON MODEL {P}.LENDING.FORECAST FROM ROLE "REVIEW" CASCADE'
             in session.executed
         )
         assert (
-            f'REVOKE USAGE ON FUNCTION {P}.LENDING.SHELF_OF(NUMBER) FROM ROLE "PUBLIC"'
+            f'REVOKE USAGE ON MODEL {P}.LENDING.FORECAST FROM ROLE "PUBLIC" CASCADE'
             in session.executed
         )
 
@@ -1257,7 +1274,7 @@ class TestCreateAfterTheClone:
             )
         assert told == [] and _held(account) == []
         assert [r.privacy for r in records if r] == ["pending", "failed"]
-        assert f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "REVIEW"' in session.executed
+        assert f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "REVIEW" CASCADE' in session.executed
 
     @pytest.mark.parametrize(
         "at,expected",

@@ -379,11 +379,12 @@ def why_hidden(ddl: str) -> Optional[str]:
 def container_hides(ddl: str, kind: str) -> bool:
     """Whether the ``GET_DDL`` of a schema or database (``kind``) hides a tag set on it, or says
     nothing. It holds every object inside as well, so only the statements that make or alter the
-    container itself count."""
+    container itself count: without one it is not known what the container carries."""
     statements = re.finditer(
         rf"\b(?:alter|create(?:\s+or\s+replace)?(?:\s+transient)?)\s+{kind}\b"
-        r"(?:(?!^\s*create\b).)*",  # up to the next statement that makes something
+        r"(?:(?!^\s*(?:alter|create)\b).)*",  # up to the next statement
         ddl,
         re.IGNORECASE | re.DOTALL | re.MULTILINE,
     )
-    return not ddl.strip() or any(_HIDDEN in s.group().lower() for s in statements)
+    own = [s.group().lower() for s in statements]
+    return not own or any(_HIDDEN in s for s in own)

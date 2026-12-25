@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from datetime import timedelta
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set
 
 from fluid_build._contract_loader import CLIError, load_contract_with_overlay
@@ -27,6 +28,8 @@ from fluid_build.cli.console import cprint, cprint_json, success, warning
 
 COMMAND = "preview"
 LOG = logging.getLogger("fluid.cli.preview")
+#: What ``--ttl`` is when it is left out.
+_TTL = timedelta(hours=72)
 
 
 def register(subparsers: "argparse._SubParsersAction[Any]") -> argparse.ArgumentParser:
@@ -242,16 +245,19 @@ def _unsaved(why: BaseException) -> str:
     )
 
 
-def _incomplete(failed: Any, contract: str, pr: int) -> CLIError:
+def _incomplete(failed: Any, contract: str, options: Any) -> CLIError:
     """The error of a create that stopped after its first change: why, and who can read the
     preview now. That only the running role can is said only when a read showed it."""
     cause = getattr(failed.cause, "message", None) or str(failed.cause)
-    # The environment and the reviewers again: without the first the retry stops, and without the
-    # second it takes the reviewers' access away.
-    record = failed.record
-    options = [f"--from-env {record.from_env}"] if record.from_env else []
-    options += [f"--reviewer-role {role}" for role in record.reviewer_roles]
-    again = " ".join([f"fluid preview create {contract} --pr {pr}", *options, "--reuse"])
+    # What this run was given, again: without it the retry stops, takes the reviewers' access
+    # away, or clones a schema that is still missing as of another time.
+    pr, record = options.pr, failed.record
+    given = [f"--from-env {record.from_env}"] if record.from_env else []
+    given += [f"--ttl {options.ttl // timedelta(hours=1)}h"] if options.ttl != _TTL else []
+    given += [f"--at {record.at}"] if record.at else []
+    given += [f"--reviewer-role {role}" for role in record.reviewer_roles]
+    given += ["--allow-governance-role"] if options.allow_governance_role else []
+    again = " ".join([f"fluid preview create {contract} --pr {pr}", *given, "--reuse"])
     drop = f"fluid preview destroy {contract} --pr {pr}"
     if failed.not_private:
         readers = (
@@ -261,8 +267,8 @@ def _incomplete(failed: Any, contract: str, pr: int) -> CLIError:
         steps = [f"Run {drop} to drop the preview,", f"or {again} to try again."]
     else:
         readers = (
-            "Every grant the preview carried was revoked again, so only the running role can read "
-            "it."
+            "The preview's databases, schemas, tables and views carry no grant now, so only the "
+            "running role can read it."
         )
         steps = [f"Run {again} to try again,", f"or {drop} to drop the preview."]
     noted = (
@@ -325,10 +331,10 @@ def _create(
             raise CLIError(1, "preview_create_failed", {"error": str(exc)}) from None
     except BaseException:  # noqa: BLE001 - Ctrl-C while the connection closes
         if failed is not None:
-            warning(_incomplete(failed, path, pr).context["error"])
+            warning(_incomplete(failed, path, options).context["error"])
         raise
     if failed is not None:
-        raise _incomplete(failed, path, pr) from None
+        raise _incomplete(failed, path, options) from None
     return result
 
 

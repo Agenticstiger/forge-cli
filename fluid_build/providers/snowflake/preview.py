@@ -15,10 +15,10 @@ the source. The privacy step revokes every privilege on the preview's tables and
 every role, every grant on the preview database and its schemas, and every grant any reviewer
 role (or a role it holds, a database role it holds, or PUBLIC) holds on any preview object. It
 then reads all three again and stops unless none is left and the running role sees the
-ownership of everything. A grant some other role keeps on a function or a stage of the copy
-stays. It opens nothing by itself: no role but the owner and the reviewers holds USAGE on the
-preview. A user who holds that role and a reviewer role can use the object there. A reviewer
-role (``--reviewer-role``) then gets USAGE on the database and its schemas and SELECT on the
+ownership of everything. Then it revokes every grant on the functions, procedures, stages and
+other objects of the preview (:data:`_OTHER_KINDS`) and reads each of them again. Where one
+cannot be read or revoked, no reviewer gets USAGE on that schema. A reviewer role
+(``--reviewer-role``) then gets USAGE on the database and its schemas and SELECT on the
 objects whose source it can already read, when the copy carries the policies of its source, no
 policy or view of it may answer differently there (:mod:`.preview_policies`), the running role
 owns both, and nothing says that it does not see every policy (:func:`parity_of`). A column
@@ -50,6 +50,7 @@ again (:func:`_free_tags`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -541,10 +542,15 @@ _KINDS = {
 }
 
 #: The kinds a reviewer may be given SELECT on.
-_READABLE = ("TABLE", "VIEW", "MATERIALIZED VIEW")
+_READABLE = ("TABLE", "DYNAMIC TABLE", "VIEW", "MATERIALIZED VIEW")
 _VIEWS = ("VIEW", "MATERIALIZED VIEW")
 #: What GET_DDL calls a kind it does not call TABLE.
-_DEFINED_AS = {"VIEW": "VIEW", "MATERIALIZED VIEW": "VIEW", "EVENT TABLE": "EVENT_TABLE"}
+_DEFINED_AS = {
+    "VIEW": "VIEW",
+    "MATERIALIZED VIEW": "VIEW",
+    "EVENT TABLE": "EVENT_TABLE",
+    "DYNAMIC TABLE": "DYNAMIC_TABLE",
+}
 
 
 @dataclass(frozen=True)
@@ -558,29 +564,33 @@ class Grant:
     holder_kind: str = "ROLE"
 
     def revoke(self) -> str:
+        """With CASCADE, so that what the holder passed on goes as well."""
         to = (
             f"DATABASE ROLE {_fqn(*self.holder.split('.', 1))}"
             if self.holder_kind == "DATABASE_ROLE"
             else f"ROLE {q(self.holder)}"
         )
-        return f"REVOKE {self.privilege} ON {self.on} {self.name} FROM {to}"
+        return f"REVOKE {self.privilege} ON {self.on} {self.name} FROM {to} CASCADE"
 
 
 def _objects(session: Session, database: str, schemas: Sequence[str]) -> List[Tuple[str, str, str]]:
-    """``(schema, name, kind)`` of the tables and views in ``schemas`` the running role sees."""
+    """``(schema, name, kind)`` of the tables and views in ``schemas`` the running role sees. A
+    dynamic table is one by its ``IS_DYNAMIC``: a grant on it must name that kind."""
     if not schemas:
         return []
     listed = ", ".join(lit(s) for s in schemas)
     rows = session.query(
-        f"SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE FROM {q(database)}.INFORMATION_SCHEMA.TABLES "
+        f"SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, IS_DYNAMIC FROM {q(database)}."
+        f"INFORMATION_SCHEMA.TABLES "
         f"WHERE TABLE_SCHEMA IN ({listed})"
     )
     out = []
     for row in rows:
         kind = str(row.get("table_type") or "").upper()
-        out.append(
-            (str(row.get("table_schema")), str(row.get("table_name")), _KINDS.get(kind, kind))
-        )
+        kind = _KINDS.get(kind, kind)
+        if str(row.get("is_dynamic") or "").upper() == "YES":
+            kind = "DYNAMIC TABLE"
+        out.append((str(row.get("table_schema")), str(row.get("table_name")), kind))
     return sorted(out)
 
 
@@ -595,8 +605,8 @@ def _containers(preview: str, schemas: Sequence[str]) -> List[Tuple[str, str]]:
 
 
 def _shown_grants(session: Session, on: str, name: str) -> Tuple[List[Grant], List[str]]:
-    """``(every grant on one container but ownership, the container when the running role cannot
-    see who owns it)``, from ``SHOW GRANTS ON``."""
+    """``(every grant on one object but ownership, the object when the running role cannot see
+    who owns it)``, from ``SHOW GRANTS ON``: it shows a grant its holder passed on as well."""
     rows = session.query(f"SHOW GRANTS ON {on} {name}")
     owned = any(str(r.get("privilege") or "").upper() == "OWNERSHIP" for r in rows)
     grants: List[Grant] = []
@@ -612,41 +622,136 @@ def _table_grants(
     session: Session, preview: str, schemas: Sequence[str]
 ) -> Tuple[List[Grant], List[str]]:
     """``(every privilege on the tables and views of ``schemas`` but ownership, those whose
-    ownership the running role cannot see)``, from ``INFORMATION_SCHEMA.TABLE_PRIVILEGES``."""
-    if not schemas:
-        return [], []
-    kinds = {(s, n): k for s, n, k in _objects(session, preview, schemas)}
-    listed = ", ".join(lit(s) for s in schemas)
-    rows = session.query(
-        f"SELECT GRANTEE, PRIVILEGE_TYPE, TABLE_SCHEMA, TABLE_NAME FROM "
-        f"{q(preview)}.INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA IN ({listed})"
-    )
+    ownership the running role cannot see)``, read one by one: a list of privileges in
+    ``INFORMATION_SCHEMA`` leaves out a grant that its holder passed on."""
     grants: List[Grant] = []
-    owned = set()
-    for row in rows:
-        key = (str(row.get("table_schema")), str(row.get("table_name")))
-        privilege = str(row.get("privilege_type") or "").upper()
-        if privilege == "OWNERSHIP":
-            owned.add(key)
-            continue
-        grants.append(
-            Grant(privilege, kinds.get(key, "TABLE"), _fqn(preview, *key), str(row.get("grantee")))
-        )
-    unseen = [
-        f"{k.lower()} {preview}.{s}.{n}"
-        for (s, n), k in sorted(kinds.items())
-        if (s, n) not in owned
-    ]
+    unseen: List[str] = []
+    for schema, name, kind in _objects(session, preview, schemas):
+        shown, hidden = _shown_grants(session, kind, _fqn(preview, schema, name))
+        grants += shown
+        unseen += hidden
     return grants, unseen
 
 
+#: What a schema clone copies, each with the grants on it, besides tables and views: what GRANT
+#: calls the kind, and what SHOW calls all of them.
+_OTHER_KINDS = dict(
+    (
+        ("FUNCTION", "USER FUNCTIONS"),
+        ("PROCEDURE", "USER PROCEDURES"),
+        ("STAGE", "STAGES"),
+        ("SEQUENCE", "SEQUENCES"),
+        ("FILE FORMAT", "FILE FORMATS"),
+        ("STREAM", "STREAMS"),
+        ("TASK", "TASKS"),
+        ("ALERT", "ALERTS"),
+        ("PIPE", "PIPES"),
+        ("SEMANTIC VIEW", "SEMANTIC VIEWS"),
+        ("SECRET", "SECRETS"),
+        ("TAG", "TAGS"),
+        ("MASKING POLICY", "MASKING POLICIES"),
+        ("ROW ACCESS POLICY", "ROW ACCESS POLICIES"),
+    )
+)
+#: SHOW lists at most this many objects.
+_SHOWN_AT_MOST = 10_000
+#: The kinds an account may not have, and Snowflake's errors that say so: an unsupported feature,
+#: and a command it does not know.
+_NOT_EVERYWHERE = (
+    "ALERT",
+    "PIPE",
+    "SEMANTIC VIEW",
+    "SECRET",
+    "TAG",
+    "MASKING POLICY",
+    "ROW ACCESS POLICY",
+)
+_NO_SUCH_KIND = (2, 1003)
+
+
+def _account_lacks(kind: str, exc: Exception) -> bool:
+    """Whether the ``SHOW`` of ``kind`` failed because the account has no such kind. An error of
+    the operating system carries numbers too, of its own."""
+    known = getattr(exc, "errno", None) in _NO_SUCH_KIND and not isinstance(exc, OSError)
+    return known and kind in _NOT_EVERYWHERE
+
+
+_ARGUMENT_TYPES = re.compile(r"\([A-Z0-9_, ()]*\)")
+
+
+def _named(kind: str, row: Mapping[str, Any]) -> str:
+    """The name of an object ``SHOW`` lists, quoted; a function's or procedure's with the types
+    of its arguments, from ``NAME(NUMBER, DEFAULT VARCHAR) RETURN NUMBER``. Without types that
+    can be read it names no object, so reading its grants fails."""
+    name = str(row.get("name") or "")
+    if kind not in ("FUNCTION", "PROCEDURE"):
+        return q(name)
+    takes, _, _returns = str(row.get("arguments") or "").partition(") RETURN")
+    start = takes.find("(", len(name))
+    types = re.sub(r"\bDEFAULT ", "", takes[start:]) + ")" if start >= 0 else ""
+    return q(name) + (types if _ARGUMENT_TYPES.fullmatch(types) else "")
+
+
+def _revoke_all_on(session: Session, kind: str, name: str) -> Tuple[List[str], bool]:
+    """``(the REVOKEs that ran, whether a read shows no grant left but ownership)`` for one
+    object."""
+    done: List[str] = []
+    try:
+        grants, unseen = _shown_grants(session, kind, name)
+        for grant in grants:
+            with contextlib.suppress(Exception):  # the read below decides
+                session.execute(grant.revoke())
+                done.append(grant.revoke())
+        if grants:
+            grants, unseen = _shown_grants(session, kind, name)
+    except Exception:  # noqa: BLE001 - what is not read counts as left
+        return done, False
+    return done, not grants and not unseen
+
+
+def _revoke_others(
+    session: Session, preview: str, schemas: Sequence[str]
+) -> Tuple[List[str], Dict[str, str]]:
+    """Revoke every grant but ownership on what the schemas hold besides tables and views, from
+    every role, and read each object again. ``(the REVOKEs that ran, schema: why a grant may be
+    left there)``: a kind or an object that cannot be read or revoked stops none of the others,
+    and no reviewer gets USAGE on its schema."""
+    done: List[str] = []
+    closed: Dict[str, str] = {}
+    for schema in schemas:
+        scope = _fqn(preview, schema)
+        for kind, plural in _OTHER_KINDS.items():
+            unread = f"the grants on the {plural.lower()} of its schema cannot all be read"
+            try:
+                rows = session.query(f"SHOW {plural} IN SCHEMA {scope}")
+            except Exception as exc:  # noqa: BLE001 - told, and the schema stays closed
+                if not _account_lacks(kind, exc):
+                    closed[schema] = unread
+                continue
+            if len(rows) >= _SHOWN_AT_MOST:
+                closed[schema] = unread
+            for name in (f"{scope}.{_named(kind, row)}" for row in rows):
+                ran, free = _revoke_all_on(session, kind, name)
+                done += ran
+                if not free:
+                    closed[schema] = (
+                        f"a role may still hold a grant on {kind.lower()} {_plain(name)} of its "
+                        "schema"
+                    )
+    return done, closed
+
+
 def _walked_grants(closure: RoleClosure, preview: str) -> List[Grant]:
-    """Every grant but ownership that a role of ``closure`` holds on a preview object. Refused
-    when one is on an object whose name forge does not revoke from."""
+    """Every grant but ownership that a role of ``closure`` holds on a preview object, but for
+    the kinds :func:`_revoke_others` reads one by one. Refused when one is on an object whose
+    name forge does not revoke from."""
     grants: List[Grant] = []
     for row in closure.grants:
         privilege = str(row.get("privilege") or "").upper()
+        on = str(row.get("granted_on") or "").upper().replace("_", " ")
         if privilege == "OWNERSHIP" or not _on_preview(row.get("name"), preview):
+            continue
+        if on in _OTHER_KINDS:
             continue
         raw = str(row.get("name") or "")
         if _GRANT_NAME.fullmatch(raw) is None:
@@ -657,7 +762,6 @@ def _walked_grants(closure: RoleClosure, preview: str) -> List[Grant]:
                 "made private.",
                 ["Drop the preview, and grant on that object only after renaming it."],
             )
-        on = str(row.get("granted_on") or "").upper().replace("_", " ")
         grants.append(
             Grant(privilege, on, raw, str(row.get("holder")), str(row.get("holder_kind")))
         )
@@ -693,9 +797,11 @@ def _grants_held(
 
 def make_private(
     session: Session, preview: str, schemas: Sequence[str], closures: Sequence[RoleClosure]
-) -> List[str]:
+) -> Tuple[List[str], Dict[str, str]]:
     """Revoke every grant the preview carries, from every role, then read them all again and
-    stop unless none is left and the running role sees the ownership of everything."""
+    stop unless none is left and the running role sees the ownership of everything. What the
+    schemas hold besides tables and views comes last (:func:`_revoke_others`): ``(the REVOKEs,
+    schema: why a grant may be left there)``."""
     done: List[str] = []
     # The closures are read again here: the grants a reviewer (or PUBLIC) holds on the copy
     # exist only since the clone, so a closure read before it names none of them.
@@ -720,7 +826,8 @@ def make_private(
             "what the preview carries. A clone keeps its source objects' owners.",
             ["Run as the role that owns the product's objects."],
         )
-    return done
+    others, still_open = _revoke_others(session, preview, schemas)
+    return done + others, still_open
 
 
 #: A policy's signature, return type and body.
@@ -751,7 +858,7 @@ def _policies(
     view ``name``: the database and schema of a policy are left out (a clone's policies are copies
     with the same names), its text is kept, so a copy whose source policy changed since does not
     match, nor one whose source policy now reads another column."""
-    domain = "table" if kind in ("TABLE", "EXTERNAL TABLE", "EVENT TABLE") else "view"
+    domain = "view" if kind in _VIEWS else "table"
     rows = session.query(
         "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_KIND, REF_COLUMN_NAME, REF_ARG_COLUMN_NAMES, "
         "POLICY_NAME, TAG_NAME, POLICY_STATUS "
@@ -908,6 +1015,8 @@ class Parity:
     failing: Mapping[Tuple[str, str], str]  #: (schema, name) of each object held back: why
     schemas: Mapping[str, str]  #: each schema held back as a whole: why
     database: Optional[str]  #: why every object is held back, if it is
+    #: Each schema a role may still hold a grant in: why. Its copies may well match.
+    closed: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def views_blocked(self) -> bool:
@@ -1058,9 +1167,10 @@ def reviewer_grants(
     database and schema it can use, and SELECT on each table and view of those schemas whose
     source it can read (directly, through a role it holds, a database role, or PUBLIC), read
     live from ``SHOW GRANTS ON`` the sources. ``parity`` holds back the rest, each with its
-    reason: an object whose copy does not match its source, the objects of a schema whose tags differ from its
-    source's, every object when the source database carries tags, and every view when any of
-    that holds for any object. Nothing at all when the reviewer cannot use the source database."""
+    reason: an object whose copy does not match its source, the objects of a schema whose tags
+    differ from its source's, every object when the source database carries tags, and every view
+    when any of that holds for any object. So are the objects of a schema in which a role may
+    still hold a grant. Nothing at all when the reviewer cannot use the source database."""
 
     def held(on: str, privileges: Tuple[str, ...]) -> bool:
         return any(
@@ -1082,12 +1192,12 @@ def reviewer_grants(
             for s, n, _k in _objects(session, preview, reachable)
         )
         return out, sorted(set(held_back))
-    for schema in [s for s in reachable if s in parity.schemas]:
-        held_back.extend(
-            f"{preview}.{s}.{n} ({parity.schemas[schema]})"
-            for s, n, _k in _objects(session, preview, [schema])
-            if s == schema
-        )
+    whole = {**parity.schemas, **parity.closed}
+    for schema in [s for s in reachable if s in whole]:
+        names = [
+            f"{schema}.{n}" for s, n, _k in _objects(session, preview, [schema]) if s == schema
+        ]
+        held_back.extend(f"{preview}.{n} ({whole[schema]})" for n in names or [schema])
         reachable.remove(schema)
     if not reachable:
         return out, sorted(set(held_back))
@@ -1112,7 +1222,7 @@ def reviewer_grants(
         if (schema, name) in parity.failing:
             held_back.append(f"{shown} ({parity.failing[schema, name]})")
             continue
-        if kind != "TABLE" and parity.views_blocked:
+        if kind in _VIEWS and parity.views_blocked:
             held_back.append(f"{shown} (a view, and another object of the preview is held back)")
             continue
         out.append(
@@ -1493,9 +1603,38 @@ def _make_private_all(
     record: pe.PreviewRecord,
     reviewers: Sequence[RoleClosure],
     progress: _Progress,
+) -> Dict[str, Dict[str, str]]:
+    """By preview database: its schemas that stay closed to reviewers, and why."""
+    still_open: Dict[str, Dict[str, str]] = {}
+    for d in record.databases:
+        done, still_open[d.preview] = make_private(session, d.preview, d.schemas, reviewers)
+        progress.statements += done
+    return still_open
+
+
+def _check_nothing_else(
+    session: Session,
+    database: pe.PreviewDatabase,
+    given: Sequence[str],
+    planned: Set[Tuple[str, str, str]],
 ) -> None:
-    for database in record.databases:
-        progress.statements += make_private(session, database.preview, database.schemas, reviewers)
+    """Refuse a preview that carries a grant create did not make: ``planned`` are those it made,
+    ``given`` the schemas reviewers may have USAGE on."""
+    held, _unseen = _grants_held(session, database.preview, database.schemas, [])
+    extra = [g.revoke() for g in held if (g.privilege, _plain(g.name), g.holder) not in planned]
+    others, closed = _revoke_others(session, database.preview, given)
+    if extra or others:
+        raise PreviewRefusal(
+            "preview_grants_unexpected",
+            f"{database.preview} carries a grant create did not make: "
+            + [*extra, *others][0].replace("REVOKE", "", 1).strip(),
+        )
+    if closed:
+        raise PreviewRefusal(
+            "preview_grants_unexpected",
+            f"The last check of the grants on {database.preview} could not be finished: "
+            + "; ".join(f"{schema}: {why}" for schema, why in closed.items()),
+        )
 
 
 def _grant_reviewers(
@@ -1504,9 +1643,11 @@ def _grant_reviewers(
     running: RoleClosure,
     reviewers: Sequence[RoleClosure],
     progress: _Progress,
+    still_open: Mapping[str, Mapping[str, str]],
 ) -> Tuple[List[Tuple[str, str, str]], List[str]]:
     """``(SELECT grants made, objects held back)``: each reviewer's grants, then a read that
-    the preview carries no grant but those. An object is named once, with its reviewers."""
+    the preview carries no grant but those. An object is named once, with its reviewers. A schema
+    in ``still_open`` gets no USAGE, and its objects are held back for the reason given there."""
     granted: List[Tuple[str, str, str]] = []
     held_back: Dict[str, List[str]] = {}
     planned: Set[Tuple[str, str, str]] = set()
@@ -1516,6 +1657,8 @@ def _grant_reviewers(
         for d in record.databases
         if reviewers
     }
+    for preview, parity in parities.items():
+        parities[preview] = replace(parity, closed=still_open[preview])
     for reviewer in reviewers:
         for database in record.databases:
             grants, back = reviewer_grants(
@@ -1541,14 +1684,8 @@ def _grant_reviewers(
                 if kind not in ("DATABASE", "SCHEMA"):
                     granted.append((reviewer.role, name, kind))
     for database in record.databases:
-        held, _unseen = _grants_held(session, database.preview, database.schemas, [])
-        extra = [g for g in held if (g.privilege, _plain(g.name), g.holder) not in planned]
-        if extra:
-            raise PreviewRefusal(
-                "preview_grants_unexpected",
-                f"{database.preview} carries a grant create did not make: "
-                + extra[0].revoke().replace("REVOKE", "", 1).strip(),
-            )
+        given = [s for s in database.schemas if s not in still_open[database.preview]]
+        _check_nothing_else(session, database, given if reviewers else [], planned)
     return granted, [f"{name} (for {', '.join(roles)})" for name, roles in held_back.items()]
 
 
@@ -1599,22 +1736,29 @@ def _revoke_again(
 
     The grants on the database and its schemas go first, as ``SHOW GRANTS ON`` lists them: no
     role reads anything without USAGE there, and finding them needs no walk of a reviewer's
-    roles, which can fail. Then the tables and views, then what that walk finds. Each read and
-    each REVOKE stands alone: one that fails stops none of the others."""
+    roles, which can fail. Then what that walk finds, then each table and view, then every other
+    kind (:func:`_revoke_others`: what is left there opens nothing without that USAGE, so it is
+    noted as failed only). Each read and each REVOKE stands alone: one that fails stops none of
+    the others."""
 
     def shown(on: str, name: str) -> List[Grant]:
         return _shown_grants(session, on, name)[0]
 
-    def on_tables() -> List[Grant]:
-        return _table_grants(session, preview, schemas)[0]
-
     def walked(role: str) -> List[Grant]:
         return _walked_grants(role_closure(session, role), preview)
 
+    def on_tables() -> List[Grant]:
+        # Listed only now, after the containers: each of them is one more read.
+        reads.extend(
+            partial(shown, kind, _fqn(preview, s, n))
+            for s, n, kind in _objects(session, preview, schemas)
+        )
+        return []
+
     reads: List[Callable[[], List[Grant]]] = [
         *(partial(shown, on, name) for on, name in _containers(preview, schemas)),
-        on_tables,
         *(partial(walked, c.role) for c in reviewers),
+        on_tables,
     ]
     failed: List[str] = []
     for read in reads:
@@ -1628,6 +1772,7 @@ def _revoke_again(
                 session.execute(grant.revoke())
             except Exception as exc:  # noqa: BLE001 - noted: the others still go
                 failed.append(f"{grant.revoke()} failed: {exc}")
+    failed += [f"{s}: {why}" for s, why in _revoke_others(session, preview, schemas)[1].items()]
     try:
         fresh = [role_closure(session, c.role) for c in reviewers]
         left, unseen = _grants_held(session, preview, schemas, fresh)
@@ -1736,8 +1881,7 @@ def held_back_line(record: pe.PreviewRecord) -> List[str]:
         else ""
     )
     return [
-        "No SELECT on objects of the preview that create cannot confirm to match their source, "
-        "nor on the views of such a preview: "
+        "Reviewers get no SELECT on these objects of the preview: "
         f"{'; '.join(held[:5])}{more}{way_out}"
     ]
 
@@ -1794,9 +1938,9 @@ def create(
         wrote_pending = True
     try:
         _make(session, target, options, checked, expires, progress)
-        _make_private_all(session, record, checked.reviewers, progress)
+        still_open = _make_private_all(session, record, checked.reviewers, progress)
         granted, held_back = _grant_reviewers(
-            session, record, checked.closure, checked.reviewers, progress
+            session, record, checked.closure, checked.reviewers, progress, still_open
         )
         calls, views, semantic, missing, warnings = _inventory(
             session, record, target, checked.closure

@@ -112,7 +112,8 @@ class TestTheSign:
             ("create or replace transient schema S with tag (#unknown_tag='v');", True),
             ("alter schema S set tag G.T.A='create or replace', #unknown_tag='v';", True),
             ("alter schema S set tag G.T.A='x';\ncreate or replace view V as select 1;", False),
-            ("alter database D set tag #unknown_tag='v';", False),
+            ("create or replace schema S;\nalter database D set tag #unknown_tag='v';", False),
+            ("create or replace TABLE T (A NUMBER);", True),
             ("", True),
         ],
         ids=[
@@ -123,6 +124,7 @@ class TestTheSign:
             "in the statement that makes it",
             "none",
             "of its database",
+            "no statement of its own",
             "nothing to read",
         ],
     )
@@ -297,13 +299,13 @@ class TestTheWayOut:
         account.tags[SOURCE] = [_tag("LEVEL")]
         account.tags["LIBRARY.LENDING.SHELVES"] = [_tag("LEVEL")]
         warnings = _run(account)[2].warnings
-        (line,) = [w for w in warnings if "No SELECT on" in w]
+        (line,) = [w for w in warnings if "get no SELECT on" in w]
         assert line.count(self.WAY) == 1 and MASKS in line and ROWS in line
 
     def test_it_is_not_told_when_another_role_changes_nothing(self) -> None:
         account = _account()
         account.views = {f"{P}.LENDING.LOANS_V": "SELECT 1 AS A"}
-        (line,) = [w for w in _run(account)[2].warnings if "No SELECT on" in w]
+        (line,) = [w for w in _run(account)[2].warnings if "get no SELECT on" in w]
         assert self.WAY not in line
 
 
@@ -371,7 +373,7 @@ class _Held:
 
 UNSET = f'ALTER TAG "{P}"."LENDING"."LEVEL" UNSET MASKING POLICY "GOV"."ACCESS"."M_BY_TAG"'
 DROP = f'DROP DATABASE "{P}"'
-REVOKE = f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "REVIEW"'
+REVOKE = f'REVOKE USAGE ON DATABASE "{P}" FROM ROLE "REVIEW" CASCADE'
 
 
 class TestADropATagStops:

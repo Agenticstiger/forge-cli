@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
@@ -131,6 +132,16 @@ class TestCreate:
         )
         assert any(again in s for s in caught.value.suggestions)
 
+    def test_it_names_the_rest_of_what_it_was_given_too(self, project, monkeypatch) -> None:
+        session = Snowflake(copied=_analyst_select()).session()
+        session.on_execute = []  # the revokes change nothing
+        _use(monkeypatch, session)
+        at = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with pytest.raises(CLIError) as caught:
+            cli.run_create(_args(at=at, ttl="14d", allow_governance_role=True))
+        again = f"--pr 7 --ttl 336h --at {at} --allow-governance-role --reuse"
+        assert any(again in s for s in caught.value.suggestions)
+
     @pytest.mark.parametrize(
         "refused,left",
         [
@@ -190,7 +201,8 @@ class TestCreate:
         self, project, monkeypatch
     ) -> None:
         account = _shared()
-        account.extra.append((r"TABLE_PRIVILEGES", RuntimeError("no active warehouse")))
+        lost = RuntimeError("connection reset")
+        account.extra.append((rf'SHOW GRANTS ON TABLE "{P}"', lost))
         _use(monkeypatch, account.session())
         with pytest.raises(CLIError) as caught:
             cli.run_create(_args(reuse=True, reviewer_roles=["REVIEW"]))
