@@ -894,10 +894,9 @@ def validate_bigquery_governance(
 def gcp_owned(binding: Mapping[str, Any]) -> bool:
     """Is ``binding`` one the GCP emitter owns: platform gcp, or no cloud named at all?
 
-    ``resolve_gcp_target`` resolves an explicit format (``iceberg``, say) whatever the
-    platform, so an AWS Iceberg binding resolves to GCP Iceberg storage. Governance
-    is dispatched on the platform first: an ``aws`` binding is the AWS emitter's,
-    and its policies are checked against what that emitter writes.
+    Governance is dispatched on the platform first, as ``resolve_gcp_target`` is: an
+    ``aws`` binding is the AWS emitter's, and its policies are checked against what
+    that emitter writes.
     """
     if not isinstance(binding, Mapping):
         return False

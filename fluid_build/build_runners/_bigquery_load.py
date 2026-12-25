@@ -170,6 +170,22 @@ def bigquery_load_target(
     }
 
 
+def no_project_reason(target: Mapping[str, Any]) -> Optional[str]:
+    """Why nothing can be loaded into ``target`` when nothing names its project, or None.
+
+    A client without a project takes the one the credentials belong to, and a full refresh
+    would replace the rows of a table of that name there. An emulator needs one too: the
+    client looks the project up in the same way.
+    """
+    if target.get("project"):
+        return None
+    return (
+        f"nothing names the project of the table {target['dataset']}.{target['table']}. Set "
+        f"binding.location.project or one of {', '.join(_PROJECT_ENV)}. The project of your "
+        "credentials is not used"
+    )
+
+
 def unsupported_reason(mode: str, sink_format: str, stream_count: int) -> Optional[str]:
     """Why this build cannot be loaded into BigQuery, or None if it can.
 
@@ -324,7 +340,7 @@ def load_file(
     before the load; that is taken on an emulator only, and a real job with no
     count and no earlier count is refused rather than assumed.
     """
-    reason = unsupported_reason(mode, sink_format, 1)
+    reason = unsupported_reason(mode, sink_format, 1) or no_project_reason(target)
     if reason:
         raise BigQueryLoadError(reason)
     bigquery = _bigquery_module()

@@ -379,9 +379,18 @@ def test_an_aws_apply_leaves_this_machine_s_local_runs_alone(tmp_path, monkeypat
     assert seen["contract"] is None and seen["workspace"] == tmp_path.resolve()
 
 
-def test_a_contract_that_runs_builds_here_and_on_aws_is_refused(tmp_path, capsys):
-    """Outputs on AWS and on this machine make the native engine the apply's, which runs
-    no AWS Spark build: the contract is refused, and the hint says to split it."""
+@pytest.mark.parametrize(
+    ("mode", "refusal"),
+    [
+        # Any contract with a cloud expose beside a local one is refused by its exposes.
+        ([], "apply_mixed_providers"),
+        # A build mode takes such a contract with the native engine, which runs no AWS Spark build.
+        (["--mode", "amend-and-build"], "apply_spark_needs_opentofu"),
+    ],
+)
+def test_a_contract_that_runs_builds_here_and_on_aws_is_refused(tmp_path, capsys, mode, refusal):
+    """Outputs on AWS and on this machine: the contract is refused, and the hint says how to
+    apply each part."""
     from fluid_build.cli import main
     from tests.spark.conftest import CONTRACT
 
@@ -398,11 +407,15 @@ def test_a_contract_that_runs_builds_here_and_on_aws_is_refused(tmp_path, capsys
         ],
     }
     path = write(tmp_path, data)
-    code = main(["apply", str(path), "--yes", "--dry-run"])
+    code = main(["apply", str(path), "--yes", "--dry-run", *mode])
     assert code == 1
     out = capsys.readouterr().out
-    assert "apply_spark_needs_opentofu" in out and "ingest-orders" in out
-    assert "ingest-here" not in out.split("error:")[1].split("hint:")[0]
+    assert refusal in out
+    error, hint = out.split("error:")[1].split("hint:")
+    if mode:
+        assert "ingest-orders" in error and "ingest-here" not in error
+    else:
+        assert "order_lines_here" in error and "--provider aws" in hint
 
 
 # --- fluid apply --mode reconcile ------------------------------------------------------

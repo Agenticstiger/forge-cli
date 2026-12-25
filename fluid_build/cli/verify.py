@@ -648,9 +648,9 @@ def _render_table_rows(metadata: Dict[str, Any]) -> None:
 def _bigquery_verify_client(bigquery: Any, project: str) -> Tuple[Any, str]:
     """``(client, project)``: the binding's project, else the client's own.
 
-    A binding with no project (and no ``GOOGLE_PROJECT`` & co.) is loaded into
-    the client's own project, ADC's: ``_bigquery_load.load_file`` names the
-    table from ``client.project``. ``Client(project="")`` keeps the empty
+    A binding with no project (and no ``GOOGLE_PROJECT`` & co.) is read in the
+    client's own project, ADC's. A load refuses there
+    (``_bigquery_load.no_project_reason``); reading changes nothing. ``Client(project="")`` keeps the empty
     string rather than resolving one, so ``None`` is passed and the project
     read back.
     """

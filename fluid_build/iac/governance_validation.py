@@ -203,8 +203,8 @@ def _aws_refusal(
 
 def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
     """What the GCP emitter refuses about where a grant may be placed, in one pass: a scope
-    it cannot read, conditions it does not write, and a bucket or a table resource that a
-    grant names only some of the exposes of."""
+    it cannot read, conditions it does not write, a bucket or a table resource that a
+    grant names only some of the exposes of, and limits a grant would read past."""
     from .providers import gcp as _gcp
 
     errors: List[str] = []
@@ -213,6 +213,7 @@ def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
         _gcp.refuse_conditional_grants,
         _gcp.refuse_shared_bucket_grants,
         _gcp.refuse_shared_table_grants,
+        _gcp.refuse_bypassed_limits,
     ):
         try:
             refuse(contract, validating=True)
@@ -282,9 +283,7 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     """``(errors, warnings)`` for the contract's cloud bindings.
 
     Each binding is dispatched on its platform first: an ``aws`` binding is checked
-    against what the AWS emitter writes, whatever its format resolves to on GCP
-    (``resolve_gcp_target`` resolves an Iceberg format with a bucket to GCP Iceberg
-    storage on any platform).
+    against what the AWS emitter writes.
     """
     from .providers import gcp as _gcp
     from .providers import gcp_governance as _gov

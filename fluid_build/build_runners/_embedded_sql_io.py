@@ -98,6 +98,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._gcp_project import TOFU_PROJECT_ENV
 from fluid_build.util.binding_paths import (
     ENV_PLACEHOLDER_RE,
     asks_local_provider_for_iceberg,
@@ -294,13 +295,13 @@ class Landing:
 class BigQueryLanding:
     """The BigQuery table an embedded-SQL build loads its result into.
 
-    ``project`` is ``None`` when neither the binding nor the environment names
-    one, and the client's own is used, as the acquisition runner's load does.
+    ``project`` is the binding's or the environment's. Without one there is no
+    landing: :func:`bigquery_landing` refuses.
     ``staged`` is the local Parquet file the SQL writes and the load reads,
     set when the build runs.
     """
 
-    project: Optional[str]
+    project: str
     dataset: str
     table: str
     location: str
@@ -313,7 +314,7 @@ class BigQueryLanding:
 
     @property
     def table_id(self) -> str:
-        return f"{self.project or '<default project>'}.{self.dataset}.{self.table}"
+        return f"{self.project}.{self.dataset}.{self.table}"
 
     def load_target(self) -> Dict[str, Any]:
         """The target ``_bigquery_load.load_file`` takes.
@@ -1336,8 +1337,21 @@ def bigquery_landing(
     if target is None:
         return None
     _require_bigquery_writer(where)
+    if not target.get("project"):
+        raise EmbeddedSqlLandingError(
+            what=(
+                f"{where}: nothing names the project of its BigQuery table "
+                f"{target['dataset']}.{target['table']}"
+            ),
+            why=(
+                "The load replaces the rows of that table. The project of your credentials is not "
+                "used: it is the project of whoever is signed in."
+            ),
+            fix=f"Set binding.location.project or one of {', '.join(TOFU_PROJECT_ENV)}.",
+            doc=doc_url(),
+        )
     return BigQueryLanding(
-        project=target.get("project") or None,
+        project=str(target["project"]),
         dataset=str(target["dataset"]),
         table=str(target["table"]),
         location=str(target["location"]),
@@ -1700,14 +1714,14 @@ def object_store_landing(
 def _same_bigquery_table(input_table: str, landing: BigQueryLanding) -> bool:
     """Whether a BigQuery input and the landing may be one table.
 
-    Names compared case-insensitively. A project left to the client (empty on
-    either side) matches any project: both resolve to the client's own at run
-    time, so they may well be the same, and the doubt is refused, not assumed.
+    Names compared case-insensitively. An input whose project is left to the
+    client (empty) matches any project: the client's own may well be the
+    landing's, and the doubt is refused, not assumed.
     """
     project, dataset, table = input_table.rsplit(".", 2)
     if (dataset.lower(), table.lower()) != (landing.dataset.lower(), landing.table.lower()):
         return False
-    return not project or not landing.project or project.lower() == landing.project.lower()
+    return not project or project.lower() == landing.project.lower()
 
 
 def _s3_read_prefix(uri: str) -> str:

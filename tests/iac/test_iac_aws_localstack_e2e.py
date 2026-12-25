@@ -378,10 +378,12 @@ def _athena_client_speaks_rest_json() -> bool:
     """Whether the installed botocore sends Athena requests as rest-json (1.44.17 on), not
     as JSON with an ``X-Amz-Target`` header."""
     try:
-        import botocore.session
+        from botocore.loaders import Loader
+        from botocore.model import ServiceModel
     except ImportError:  # no AWS SDK in this environment: the test skips anyway
         return False
-    return botocore.session.get_session().get_service_model("athena").protocol == "rest-json"
+    # Not through a session: that reads the login in ~/.aws, and this runs at the import.
+    return ServiceModel(Loader().load_service_model("athena", "service-2")).protocol == "rest-json"
 
 
 @pytest.mark.xfail(

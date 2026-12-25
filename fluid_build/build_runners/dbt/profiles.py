@@ -29,10 +29,12 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 import yaml
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._gcp_project import PROJECT_ENV, TOFU_PROJECT_ENV, project_from_env
 from fluid_build.observability.secret_redactor import is_credential_variable_name
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE
+from fluid_build.util.contract import get_expose_id
 from fluid_build.util.dbt_jinja import GeneratedJinja, inert
-from fluid_build.util.env_templates import placeholder_names
+from fluid_build.util.env_templates import placeholder_names, render_contract
 
 from .._path_safety import is_inside, repo_root_of, workspace_root_of
 from ..base import _resolve_env_placeholders
@@ -545,13 +547,15 @@ def _on_the_host() -> bool:
 
 @dataclass(frozen=True)
 class DbtRun:
-    """How a build's dbt will run, which decides where a DuckDB database its profile names lives."""
+    """How a build's dbt will run, which decides where the profile forge writes builds."""
 
     #: Asked for a DuckDB profile and a Snowflake key file: whether dbt runs in a container.
     #: Default: on the host.
     in_container: Callable[[], bool] = _on_the_host
     #: Create the directory the database goes in. Off for a dry run, which writes nothing.
     prepare: bool = True
+    #: The contract of the build, whose exposes name the BigQuery project.
+    contract: Optional[Mapping[str, Any]] = None
 
 
 def _duckdb_error(
@@ -935,6 +939,7 @@ def _build_generated_dbt_profile(
     project_config: Dict[str, Any],
     *,
     site: Optional[DuckDBSite] = None,
+    contract: Optional[Mapping[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """The profile for ``build``'s platform, credentials from the environment.
 
@@ -953,7 +958,7 @@ def _build_generated_dbt_profile(
     written in its secret marker, with no Jinja at all (:data:`_SECRET_PREFIX`), so a value that
     holds it is refused.
     """
-    profile = _profile_for_runtime(build, project_config, site=site)
+    profile = _profile_for_runtime(build, project_config, site=site, contract=contract)
     if profile is None:
         return None
     text: Dict[str, Any] = inert(profile)
@@ -961,11 +966,68 @@ def _build_generated_dbt_profile(
     return text
 
 
+def _projects_of_the_tables(build: Mapping[str, Any], contract: Mapping[str, Any]) -> List[str]:
+    """The projects OpenTofu creates this build's BigQuery tables and views in: of the exposes
+    its ``outputs`` name, else of every one. A binding without a project takes the
+    environment's."""
+    from fluid_build.iac.providers.gcp import BIGQUERY_TABLE, BIGQUERY_VIEW, resolve_gcp_target
+
+    exposes = [
+        e
+        for e in contract.get("exposes") or []
+        if isinstance(e, Mapping) and isinstance(e.get("binding"), Mapping)
+    ]
+    outputs = build.get("outputs") or []
+    from_env = next((os.environ[name] for name in TOFU_PROJECT_ENV if os.environ.get(name)), None)
+    projects = set()
+    for expose in [e for e in exposes if get_expose_id(e) in outputs] or exposes:
+        if resolve_gcp_target(expose["binding"]) in (BIGQUERY_TABLE, BIGQUERY_VIEW):
+            written = (expose["binding"].get("location") or {}).get("project")
+            project = render_contract(written) if written else from_env
+            if project:
+                projects.add(str(project))
+    return sorted(projects)
+
+
+def _bigquery_project(
+    build: Dict[str, Any], resources: "_ProfileFields", contract: Mapping[str, Any]
+) -> str:
+    """The project dbt builds in: the build's own, else the one its tables are in, else what the
+    environment names."""
+    named = resources.get("project")
+    if named:
+        return str(named)
+    projects = _projects_of_the_tables(build, contract)
+    if len(projects) == 1:
+        return projects[0]
+    project = project_from_env() or os.getenv("GCP_PROJECT")
+    if project:
+        return project
+    raise DbtProfileError(
+        what=(
+            f"build '{build.get('id', 'unknown')}': "
+            + (
+                f"its BigQuery tables are in several projects ({', '.join(projects)})"
+                if projects
+                else "nothing names the BigQuery project for dbt"
+            )
+        ),
+        why="dbt runs in one project, and the project of your credentials is not used.",
+        fix=(
+            "Set execution.runtime.resources.project on the build"
+            + ("" if projects else ", binding.location.project on the contract's exposes")
+            + f", or one of {', '.join((*PROJECT_ENV, 'GCP_PROJECT'))}."
+        ),
+        doc=doc_url(),
+    )
+
+
 def _profile_for_runtime(
     build: Dict[str, Any],
     project_config: Dict[str, Any],
     *,
     site: Optional[DuckDBSite] = None,
+    contract: Optional[Mapping[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """The profile of :func:`_build_generated_dbt_profile`, before its strings are made text."""
     execution = build.get("execution") or {}
@@ -1009,10 +1071,7 @@ def _profile_for_runtime(
     if platform in {"gcp", "bigquery"}:
         output = {
             "type": "bigquery",
-            "project": resources.get("project")
-            or os.getenv("GCP_PROJECT")
-            or os.getenv("GOOGLE_CLOUD_PROJECT")
-            or "",
+            "project": _bigquery_project(build, resources, contract or {}),
             "dataset": resources.get("dataset") or "analytics",
             "threads": int(resources.get("threads") or props.get("threads") or 4),
             "location": resources.get("location") or os.getenv("GCP_REGION", "US"),
@@ -1294,8 +1353,11 @@ def _create_temp_dbt_profiles_dir(
     project_config: Dict[str, Any],
     *,
     site: Optional[DuckDBSite] = None,
+    contract: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
-    generated_profile = _build_generated_dbt_profile(build, project_config, site=site)
+    generated_profile = _build_generated_dbt_profile(
+        build, project_config, site=site, contract=contract
+    )
     if not generated_profile:
         return None, None
     if _writes_databricks_output(generated_profile):
@@ -1375,7 +1437,9 @@ def resolve_dbt_profiles_dir(
             return candidate, None
 
     site = DuckDBSite(project_dir, base, workspace, run.in_container, run.prepare)
-    generated = _create_temp_dbt_profiles_dir(build, project_config, site=site)
+    generated = _create_temp_dbt_profiles_dir(
+        build, project_config, site=site, contract=run.contract
+    )
     if generated[0] is None:
         # No --profiles-dir: dbt reads profiles.yml from its working directory.
         _refuse_profile_outside_the_project(build, base / "profiles.yml", workspace, "profiles.yml")

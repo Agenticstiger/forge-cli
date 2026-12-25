@@ -154,20 +154,12 @@ class TestGateAgreesWithTheEmitters:
         # lands, which is the point of an agreement test.
         return sorted(_EXAMPLES.rglob("*.fluid.yaml"))
 
-    # The only contract x plugin pairs where a *mismatched* plugin still
-    # emits something. All three are the same shape: an S3-bound expose is
-    # structurally compatible with the GCP emitter, which happily produces a
-    # google_storage_bucket named after the S3 bucket and carrying
-    # `location: us-east-1` — an AWS region, which is not a valid GCS
-    # location. They are why the gate cannot be a zero-resource check alone,
-    # and why it belongs on the provider/binding pair rather than the output.
-    # (``aws-glue-data-lake/contract-iceberg.fluid.yaml`` left the set when the GCP
-    # emitter began refusing an unmapped principal that is not an IAM member: its
-    # ``role:data-analyst`` would have become ``group:role:data-analyst``.)
-    _WRONG_CLOUD_EMITS = {
-        ("aws-glue-data-lake/contract-etl-job.fluid.yaml", "gcp"),
-        ("aws-iceberg-lakehouse/contract.fluid.yaml", "gcp"),
-    }
+    # The contract x plugin pairs where a *mismatched* plugin still emits something: none.
+    # There were three, all of one shape: the GCP emitter read ``binding.format`` before the
+    # platform, so an S3-bound Iceberg expose got a google_storage_bucket named after the S3
+    # bucket and carrying ``location: us-east-1``, which is not a valid GCS location. The gate
+    # stays on the provider/binding pair: an empty module alone would not say why.
+    _WRONG_CLOUD_EMITS = frozenset()
 
     def _mismatched_pairs_that_emit(self):
         logger = logging.getLogger("test")

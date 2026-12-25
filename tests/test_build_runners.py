@@ -702,7 +702,7 @@ class TestGeneratedDbtProfile:
         monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
 
         build = {
-            "execution": {"runtime": {"platform": "bigquery", "resources": {}}},
+            "execution": {"runtime": {"platform": "bigquery", "resources": {"project": "p"}}},
             "properties": {},
         }
 
@@ -718,7 +718,7 @@ class TestGeneratedDbtProfile:
         monkeypatch.setenv("GCP_IMPERSONATE_SERVICE_ACCOUNT", "runner@proj.iam.gserviceaccount.com")
 
         build = {
-            "execution": {"runtime": {"platform": "bigquery", "resources": {}}},
+            "execution": {"runtime": {"platform": "bigquery", "resources": {"project": "p"}}},
             "properties": {},
         }
 

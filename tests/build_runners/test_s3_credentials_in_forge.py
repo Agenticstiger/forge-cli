@@ -266,6 +266,80 @@ def test_a_token_file_rewritten_in_place_is_seen_at_the_next_lookup(clean_aws, t
     assert _file_stamp(str(directory)) != first
 
 
+def _token_folder(tmp_path, count: int):
+    directory = tmp_path / "sso-cache"
+    directory.mkdir()
+    for number in range(count):
+        (directory / f"{number:03}.json").write_text("{}")
+    return directory
+
+
+def test_every_entry_of_a_token_folder_counts(tmp_path) -> None:
+    from fluid_build.providers._s3_credentials import _file_stamp
+
+    directory = _token_folder(tmp_path, 65)
+    first = _file_stamp(str(directory))
+    (directory / "064.json").write_text('{"a": 22}')
+    assert _file_stamp(str(directory)) != first
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a listing there carries each entry's stat")
+def test_an_entry_gone_since_the_listing_hides_no_other(tmp_path, monkeypatch) -> None:
+    """The tools of AWS replace a token file: it can be gone between the listing and its stat."""
+    import os
+
+    from fluid_build.providers import _s3_credentials
+
+    directory = _token_folder(tmp_path, 3)
+    real = os.scandir
+
+    class Listing:
+        def __init__(self, path: str) -> None:
+            with real(path) as found:
+                self.entries = list(found)
+
+        def __enter__(self):
+            (directory / "001.json").unlink(missing_ok=True)
+            return iter(self.entries)
+
+        def __exit__(self, *_: Any) -> None:
+            pass
+
+    with monkeypatch.context() as patched:
+        patched.setattr(_s3_credentials.os, "scandir", Listing)
+        gone = _s3_credentials._file_stamp(str(directory))
+    names = [part.split(":")[0] for part in gone.split(";")]
+    assert names == ["000.json", "001.json", "002.json"]
+    assert gone.split(";")[1] == "001.json:" and gone.split(";")[2].count(":") == 2
+    assert _s3_credentials._file_stamp(str(directory)) != gone  # the next lookup sees it is gone
+
+
+def test_a_folder_gone_or_not_readable_stamps_as_nothing(tmp_path, monkeypatch) -> None:
+    from fluid_build.providers import _s3_credentials
+
+    directory = _token_folder(tmp_path, 1)
+    for error in (FileNotFoundError, PermissionError):
+
+        def scandir(path: str, error: Any = error) -> Any:
+            raise error(path)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(_s3_credentials.os, "scandir", scandir)
+            assert _s3_credentials._file_stamp(str(directory)) == ""
+    assert _s3_credentials._file_stamp(str(tmp_path / "never")) == ""
+
+
+def test_the_lookup_key_changes_with_the_web_identity_token(clean_aws, tmp_path) -> None:
+    from fluid_build.providers import _s3_credentials
+
+    token = tmp_path / "token"
+    token.write_text("one")
+    clean_aws.setenv("AWS_WEB_IDENTITY_TOKEN_FILE", str(token))
+    before = _s3_credentials._environment_key()
+    token.write_text("another")
+    assert _s3_credentials._environment_key() != before
+
+
 def test_botocore_debug_lines_are_held_back_while_it_resolves(clean_aws, caplog) -> None:
     """Its debug lines carry the body of an STS or SSO answer: none of them is logged."""
     botocore_session = pytest.importorskip("botocore.session")

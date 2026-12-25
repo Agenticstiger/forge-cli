@@ -161,6 +161,17 @@ def is_cloud(binding: object, cloud: str) -> bool:
     return canonical_cloud(binding.get("platform")) == cloud
 
 
+def names_another_platform(binding: Mapping[str, Any], cloud: str) -> bool:
+    """Whether ``binding`` says that it is not on ``cloud``.
+
+    One that names no platform does not say so, nor one whose platform is still a template:
+    ``fluid validate`` reads those unresolved."""
+    platform = binding.get("platform")
+    if not isinstance(platform, str) or not platform.strip() or "{{" in platform:
+        return False
+    return not is_cloud(binding, cloud)
+
+
 def binds_cloud(contract: Mapping[str, Any], cloud: str) -> bool:
     """Does any expose bind ``cloud``? Reads a contract of any shape without raising."""
     exposes = contract.get("exposes")

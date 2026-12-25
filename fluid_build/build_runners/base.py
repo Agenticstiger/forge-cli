@@ -2187,6 +2187,7 @@ def run_builds_from_args(
                 # Forward the apply mode so destructive modes (replace
                 # / replace-and-build) append ``--full-refresh`` to dbt.
                 apply_mode=getattr(args, "mode", None),
+                contract=contract,
             )
         elif _spark_without_runner(build):
             result = _refuse_spark_without_runner(build_id)
