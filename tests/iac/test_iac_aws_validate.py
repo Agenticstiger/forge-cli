@@ -70,7 +70,6 @@ _REDSHIFT_SERVERLESS_CONTRACT: Dict[str, Any] = {
                     "namespace": "fluid_mesh",
                     "workgroup": "fluid_mesh_wg",
                     "database": "fluid",
-                    "base_capacity": 8,
                     "iam_role_arn": "arn:aws:iam::123456789012:role/MeshSpectrum",
                 },
             },

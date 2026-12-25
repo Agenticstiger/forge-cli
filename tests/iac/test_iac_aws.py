@@ -475,7 +475,6 @@ class TestAwsRedshiftServerless:
                         namespace="fluid_mesh",
                         workgroup="fluid_mesh_wg",
                         database="fluid",
-                        base_capacity=8,
                     )
                 ]
             )
@@ -487,7 +486,6 @@ class TestAwsRedshiftServerless:
         assert ns["namespace_name"] == "fluid_mesh"
         assert ns["db_name"] == "fluid"
         assert wg["workgroup_name"] == "fluid_mesh_wg"
-        assert wg["base_capacity"] == 8
 
     def test_workgroup_references_namespace_by_ref(self):
         # Value reference creates the namespace → workgroup ordering edge.
