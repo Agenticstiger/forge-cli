@@ -292,7 +292,8 @@ def test_from_source_with_a_catalog(monkeypatch: pytest.MonkeyPatch, caplog) -> 
 
     def from_tables(_session: Any, **asked: Any) -> Any:
         modelled.update(asked)
-        return SimpleNamespace(source_summary={}, dv2=None, dimensional=None)
+        osi = SimpleNamespace(relationships=[], datasets=[])
+        return SimpleNamespace(source_summary={}, dv2=None, dimensional=None, osi=osi)
 
     monkeypatch.setattr(agent._modeler, "from_tables", from_tables)
     with caplog.at_level(logging.WARNING):

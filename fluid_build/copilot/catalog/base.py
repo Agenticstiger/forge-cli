@@ -150,6 +150,9 @@ class CatalogAdapter(ABC):
     """
 
     name: str
+    #: Whether :meth:`get_table` asks the catalog for foreign keys. Where it does not, the model's
+    #: relationships are guessed from the columns' names.
+    reads_foreign_keys: bool = False
 
     @abstractmethod
     def list_tables(self, scope: CatalogScope) -> List[CatalogTable]:

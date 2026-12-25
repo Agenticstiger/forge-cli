@@ -124,6 +124,7 @@ class BigQueryCatalogAdapter(CatalogAdapter):
     """
 
     name = "bigquery"
+    reads_foreign_keys = True
 
     def __init__(self, credentials: BigQueryCredentials) -> None:
         self._credentials = credentials
@@ -309,17 +310,22 @@ class BigQueryCatalogAdapter(CatalogAdapter):
 
         # Primary keys + foreign keys via INFORMATION_SCHEMA. Soft-fail
         # — these are informational in BigQuery and frequently absent.
+        missed: List[str] = []
         pk_columns = safe_metadata_call(
             lambda: self._fetch_primary_key(client, project_quoted, dataset_quoted, table),
             fallback=[],
             description="bigquery primary-key fetch",
             log_target=fqn,
+            missed=missed,
+            reads="primary keys",
         )
         foreign_keys = safe_metadata_call(
-            lambda: self._fetch_foreign_keys(client, project_quoted, dataset_quoted, table),
+            lambda: self._fetch_foreign_keys(client, project_quoted, dataset_quoted, table, missed),
             fallback=[],
             description="bigquery foreign-key fetch",
             log_target=fqn,
+            missed=missed,
+            reads="foreign keys",
         )
         # Mark PK columns on the column list.
         if pk_columns:
@@ -340,6 +346,7 @@ class BigQueryCatalogAdapter(CatalogAdapter):
             foreign_keys=foreign_keys,
             partition_keys=partition_keys,
             clustering_keys=clustering_keys,
+            not_read=missed,
             columns=columns,
             last_modified=table_ref.modified,
         )
@@ -416,32 +423,54 @@ class BigQueryCatalogAdapter(CatalogAdapter):
         return [row["column_name"] for row in client.query(sql).result()]
 
     def _fetch_foreign_keys(
-        self, client: Any, project_quoted: str, dataset_quoted: str, table: str
+        self,
+        client: Any,
+        project_quoted: str,
+        dataset_quoted: str,
+        table: str,
+        missed: List[str],
     ) -> List[CatalogForeignKey]:
+        """Read the FOREIGN KEY constraints, each with its columns paired by position. A key whose
+        pairs cannot be told is left out and noted in ``missed``."""
+        # CONSTRAINT_COLUMN_USAGE names the target's columns in no order. The order is in
+        # KEY_COLUMN_USAGE: ``position_in_unique_constraint`` of a foreign key's column is the
+        # ``ordinal_position`` of the primary key's column it points at. A target in another
+        # dataset has no rows there, which matters for a key of several columns only. The joins to
+        # the target are LEFT joins, so that a key without one is noted and not lost.
         sql_template = """
-            SELECT tc.constraint_name,
+            SELECT kcu.constraint_name,
                    kcu.column_name,
-                   ccu.table_catalog,
-                   ccu.table_schema,
-                   ccu.table_name,
-                   ccu.column_name AS to_column
+                   target.table_catalog,
+                   target.table_schema,
+                   target.table_name,
+                   COALESCE(pk.column_name,
+                            CASE WHEN target.column_count = 1 THEN target.any_column END) AS to_column
               FROM {project}.{dataset}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS         tc
               JOIN {project}.{dataset}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE          kcu
                 ON tc.constraint_name = kcu.constraint_name
-              JOIN {project}.{dataset}.INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE   ccu
-                ON tc.constraint_name = ccu.constraint_name
+               AND tc.table_name      = kcu.table_name
+              LEFT JOIN (SELECT constraint_name, table_catalog, table_schema, table_name,
+                           COUNT(*)         AS column_count,
+                           MIN(column_name) AS any_column
+                      FROM {project}.{dataset}.INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE
+                     GROUP BY constraint_name, table_catalog, table_schema, table_name)  target
+                ON tc.constraint_name = target.constraint_name
+              LEFT JOIN {project}.{dataset}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE     pk
+                ON pk.table_schema     = target.table_schema
+               AND pk.table_name       = target.table_name
+               AND pk.position_in_unique_constraint IS NULL
+               AND pk.ordinal_position = kcu.position_in_unique_constraint
              WHERE tc.constraint_type = 'FOREIGN KEY'
                AND tc.table_name      = '{table_name}'
-             ORDER BY tc.constraint_name, kcu.ordinal_position
+             ORDER BY kcu.constraint_name, kcu.ordinal_position
         """
         sql = sql_template.format(
             project=project_quoted,
             dataset=dataset_quoted,
             table_name=table,
         )
-        rows = list(client.query(sql).result())
         grouped: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
+        for row in client.query(sql).result():
             entry = grouped.setdefault(
                 row["constraint_name"],
                 {
@@ -452,15 +481,14 @@ class BigQueryCatalogAdapter(CatalogAdapter):
             )
             entry["from_columns"].append(row["column_name"])
             entry["to_columns"].append(row["to_column"])
-        return [
-            CatalogForeignKey(
-                constraint_name=name,
-                from_columns=entry["from_columns"],
-                to_table=entry["to_table"],
-                to_columns=entry["to_columns"],
-            )
+        keys = [
+            CatalogForeignKey(constraint_name=name, **entry)
             for name, entry in grouped.items()
+            if None not in entry["to_columns"]
         ]
+        if len(keys) < len(grouped) and "foreign keys" not in missed:
+            missed.append("foreign keys")
+        return keys
 
     # -----------------------------------------------------------------
     # Error translation

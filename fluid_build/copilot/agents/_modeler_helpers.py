@@ -22,7 +22,7 @@ from __future__ import annotations
 # Stdlib
 import logging
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 # Re-import every type / helper the original file imported. The
 # helpers below reference these — keep them at top-level so the
@@ -38,6 +38,8 @@ from fluid_build.copilot.schemas.data_model import (
 )
 from fluid_build.copilot.schemas.intent import BusinessIntent
 from fluid_build.copilot.schemas.osi import (
+    DECLARED_KEY,
+    OSIDataset,
     OSIRelationship,
 )
 from fluid_build.copilot.schemas.stage_outputs import (
@@ -124,11 +126,22 @@ def _is_date_type(logical_type: str) -> bool:
     return any(token in upper for token in _DATE_TYPE_TOKENS)
 
 
-def _infer_foreign_keys(table: TableDefinition, all_table_names: Sequence[str]) -> List[str]:
-    """Infer FK columns by name pattern + cross-reference with siblings.
+#: How the description of a relationship begins that was guessed from the name of a column.
+GUESSED_KEY = "Foreign-key style column"
 
-    Without explicit FOREIGN KEY parsing (the DDL parser today only
-    extracts PRIMARY KEYs), we approximate FKs by:
+
+def declared_key_columns(table: TableDefinition) -> Dict[str, str]:
+    """The columns that a declared foreign key of ``table`` holds, by their names in lower case.
+    Nothing is guessed about them, also when the key points at a table that is not modelled."""
+    return {name.lower(): name for key in table.foreign_keys for name in key.columns}
+
+
+def _infer_foreign_keys(table: TableDefinition, all_table_names: Sequence[str]) -> List[str]:
+    """The FK columns of ``table``: those of the keys its source declares, then those that look
+    like one by name pattern + cross-reference with siblings.
+
+    A source that declares none (the DDL parser today only
+    extracts PRIMARY KEYs) leaves the names, which approximate FKs by:
     1. Column name ends in ``_id`` AND its stem matches another table
        name (e.g. ``customer_id`` ↔ ``customers``).
     2. Column name ends in ``_id`` AND is not the table's own PK.
@@ -139,15 +152,17 @@ def _infer_foreign_keys(table: TableDefinition, all_table_names: Sequence[str]) 
     leans on for FK columns, just at parser-time rather than at SQL
     compile time.
     """
-    pk_set = {key.lower() for key in table.primary_keys}
+    declared = declared_key_columns(table)
+    settled = {key.lower() for key in table.primary_keys} | set(declared)
     sibling_stems = {_slug(other).lower() for other in all_table_names if other != table.name}
-    fks: List[str] = []
+    fks: List[str] = list(declared.values())
     for column in table.columns:
         name_lower = column.name.lower()
         if not _is_id_column(column.name):
             continue
-        if name_lower in pk_set:
-            # The table's own PK is not an FK (degenerate dim, not FK).
+        if name_lower in settled:
+            # The table's own PK is not an FK (degenerate dim, not FK), and a
+            # declared one is on the list already.
             continue
         # Strip trailing _id/_key/_sk/_fk → match against sibling names.
         stem = name_lower
@@ -199,8 +214,18 @@ def _classify_fact_or_dim(
     return "dim"
 
 
+def _count_declared_references(tables: Sequence[TableDefinition]) -> Dict[str, int]:
+    """How many of the other ``tables`` declare a foreign key to each table."""
+    counts = {table.name: 0 for table in tables}
+    for table in tables:
+        for target in {key.to_table for key in table.foreign_keys if key.to_table}:
+            if target != table.name:
+                counts[target] += 1
+    return counts
+
+
 def _build_referenced_by_counts(tables: Sequence[TableDefinition]) -> Dict[str, int]:
-    """Count how many sibling tables reference each table by name pattern.
+    """Count how many sibling tables reference each table, by a declared key or by name pattern.
 
     Mirrors the name-pattern inference in ``_infer_foreign_keys`` but
     flipped: for every table T, count how many other tables have a
@@ -216,9 +241,9 @@ def _build_referenced_by_counts(tables: Sequence[TableDefinition]) -> Dict[str, 
         if stem.endswith("s"):
             name_stems_to_table[stem[:-1]] = name
 
-    counts: Dict[str, int] = {name: 0 for name in names}
+    counts = _count_declared_references(tables)
     for table in tables:
-        pk_set = {key.lower() for key in table.primary_keys}
+        pk_set = {key.lower() for key in table.primary_keys} | set(declared_key_columns(table))
         for column in table.columns:
             name_lower = column.name.lower()
             if not _is_id_column(column.name) or name_lower in pk_set:
@@ -357,26 +382,26 @@ def _append_unique(values: List[str], value: str) -> None:
         values.append(value)
 
 
-def _merge_relationship_into_link(link: LinkDefinition, rel: Dict[str, str]) -> None:
-    left_col, right_col = _split_join_columns(rel["join_condition"])
-    join_key = JoinKeyDetail(
-        table1=rel["source_entity"],
-        column1=left_col,
-        table2=rel["target_entity"],
-        column2=right_col,
-        reasoning=rel["reasoning"],
-    )
-    join_signature = (
-        join_key.table1,
-        join_key.column1,
-        join_key.table2,
-        join_key.column2,
-    )
-    if not any(
-        (existing.table1, existing.column1, existing.table2, existing.column2) == join_signature
-        for existing in link.join_keys
-    ):
-        link.join_keys.append(join_key)
+def _merge_relationship_into_link(link: LinkDefinition, rel: Dict[str, Any]) -> None:
+    for left_col, right_col in rel.get("pairs") or [_split_join_columns(rel["join_condition"])]:
+        join_key = JoinKeyDetail(
+            table1=rel["source_entity"],
+            column1=left_col,
+            table2=rel["target_entity"],
+            column2=right_col,
+            reasoning=rel["reasoning"],
+        )
+        join_signature = (
+            join_key.table1,
+            join_key.column1,
+            join_key.table2,
+            join_key.column2,
+        )
+        if not any(
+            (existing.table1, existing.column1, existing.table2, existing.column2) == join_signature
+            for existing in link.join_keys
+        ):
+            link.join_keys.append(join_key)
 
     relationship = EntityRelationship(
         source_entity=rel["source_entity"],
@@ -404,10 +429,18 @@ def _merge_relationship_into_link(link: LinkDefinition, rel: Dict[str, str]) -> 
 
 def _merge_relationship_into_osi(
     relationships: List[OSIRelationship],
-    rel: Dict[str, str],
+    rel: Dict[str, Any],
 ) -> None:
+    if rel.get("pairs"):
+        # Whole and by itself: two keys between the same two tables are two relationships.
+        relationships.append(_declared_osi(rel, rel["source_entity"], rel["target_entity"]))
+        return
     left_col, right_col = _split_join_columns(rel["join_condition"])
     osi_name = f"{rel['source_entity']}_to_{rel['target_entity']}"
+    declared = {_slug(existing.name) for existing in relationships if existing.declared}
+    while _slug(osi_name) in declared:
+        # A guess never joins a declared key, nor takes its name.
+        osi_name = f"{osi_name}_{left_col}"
     for existing in relationships:
         if existing.name != osi_name:
             continue
@@ -426,6 +459,117 @@ def _merge_relationship_into_osi(
             description=rel["reasoning"],
         )
     )
+
+
+#: The names Snowflake and BigQuery give a foreign key that was declared without one.
+_MADE_UP_NAME = re.compile(r"(?i)SYS_CONSTRAINT|fk\$\d+\Z")
+
+
+def declared_relationships(tables: Sequence[TableDefinition]) -> List[Dict[str, Any]]:
+    """One relationship for each foreign key the source declares between two of ``tables``, with
+    its columns as ``pairs``. It bears the name of its constraint, unless the warehouse made that
+    name up."""
+    found: List[Dict[str, Any]] = []
+    names: Set[str] = set()
+    for table in tables:
+        for key in table.foreign_keys:
+            if key.to_table is None:
+                continue
+            given = (key.name or "").rpartition(".")[2]
+            if not given or _MADE_UP_NAME.match(given):
+                given = f"{table.name}_to_{key.to_table}"
+            name = _slug(given)
+            if name in names:
+                name = _slug("_".join([table.name, given, *key.columns]))
+            while name in names:
+                # Tables or columns that differ in letter case only.
+                name = f"{name}_again"
+            names.add(name)
+            pairs = list(zip(key.columns, key.to_columns, strict=True))
+            found.append(
+                {
+                    "name": name,
+                    "source_entity": table.name,
+                    "target_entity": key.to_table,
+                    "relationship_type": "many_to_one",
+                    "join_condition": " AND ".join(
+                        f"{table.name}.{left} = {key.to_table}.{right}" for left, right in pairs
+                    ),
+                    "reasoning": (
+                        f"{DECLARED_KEY}: {table.name} ({', '.join(key.columns)}) "
+                        f"references {key.to_table} ({', '.join(key.to_columns)})."
+                    ),
+                    "pairs": pairs,
+                }
+            )
+    return found
+
+
+def put_declared_relationships(
+    relationships: List[OSIRelationship],
+    datasets: Sequence[OSIDataset],
+    tables: Sequence[TableDefinition],
+) -> List[str]:
+    """Put the declared keys of ``tables`` on ``relationships``, whoever wrote them, in place of
+    what was guessed about the same columns. Returns the keys that ``datasets`` have no place for,
+    as ``loans.reader to readers``: a model can leave a table or a column out."""
+    at: Dict[str, OSIDataset] = {}
+    for dataset in datasets:
+        table = dataset.made_of([table.name for table in tables])
+        if table is not None and (table not in at or dataset.name == table):
+            at[table] = dataset
+    placed: List[OSIRelationship] = []
+    left_out: List[str] = []
+    for rel in declared_relationships(tables):
+        source, target = at.get(rel["source_entity"]), at.get(rel["target_entity"])
+        if source and target and _hold_the_columns(source, target, rel["pairs"]):
+            placed.append(_declared_osi(rel, source.name, target.name))
+        else:
+            columns = ", ".join(pair[0] for pair in rel["pairs"])
+            left_out.append(f"{rel['source_entity']}.{columns} to {rel['target_entity']}")
+    names = {_slug(key.name) for key in placed}
+    kept = [
+        existing
+        for existing in relationships
+        if not existing.declared
+        and _slug(existing.name) not in names
+        and not _is_settled(existing, placed)
+    ]
+    relationships[:] = [*placed, *kept]
+    return left_out
+
+
+def _hold_the_columns(
+    source: OSIDataset, target: OSIDataset, pairs: Sequence[Sequence[str]]
+) -> bool:
+    left = {field.name for field in source.fields}
+    right = {field.name for field in target.fields}
+    return all(pair[0] in left and pair[1] in right for pair in pairs)
+
+
+def _declared_osi(rel: Dict[str, Any], source: str, target: str) -> OSIRelationship:
+    return OSIRelationship(
+        name=rel["name"],
+        from_=source,
+        to=target,
+        from_columns=[pair[0] for pair in rel["pairs"]],
+        to_columns=[pair[1] for pair in rel["pairs"]],
+        description=rel["reasoning"],
+    )
+
+
+def _is_settled(guess: OSIRelationship, keys: Sequence[OSIRelationship]) -> bool:
+    """Whether the declared ``keys`` answer what ``guess`` says: each of its columns is one of
+    theirs, or it leads to the same table and holds a whole key and more, or names no column."""
+    columns = {column.lower() for column in guess.from_columns}
+    own = [
+        (key.to, {column.lower() for column in key.from_columns})
+        for key in keys
+        if key.from_ == guess.from_
+    ]
+    if any(to == guess.to and (held <= columns or not columns) for to, held in own):
+        return True
+    return bool(columns) and columns <= {column for _, held in own for column in held}
 
 
 # ── Helpers below the class ────────────────────────────────────────

@@ -74,7 +74,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, Callable, List, Optional, TypeVar
 
 from fluid_build.copilot.catalog.base import (
     CatalogConfigError,
@@ -152,11 +152,13 @@ def safe_metadata_call(
     fallback: _T,
     description: str,
     log_target: Optional[Any] = None,
+    missed: Optional[List[str]] = None,
+    reads: str = "",
 ) -> _T:
     """Run ``func``; on any exception log + return ``fallback``.
 
     Pattern 1 — soft-fail on optional metadata views. Snowflake
-    KEY_COLUMN_USAGE, Unity column-mask API, BigQuery
+    SHOW IMPORTED KEYS, Unity column-mask API, BigQuery
     PARTITIONS-by-name, DataHub relationship aspects — every catalog
     has metadata views that may simply not exist for a given table
     or may be unauthorised under the user's role. Wrapping each
@@ -185,6 +187,10 @@ def safe_metadata_call(
         Optional structured log context (e.g., the FQN being
         inspected). Logged alongside the description so failures
         from different tables don't all look the same.
+    missed / reads:
+        On a failure ``reads`` ("foreign keys") is added to ``missed``, the
+        list the adapter puts on :attr:`CatalogTable.not_read`, so that an
+        empty answer and a refused one are told apart.
     """
     try:
         return func()
@@ -195,6 +201,8 @@ def safe_metadata_call(
             exc,
             log_target if log_target is not None else "(no context)",
         )
+        if missed is not None and reads not in missed:
+            missed.append(reads)
         return fallback
 
 
