@@ -84,13 +84,6 @@ def _contract(**extra: Any) -> Dict[str, Any]:
 
 _ACTIONS: List[Dict[str, Any]] = [
     {
-        "op": "sf.stream.ensure",
-        "database": "LIBRARY_DB",
-        "schema": "LENDING",
-        "name": "LOANS_STREAM",
-        "source_table": "LOANS",
-    },
-    {
         "op": "sf.task.ensure",
         "database": "LIBRARY_DB",
         "schema": "LENDING",
@@ -185,7 +178,7 @@ def test_the_view_carries_the_product_tags_and_its_own_labels_not_the_tables() -
 def test_the_other_objects_carry_the_product_tags_only() -> None:
     contract, resources = _owned_everything()
     applied = _applied(resources)
-    for rtype in ("snowflake_warehouse", "snowflake_task", "snowflake_stream_on_table"):
+    for rtype in ("snowflake_warehouse", "snowflake_task"):
         carried = _of_type(applied, rtype)
         for name, value in {**keys.tags_for("snowflake", contract), **_PRODUCT_TAGS}.items():
             assert carried[name] == value, (rtype, name)
@@ -242,7 +235,6 @@ def test_the_registry_keys_keep_the_grouped_addresses_they_had() -> None:
         "snowflake_table": "TABLE",
         "snowflake_view": "VIEW",
         "snowflake_task": "TASK",
-        "snowflake_stream_on_table": "STREAM",
     }
     present = [kind for rtype, kind in kinds.items() if resources.get(rtype)]
     for tag in keys.tags_for("snowflake", contract):

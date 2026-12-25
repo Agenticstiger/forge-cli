@@ -148,8 +148,10 @@ def test_a_failed_check_stops_the_run_before_a_policy_or_a_task_is_looked_up(
         tofu["exists"] = {address}
     else:
         tofu["exists"] = {DATABASE, SCHEMA, address}
-    (messages,) = _checked_sources(contract).values()
-    check_plan["result"] = _failed(messages[0])
+    # A row filter names a role, whose own look-up carries a check too: fail the session's.
+    key = f"binding.location.{kind.rpartition('-')[2]}"
+    (message,) = [m for found in _checked_sources(contract).values() for m in found if key in m]
+    check_plan["result"] = _failed(message)
 
     with pytest.raises(CLIError) as raised:
         _run(path, contract, tmp_path)

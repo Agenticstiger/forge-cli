@@ -25,22 +25,15 @@ that is suspended when it does.
 
 What is not, and why:
 
-* A view of the ``views`` list. The provider re-creates a view after an import (``CREATE OR
-  REPLACE VIEW``), and a tag or a row access policy set on it outside forge does not survive
-  that, so the apply stops on it and :mod:`snowflake_brownfield` says how to go on.
 * A warehouse. The ownership check that runs before every apply reads the import candidates
   to see whether a container changed hands, and a warehouse candidate that does not exist yet
   looks like a change from referenced to owned, so a product with state that adds an owned
   warehouse would be stopped.
-* A stream. After an import the provider's plan updates it, and it runs that as a re-create,
-  which drops the changes the stream has not delivered yet.
 * A masking policy. After an import the provider's plan replaces it.
 * An external volume and a Glue catalog integration. They are account level, and what the
   plan does after an import has not been checked.
-* A procedure and a function (their import id carries the argument signature, and Snowflake
-  does not return every attribute, so most of their settings would force a re-create after an
-  import) and the column masking application (the provider has no import for it).
-  :mod:`snowflake_brownfield` says so when an apply fails on one of them.
+* The column masking application (the provider has no import for it).
+  :mod:`snowflake_brownfield` says so when an apply fails on one.
 * Grants and tag associations, which an apply creates again without error.
 * What ``discover_imports`` already adopts by itself.
 """

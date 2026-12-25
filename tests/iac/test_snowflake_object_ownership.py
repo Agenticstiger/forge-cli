@@ -129,17 +129,8 @@ def test_a_name_with_a_dot_or_a_space_is_one_quoted_name() -> None:
 
 def test_only_the_objects_forge_can_make_for_a_product_are_named() -> None:
     contract = _contract()
-    contract["security"] = {
-        "policies": {
-            "row_access": [
-                {
-                    "name": "BRANCH_ONLY",
-                    "condition": "TRUE",
-                    "signature": "(VAL VARCHAR) RETURNS BOOLEAN",
-                }
-            ]
-        }
-    }
+    row_filter = {"principal": "role:VOLUNTEER", "where": "LOAN_ID > 0"}
+    contract["exposes"][0]["policy"] = {"authz": {"rowFilters": [row_filter]}}
     blocks = _blocks(contract)
     assert any(to.startswith("snowflake_row_access_policy.") for to in blocks)
     for to, block in blocks.items():

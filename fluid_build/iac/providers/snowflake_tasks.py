@@ -261,7 +261,7 @@ def _kind(value: Any) -> str:
 def _shape_findings(contract: Mapping[str, Any]) -> List[UnsupportedBindingError]:
     """An ``orchestration`` that is not a mapping, ``orchestration.tasks`` that is not a list, and
     a task entry that is not a mapping: the Snowflake planner stops on each, and the run then
-    plans none of the product's tasks, views or streams."""
+    plans none of the product's tasks."""
     if "orchestration" not in contract:
         return []
     orchestration = contract.get("orchestration")

@@ -32,7 +32,6 @@ DATABASE = "snowflake_database.library_loans_LIBRARY_DB"
 SCHEMA = "snowflake_schema.library_loans_LIBRARY_DB_CIRC"
 TABLE = "snowflake_table.library_loans_LIBRARY_DB_CIRC_LOANS"
 TABLE_NAME = '"LIBRARY_DB"."CIRC"."LOANS"'
-_BRANCH_ONLY = '"LIBRARY_DB"."CIRC"."BRANCH_ONLY"'
 _NIGHTLY = '"LIBRARY_DB"."CIRC"."NIGHTLY"'
 
 CONTRACT: Dict[str, Any] = {
@@ -387,17 +386,10 @@ def test_a_plugin_with_no_usable_words_is_refused_in_the_words_of_the_engine(plu
 
 def _policy_contract() -> Dict[str, Any]:
     contract = json.loads(json.dumps(CONTRACT))
-    contract["security"] = {
-        "policies": {
-            "row_access": [
-                {
-                    "name": "BRANCH_ONLY",
-                    "condition": "TRUE",
-                    "signature": "(VAL VARCHAR) RETURNS BOOLEAN",
-                }
-            ]
-        }
-    }
+    expose = contract["exposes"][0]
+    expose["contract"]["schema"].append({"name": "BRANCH", "type": "string"})
+    row_filter = {"principal": "role:VOLUNTEER", "where": "BRANCH = 'NORTH'"}
+    expose["policy"] = {"authz": {"rowFilters": [row_filter]}}
     return contract
 
 
@@ -412,6 +404,13 @@ def _behind_the_container(kind: str, monkeypatch) -> Dict[str, Any]:
     return contract, next(b.to for b in blocks if b.to.startswith(prefix))
 
 
+def _id_of(contract: Dict[str, Any], address: str) -> str:
+    """The path ``address`` is imported by: forge makes the name of a derived policy."""
+    actions = _planned() if address.startswith("snowflake_task.") else []
+    blocks = get_iac_plugin("snowflake").discover_imports(contract, actions)
+    return next(b.id for b in blocks if b.to == address)
+
+
 @pytest.mark.parametrize("kind", ["policy", "task"])
 def test_a_policy_or_a_task_behind_a_database_and_schema_nobody_marked_is_not_adopted(
     tofu, tmp_path, monkeypatch, kind
@@ -424,7 +423,8 @@ def test_a_policy_or_a_task_behind_a_database_and_schema_nobody_marked_is_not_ad
     with pytest.raises(CLIError) as raised:
         engine.apply_via_opentofu(_args(tmp_path, contract=contract), _LOG)
 
-    name = _BRANCH_ONLY if kind == "policy" else _NIGHTLY
+    name = _id_of(contract, address)
+    assert name == _NIGHTLY or name.startswith('"LIBRARY_DB"."CIRC"."FLUID_RF_')
     assert raised.value.event == "table_adoption_requires_flag"
     assert raised.value.context["tables"] == sorted(['"LIBRARY_DB"', '"LIBRARY_DB"."CIRC"', name])
     assert address in {a for a, _ in tofu["import"]}  # it was looked up ...
@@ -461,7 +461,8 @@ def test_a_policy_or_a_task_in_containers_the_state_holds_is_looked_at_itself(
     with pytest.raises(CLIError) as raised:
         engine.apply_via_opentofu(_args(tmp_path, contract=contract), _LOG)
 
-    name = _BRANCH_ONLY if kind == "policy" else _NIGHTLY
+    name = _id_of(contract, address)
+    assert name == _NIGHTLY or name.startswith('"LIBRARY_DB"."CIRC"."FLUID_RF_')
     statement = "ALTER ROW ACCESS POLICY" if kind == "policy" else "ALTER TASK"
     error = raised.value
     assert error.event == "table_adoption_requires_flag"

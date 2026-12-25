@@ -989,7 +989,7 @@ def import_blocks(
 
     ``schema_keys`` are the schemas the module creates (the home of the tags is the first, as in
     ``_tag_home``), ``exposes`` the exposes whose table or view the emitter writes, and
-    ``other_objects`` whether planned objects (a task, a stream) come with them; with no schema,
+    ``other_objects`` whether planned objects (a task) come with them; with no schema,
     or neither, nothing is tagged. The tags are the ones :func:`emit_tags` writes, planned from the
     contract alone, so adoption never runs the emitter, and never fails the apply: a contract
     this cannot plan is the emitter's to refuse. Creating a tag over an existing one fails, so

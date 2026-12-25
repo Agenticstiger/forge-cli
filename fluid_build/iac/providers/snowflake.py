@@ -1245,22 +1245,18 @@ def _container_deps(
     cid: str,
     database: Any,
     schema: Any = None,
-    *,
-    table: Any = None,
 ) -> List[str]:
-    """``depends_on`` addresses for the container an orchestration / governance
-    resource sits in — its database, schema, and (optionally) table.
+    """``depends_on`` addresses for the container a planned task sits in: its
+    database and schema.
 
-    Planned streams / tasks / views / procedures / functions, masking and
-    row-access policies, and grants all name their database + schema as plain
-    literal strings — which carry no OpenTofu dependency edge. When the *same*
-    module also emits those container resources (from the contract's
-    ``exposes``), this returns their addresses so the caller can attach an
-    explicit ``depends_on``: without it a cold ``tofu apply`` can race a
-    stream ahead of the schema that holds it. Returns ``[]`` when the
-    container is external (pre-existing) — the resource then applies against
-    infrastructure that already exists, exactly as before. Order is stable
-    (database, schema, table) so the emitted module stays byte-deterministic.
+    A planned task names them as plain literal strings, which carry no
+    OpenTofu dependency edge. When the *same* module also emits those
+    container resources (from the contract's ``exposes``), this returns their
+    addresses so the caller can attach an explicit ``depends_on``: without it
+    a cold ``tofu apply`` can race a task ahead of the schema that holds it.
+    Returns ``[]`` when the container is external: the task then applies
+    against infrastructure that already exists. Order is stable (database,
+    schema) so the emitted module stays byte-deterministic.
     """
     deps: List[str] = []
     if not database:
@@ -1272,11 +1268,6 @@ def _container_deps(
         sc_key = _schema_key(cid, str(database), str(schema))
         if sc_key in resources.get("snowflake_schema", {}):
             deps.append(f"snowflake_schema.{sc_key}")
-        if table:
-            tbl_key = safe_ident(f"{cid}_{database}_{schema}_{table}")
-            for resource_type in ("snowflake_table", "snowflake_iceberg_table", "snowflake_view"):
-                if tbl_key in resources.get(resource_type, {}):
-                    deps.append(f"{resource_type}.{tbl_key}")
     return deps
 
 

@@ -153,34 +153,27 @@ class TestInterpolationEscaping:
         schema = json.loads(doc["resource"]["google_bigquery_table"]["p_t"]["schema"])
         assert schema[0]["description"] == '$${file("/x")}'
 
-    def test_snowflake_masking_policy_body_interpolation_is_escaped(self):
+    def test_snowflake_policy_body_interpolation_is_escaped(self):
+        row_filter = {"principal": "role:READER", "where": """c = '${file("/x")}'"""}
         contract = {
             "id": "p",
             "exposes": [
                 {
+                    "exposeId": "t",
                     "binding": {
                         "platform": "snowflake",
                         "format": "snowflake_table",
                         "location": {"database": "DB", "schema": "SC", "table": "T"},
                     },
                     "contract": {"schema": [{"name": "c", "type": "string"}]},
+                    "policy": {"authz": {"rowFilters": [row_filter]}},
                 }
             ],
-            "security": {
-                "policies": {
-                    "masking": [
-                        {
-                            "name": "M",
-                            "body": '${file("/x")}',
-                            "signature": "(v VARCHAR) RETURNS VARCHAR",
-                        }
-                    ]
-                }
-            },
         }
         doc = json.loads(build_module(get_iac_plugin("snowflake"), contract))
-        policy = doc["resource"]["snowflake_masking_policy"]["p_masking_DB_SC_M"]
-        assert policy["body"] == '$${file("/x")}'
+        (policy,) = doc["resource"]["snowflake_row_access_policy"].values()
+        assert '$${file("/x")}' in policy["body"]
+        assert "${file(" not in policy["body"].replace("$${file(", "")
 
     def test_emitter_cross_reference_is_not_escaped(self):
         contract = {

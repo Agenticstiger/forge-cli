@@ -17,7 +17,6 @@ from fluid_build.iac import build_module, get_iac_plugin
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import LOCK_FILE_NAME, dependency_lock, write_dependency_lock
 from fluid_build.iac.providers.snowflake import (
-    _parse_policy_signature,
     _sf_type,
     _task_schedule,
 )
@@ -153,49 +152,7 @@ class TestSnowflakeModuleOutput:
 
 
 class TestSnowflakeGrants:
-    """``security.access_control.grants[]`` → ``snowflake_grant_privileges_to_account_role``."""
-
-    def _with_grants(self, grants):
-        return {
-            "id": "silver.demo",
-            "name": "Demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {"access_control": {"grants": grants}},
-        }
-
-    def test_schema_object_grant(self):
-        res = _sf().emit(
-            self._with_grants(
-                [
-                    {
-                        "role": "ANALYST",
-                        "privilege": "SELECT",
-                        "object_type": "TABLE",
-                        "object_name": "DB.SC.T",
-                    }
-                ]
-            )
-        )
-        grant = next(iter(res["snowflake_grant_privileges_to_account_role"].values()))
-        assert grant["account_role_name"] == "ANALYST"
-        assert grant["privileges"] == ["SELECT"]
-        assert grant["on_schema_object"] == {"object_type": "TABLE", "object_name": "DB.SC.T"}
-
-    def test_account_object_grant(self):
-        res = _sf().emit(
-            self._with_grants(
-                [
-                    {
-                        "role": "LOADER",
-                        "privilege": "USAGE",
-                        "object_type": "DATABASE",
-                        "object_name": "DB",
-                    }
-                ]
-            )
-        )
-        grant = next(iter(res["snowflake_grant_privileges_to_account_role"].values()))
-        assert grant["on_account_object"] == {"object_type": "DATABASE", "object_name": "DB"}
+    """``snowflake_grant_privileges_to_account_role`` comes from the access declarations."""
 
     def test_no_grants_means_no_grant_resources(self):
         res = _sf().emit(_contract([_table_exposure(database="DB", schema="SC", table="T")]))
@@ -203,26 +160,7 @@ class TestSnowflakeGrants:
 
 
 class TestSnowflakePlannedActions:
-    """``emit(contract, actions)`` — streams / tasks / views from planner ops."""
-
-    def test_stream_on_table(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.stream.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "ORDERS_STREAM",
-                    "source_table": "ORDERS",
-                    "append_only": True,
-                }
-            ],
-        )
-        stream = next(iter(res["snowflake_stream_on_table"].values()))
-        assert stream["name"] == "ORDERS_STREAM"
-        assert stream["table"] == '"DB"."SC"."ORDERS"'
-        assert stream["append_only"] == "true"
+    """``emit(contract, actions)``: tasks from planner ops."""
 
     def test_task_started_when_resumed(self):
         res = _sf().emit(
@@ -264,39 +202,6 @@ class TestSnowflakePlannedActions:
         )
         assert next(iter(res["snowflake_task"].values()))["started"] is False
 
-    def test_view_from_views_section(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.view.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "V_RECENT",
-                    "query": "SELECT * FROM DB.SC.ORDERS",
-                }
-            ],
-        )
-        view = next(iter(res["snowflake_view"].values()))
-        assert view["statement"] == "SELECT * FROM DB.SC.ORDERS"
-        assert "is_secure" not in view
-
-    def test_materialized_view_keeps_secure_flag(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.view.materialized.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "V_MAT",
-                    "query": "SELECT 1 AS X",
-                    "secure": True,
-                }
-            ],
-        )
-        assert next(iter(res["snowflake_view"].values()))["is_secure"] == "true"
-
     def test_raw_sql_ops_are_skipped(self):
         # `sf.sql.execute` (masking/row-access DDL, embedded SQL) has no
         # declarative form — it must not produce a resource.
@@ -310,120 +215,6 @@ class TestSnowflakePlannedActions:
         res = _sf().emit(_contract([_table_exposure(database="DB", schema="SC", table="T")]), [])
         assert "snowflake_stream_on_table" not in res
         assert "snowflake_task" not in res
-
-
-class TestSnowflakeProceduresAndPolicies:
-    """SQL procedures / functions (from ops) and masking / row-access policies."""
-
-    def test_sql_procedure(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.procedure.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "REFRESH",
-                    "language": "SQL",
-                    "parameters": [],
-                    "body": "BEGIN RETURN 'ok'; END;",
-                }
-            ],
-        )
-        proc = next(iter(res["snowflake_procedure_sql"].values()))
-        assert proc["name"] == "REFRESH"
-        assert proc["procedure_definition"] == "BEGIN RETURN 'ok'; END;"
-        assert proc["return_type"] == "VARCHAR"
-
-    def test_non_sql_procedure_skipped(self):
-        # Python / Java procedures need runtime config the contract lacks.
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.procedure.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "P",
-                    "language": "PYTHON",
-                    "body": "def main(): ...",
-                }
-            ],
-        )
-        assert res == {}
-
-    def test_sql_function_with_args(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.udf.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "MASK_FN",
-                    "language": "SQL",
-                    "return_type": "VARCHAR",
-                    "parameters": [{"name": "e", "type": "VARCHAR"}],
-                    "body": "REGEXP_REPLACE(e, '.+@', '***@')",
-                }
-            ],
-        )
-        fn = next(iter(res["snowflake_function_sql"].values()))
-        assert fn["arguments"] == [{"arg_name": "e", "arg_data_type": "VARCHAR"}]
-        assert fn["return_type"] == "VARCHAR"
-
-    def test_masking_policy(self):
-        c = {
-            "id": "d",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "policies": {
-                    "masking": [
-                        {
-                            "name": "MASK_PII",
-                            "body": "'***'",
-                            "signature": "(val VARCHAR) RETURNS VARCHAR",
-                        }
-                    ]
-                }
-            },
-        }
-        pol = next(iter(_sf().emit(c)["snowflake_masking_policy"].values()))
-        assert pol["name"] == "MASK_PII"
-        assert pol["database"] == "DB"
-        assert pol["schema"] == "SC"
-        assert pol["argument"] == [{"name": "val", "type": "VARCHAR"}]
-        assert pol["return_data_type"] == "VARCHAR"
-
-    def test_row_access_policy(self):
-        c = {
-            "id": "d",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "policies": {
-                    "row_access": [
-                        {
-                            "name": "TENANT",
-                            "condition": "tid = CURRENT_ACCOUNT()",
-                            "signature": "(tid VARCHAR) RETURNS BOOLEAN",
-                        }
-                    ]
-                }
-            },
-        }
-        pol = next(iter(_sf().emit(c)["snowflake_row_access_policy"].values()))
-        assert pol["name"] == "TENANT"
-        assert pol["body"] == "tid = CURRENT_ACCOUNT()"
-        assert pol["argument"] == [{"name": "tid", "type": "VARCHAR"}]
-
-    def test_policy_skipped_without_home_schema(self):
-        # No Snowflake exposure → no home schema → policies are skipped.
-        c = {
-            "id": "d",
-            "exposes": [],
-            "security": {"policies": {"masking": [{"name": "M", "body": "'x'"}]}},
-        }
-        assert "snowflake_masking_policy" not in _sf().emit(c)
 
 
 class TestSnowflakeCredentialEnv:
@@ -765,56 +556,6 @@ class TestSnowflakeTypeMapping:
         assert _sf_type("") == "VARCHAR"
 
 
-class TestSnowflakeGrantEdgeCases:
-    """``_emit_grants`` — account/schema scoping, account-wide, malformed entries."""
-
-    def _emit_grant(self, grant):
-        contract = {
-            "id": "silver.demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {"access_control": {"grants": [grant]}},
-        }
-        return _sf().emit(contract).get("snowflake_grant_privileges_to_account_role", {})
-
-    def test_grant_without_object_targets_the_account(self):
-        # No object_type/object_name → an account-wide grant (`on_account`).
-        body = next(
-            iter(self._emit_grant({"role": "SYSADMIN", "privilege": "CREATE DATABASE"}).values())
-        )
-        assert body["on_account"] is True
-        assert "on_schema_object" not in body and "on_account_object" not in body
-
-    @pytest.mark.parametrize("object_type", ["WAREHOUSE", "INTEGRATION"])
-    def test_warehouse_and_integration_are_account_level(self, object_type):
-        body = next(
-            iter(
-                self._emit_grant(
-                    {
-                        "role": "LOADER",
-                        "privilege": "USAGE",
-                        "object_type": object_type,
-                        "object_name": "OBJ",
-                    }
-                ).values()
-            )
-        )
-        assert body["on_account_object"]["object_type"] == object_type
-
-    def test_grant_missing_role_is_skipped(self):
-        assert self._emit_grant({"privilege": "SELECT"}) == {}
-
-    def test_grant_missing_privilege_is_skipped(self):
-        assert self._emit_grant({"role": "ANALYST"}) == {}
-
-    def test_non_mapping_grant_entry_is_skipped(self):
-        contract = {
-            "id": "d",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {"access_control": {"grants": ["NOT_A_DICT", None]}},
-        }
-        assert "snowflake_grant_privileges_to_account_role" not in _sf().emit(contract)
-
-
 class TestSnowflakeTaskEdgeCases:
     """``_emit_planned_task`` — DAG deps, optional warehouse/schedule, guards."""
 
@@ -860,103 +601,6 @@ class TestSnowflakeTaskEdgeCases:
         assert "snowflake_task" not in res
 
 
-class TestSnowflakeStreamEdgeCases:
-    """``_emit_planned_stream`` — optional append-only, guard."""
-
-    def test_stream_without_append_only_omits_the_flag(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.stream.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "S",
-                    "source_table": "SRC",
-                }
-            ],
-        )
-        assert "append_only" not in next(iter(res["snowflake_stream_on_table"].values()))
-
-    def test_incomplete_stream_is_skipped(self):
-        # Missing the source table → no resource.
-        res = _sf().emit(
-            _contract([]),
-            [{"op": "sf.stream.ensure", "database": "DB", "schema": "SC", "name": "S"}],
-        )
-        assert "snowflake_stream_on_table" not in res
-
-
-class TestSnowflakeProcedureFunctionEdgeCases:
-    """``_emit_planned_procedure`` / ``_emit_planned_function`` — guards, defaults."""
-
-    def test_incomplete_procedure_is_skipped(self):
-        res = _sf().emit(
-            _contract([]),
-            [{"op": "sf.procedure.ensure", "database": "DB", "schema": "SC", "name": "P"}],
-        )
-        assert "snowflake_procedure_sql" not in res
-
-    def test_function_default_return_type_is_varchar(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.udf.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "F",
-                    "language": "SQL",
-                    "body": "1",
-                }
-            ],
-        )
-        assert next(iter(res["snowflake_function_sql"].values()))["return_type"] == "VARCHAR"
-
-    def test_non_sql_function_is_skipped(self):
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.udf.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "F",
-                    "language": "PYTHON",
-                    "body": "def x(): ...",
-                }
-            ],
-        )
-        assert "snowflake_function_sql" not in res
-
-    def test_argument_name_and_type_aliases_are_accepted(self):
-        # The contract's `parameters` shape is informal — name/type carry
-        # under several keys; a parameter missing either is dropped.
-        res = _sf().emit(
-            _contract([]),
-            [
-                {
-                    "op": "sf.udf.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "F",
-                    "language": "SQL",
-                    "body": "1",
-                    "parameters": [
-                        {"arg_name": "A", "arg_data_type": "NUMBER"},
-                        {"name": "B", "data_type": "VARCHAR"},
-                        {"name": "NO_TYPE"},  # dropped — no type
-                    ],
-                }
-            ],
-        )
-        args = next(iter(res["snowflake_function_sql"].values()))["arguments"]
-        assert args == [
-            {"arg_name": "A", "arg_data_type": "NUMBER"},
-            {"arg_name": "B", "arg_data_type": "VARCHAR"},
-        ]
-
-
 class TestSnowflakeTableEdgeCases:
     """``_emit_snowflake`` — column-less tables, partial locations."""
 
@@ -985,51 +629,6 @@ class TestSnowflakeTableEdgeCases:
         c = _contract([_table_exposure(schema="SC", table="T")])
         with pytest.raises(UnsupportedBindingError, match="binding.location.database"):
             _sf().emit(c)
-
-
-class TestSnowflakePolicySignature:
-    """``_parse_policy_signature`` — argument + return-type extraction."""
-
-    def test_multi_argument_signature(self):
-        args, return_type = _parse_policy_signature(
-            "(EMAIL VARCHAR, TIER NUMBER) RETURNS VARCHAR", "VARCHAR"
-        )
-        assert args == [
-            {"name": "EMAIL", "type": "VARCHAR"},
-            {"name": "TIER", "type": "NUMBER"},
-        ]
-        assert return_type == "VARCHAR"
-
-    def test_missing_signature_yields_a_default_argument(self):
-        args, return_type = _parse_policy_signature(None, "BOOLEAN")
-        assert args == [{"name": "val", "type": "VARCHAR"}]
-        assert return_type == "BOOLEAN"
-
-    def test_return_type_is_read_from_the_signature(self):
-        _args, return_type = _parse_policy_signature("(x VARCHAR) RETURNS BOOLEAN", "VARCHAR")
-        assert return_type == "BOOLEAN"
-
-    def test_masking_policy_carries_a_multi_arg_signature(self):
-        c = {
-            "id": "d",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "policies": {
-                    "masking": [
-                        {
-                            "name": "M",
-                            "body": "'***'",
-                            "signature": "(EMAIL VARCHAR, ROLE VARCHAR) RETURNS VARCHAR",
-                        }
-                    ]
-                }
-            },
-        }
-        pol = next(iter(_sf().emit(c)["snowflake_masking_policy"].values()))
-        assert pol["argument"] == [
-            {"name": "EMAIL", "type": "VARCHAR"},
-            {"name": "ROLE", "type": "VARCHAR"},
-        ]
 
 
 class TestSnowflakeEmitInvariants:
@@ -1084,29 +683,9 @@ class TestSnowflakeEmitInvariants:
         # resource (or be deliberately skipped). A dispatch refactor that
         # drops an op fails here instead of silently no-op'ing on apply.
         cases = {
-            "sf.stream.ensure": (
-                {"database": "D", "schema": "S", "name": "N", "source_table": "SRC"},
-                "snowflake_stream_on_table",
-            ),
             "sf.task.ensure": (
                 {"database": "D", "schema": "S", "name": "N", "sql": "SELECT 1"},
                 "snowflake_task",
-            ),
-            "sf.view.ensure": (
-                {"database": "D", "schema": "S", "name": "N", "query": "SELECT 1"},
-                "snowflake_view",
-            ),
-            "sf.view.materialized.ensure": (
-                {"database": "D", "schema": "S", "name": "N", "query": "SELECT 1"},
-                "snowflake_view",
-            ),
-            "sf.procedure.ensure": (
-                {"database": "D", "schema": "S", "name": "N", "language": "SQL", "body": "B"},
-                "snowflake_procedure_sql",
-            ),
-            "sf.udf.ensure": (
-                {"database": "D", "schema": "S", "name": "N", "language": "SQL", "body": "B"},
-                "snowflake_function_sql",
             ),
             # No declarative form — must produce nothing (the R8 boundary).
             "sf.sql.execute": ({"database": "D", "sql": "CREATE ..."}, None),
@@ -1176,42 +755,16 @@ class TestSnowflakeDependencyWiring:
     # cid for `_contract(...)` is safe_ident("silver.demo") == "silver_demo".
     _CID = "silver_demo"
 
-    # ----- streams / tasks / planned views / procedures / functions -------
+    # ----- tasks ----------------------------------------------------------
 
-    def test_stream_depends_on_emitted_schema_and_source_table(self):
-        c = _contract([_table_exposure(database="DB", schema="SC", table="EVENTS")])
-        res = _sf().emit(
-            c,
-            [
-                {
-                    "op": "sf.stream.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "S",
-                    "source_table": "EVENTS",
-                }
-            ],
-        )
-        deps = next(iter(res["snowflake_stream_on_table"].values()))["depends_on"]
-        assert f"snowflake_schema.{self._CID}_DB_SC" in deps
-        assert f"snowflake_table.{self._CID}_DB_SC_EVENTS" in deps
-
-    def test_stream_without_emitted_container_has_no_depends_on(self):
-        # External (pre-existing) container — no resources to order against,
-        # so no ``depends_on`` is emitted: the resource applies as before.
+    def test_task_without_emitted_container_has_no_depends_on(self):
+        # External (pre-existing) container: no resources to order against,
+        # so no ``depends_on`` is emitted and the resource applies as before.
         res = _sf().emit(
             _contract([]),
-            [
-                {
-                    "op": "sf.stream.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "S",
-                    "source_table": "SRC",
-                }
-            ],
+            [{"op": "sf.task.ensure", "database": "DB", "schema": "SC", "name": "T", "sql": "S"}],
         )
-        assert "depends_on" not in next(iter(res["snowflake_stream_on_table"].values()))
+        assert "depends_on" not in next(iter(res["snowflake_task"].values()))
 
     def test_task_depends_on_emitted_schema(self):
         c = _contract([_table_exposure(database="DB", schema="SC", table="T")])
@@ -1230,152 +783,9 @@ class TestSnowflakeDependencyWiring:
         deps = next(iter(res["snowflake_task"].values()))["depends_on"]
         assert f"snowflake_schema.{self._CID}_DB_SC" in deps
 
-    def test_planned_view_depends_on_emitted_schema(self):
-        c = _contract([_table_exposure(database="DB", schema="SC", table="T")])
-        res = _sf().emit(
-            c,
-            [
-                {
-                    "op": "sf.view.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "V",
-                    "query": "SELECT 1",
-                }
-            ],
-        )
-        deps = next(iter(res["snowflake_view"].values()))["depends_on"]
-        assert f"snowflake_schema.{self._CID}_DB_SC" in deps
-
-    def test_procedure_depends_on_emitted_schema(self):
-        c = _contract([_table_exposure(database="DB", schema="SC", table="T")])
-        res = _sf().emit(
-            c,
-            [
-                {
-                    "op": "sf.procedure.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "P",
-                    "language": "SQL",
-                    "body": "BEGIN RETURN 'ok'; END;",
-                }
-            ],
-        )
-        deps = next(iter(res["snowflake_procedure_sql"].values()))["depends_on"]
-        assert f"snowflake_schema.{self._CID}_DB_SC" in deps
-
-    def test_function_depends_on_emitted_schema(self):
-        c = _contract([_table_exposure(database="DB", schema="SC", table="T")])
-        res = _sf().emit(
-            c,
-            [
-                {
-                    "op": "sf.udf.ensure",
-                    "database": "DB",
-                    "schema": "SC",
-                    "name": "F",
-                    "language": "SQL",
-                    "body": "1",
-                }
-            ],
-        )
-        deps = next(iter(res["snowflake_function_sql"].values()))["depends_on"]
-        assert f"snowflake_schema.{self._CID}_DB_SC" in deps
-
     # ----- governance policies --------------------------------------------
 
-    def test_masking_policy_depends_on_emitted_schema(self):
-        c = {
-            "id": "silver.demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "policies": {
-                    "masking": [
-                        {
-                            "name": "M",
-                            "body": "'***'",
-                            "signature": "(v VARCHAR) RETURNS VARCHAR",
-                        }
-                    ]
-                }
-            },
-        }
-        deps = next(iter(_sf().emit(c)["snowflake_masking_policy"].values()))["depends_on"]
-        assert f"snowflake_schema.{self._CID}_DB_SC" in deps
-
-    def test_row_access_policy_depends_on_emitted_schema(self):
-        c = {
-            "id": "silver.demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "policies": {
-                    "row_access": [
-                        {
-                            "name": "R",
-                            "condition": "TRUE",
-                            "signature": "(v VARCHAR) RETURNS BOOLEAN",
-                        }
-                    ]
-                }
-            },
-        }
-        deps = next(iter(_sf().emit(c)["snowflake_row_access_policy"].values()))["depends_on"]
-        assert f"snowflake_schema.{self._CID}_DB_SC" in deps
-
     # ----- grants ---------------------------------------------------------
-
-    def test_grant_on_table_depends_on_emitted_table(self):
-        c = {
-            "id": "silver.demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "access_control": {
-                    "grants": [
-                        {
-                            "role": "ANALYST",
-                            "privilege": "SELECT",
-                            "object_type": "TABLE",
-                            "object_name": "DB.SC.T",
-                        }
-                    ]
-                }
-            },
-        }
-        grant = next(iter(_sf().emit(c)["snowflake_grant_privileges_to_account_role"].values()))
-        assert f"snowflake_table.{self._CID}_DB_SC_T" in grant["depends_on"]
-
-    def test_grant_on_database_depends_on_emitted_database(self):
-        c = {
-            "id": "silver.demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="T")],
-            "security": {
-                "access_control": {
-                    "grants": [
-                        {
-                            "role": "LOADER",
-                            "privilege": "USAGE",
-                            "object_type": "DATABASE",
-                            "object_name": "DB",
-                        }
-                    ]
-                }
-            },
-        }
-        grant = next(iter(_sf().emit(c)["snowflake_grant_privileges_to_account_role"].values()))
-        assert grant["depends_on"] == [f"snowflake_database.{self._CID}_DB"]
-
-    def test_account_wide_grant_has_no_depends_on(self):
-        # An ``on_account`` grant has no specific object to wait for.
-        c = {
-            "id": "silver.demo",
-            "exposes": [],
-            "security": {
-                "access_control": {"grants": [{"role": "SYSADMIN", "privilege": "CREATE DATABASE"}]}
-            },
-        }
-        grant = next(iter(_sf().emit(c)["snowflake_grant_privileges_to_account_role"].values()))
-        assert "depends_on" not in grant
 
     # ----- invariant ------------------------------------------------------
 
@@ -1383,60 +793,33 @@ class TestSnowflakeDependencyWiring:
         # Whatever the emitter wires, every ``depends_on`` entry must
         # resolve to a resource that actually exists in the same module
         # — no dangling references can slip past ``tofu validate``.
+        exposure = _table_exposure(database="DB", schema="SC", table="EVENTS")
+        exposure["binding"]["principals"] = {"group:analysts": "ANALYST"}
+        exposure["policy"] = {
+            "authz": {
+                "columnRestrictions": [
+                    {
+                        "principal": "group:analysts",
+                        "columns": ["MSG"],
+                        "access": "mask",
+                        "mask": "nullify",
+                    }
+                ],
+                "rowFilters": [{"principal": "group:analysts", "where": "ID = 1"}],
+            }
+        }
         c = {
             "id": "silver.demo",
-            "exposes": [_table_exposure(database="DB", schema="SC", table="EVENTS")],
-            "security": {
-                "access_control": {
-                    "grants": [
-                        {
-                            "role": "ANALYST",
-                            "privilege": "SELECT",
-                            "object_type": "TABLE",
-                            "object_name": "DB.SC.EVENTS",
-                        }
-                    ]
-                },
-                "policies": {
-                    "masking": [
-                        {
-                            "name": "M",
-                            "body": "'x'",
-                            "signature": "(v VARCHAR) RETURNS VARCHAR",
-                        }
-                    ],
-                    "row_access": [
-                        {
-                            "name": "R",
-                            "condition": "TRUE",
-                            "signature": "(v VARCHAR) RETURNS BOOLEAN",
-                        }
-                    ],
-                },
-            },
+            "exposes": [exposure],
+            "accessPolicy": {"grants": [{"principal": "group:analysts", "permissions": ["read"]}]},
         }
         actions = [
-            {
-                "op": "sf.stream.ensure",
-                "database": "DB",
-                "schema": "SC",
-                "name": "S",
-                "source_table": "EVENTS",
-            },
             {
                 "op": "sf.task.ensure",
                 "database": "DB",
                 "schema": "SC",
                 "name": "T",
                 "sql": "SELECT 1",
-            },
-            {
-                "op": "sf.procedure.ensure",
-                "database": "DB",
-                "schema": "SC",
-                "name": "P",
-                "language": "SQL",
-                "body": "BEGIN RETURN 'ok'; END;",
             },
         ]
         resources = _sf().emit(c, actions)

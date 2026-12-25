@@ -58,13 +58,6 @@ def _contract(*exposes: Dict[str, Any], **extra: Any) -> Dict[str, Any]:
 
 _ACTIONS: List[Dict[str, Any]] = [
     {
-        "op": "sf.stream.ensure",
-        "database": "SALES_DB",
-        "schema": "ORDERS",
-        "name": "ORDERS_STREAM",
-        "source_table": "ORDERS",
-    },
-    {
         "op": "sf.task.ensure",
         "database": "SALES_DB",
         "schema": "ORDERS",
@@ -72,13 +65,6 @@ _ACTIONS: List[Dict[str, Any]] = [
         "sql": "SELECT 1",
         "schedule": "USING CRON 0 2 * * * UTC",
         "warehouse": "COMPUTE_WH",
-    },
-    {
-        "op": "sf.view.ensure",
-        "database": "SALES_DB",
-        "schema": "ORDERS",
-        "name": "RECENT",
-        "query": "SELECT * FROM SALES_DB.ORDERS.ORDERS",
     },
 ]
 
@@ -92,7 +78,7 @@ def _table_and_view() -> Any:
 
 
 def _with_actions() -> Any:
-    return _contract(_table("orders")), _ACTIONS
+    return _contract(_table("orders"), _view("orders_v")), _ACTIONS
 
 
 def _isolated_warehouse() -> Any:
@@ -134,7 +120,7 @@ def _iceberg() -> Any:
 CASES = {
     "table only": _table_only,
     "table and view": _table_and_view,
-    "planned stream task view": _with_actions,
+    "view and planned task": _with_actions,
     "isolated warehouse": _isolated_warehouse,
     "everything owned": _owned_everything,
     "no domain": _no_domain,
@@ -200,13 +186,13 @@ def test_one_tag_per_key_in_the_schema_of_the_first_table() -> None:
 
 
 def test_associations_are_grouped_per_tag_and_object_type() -> None:
-    _contract_, resources = _emit("planned stream task view")
+    _contract_, resources = _emit("view and planned task")
     seen = {
         (a["tag_id"], a["object_type"]) for a in resources["snowflake_tag_association"].values()
     }
     assert len(seen) == len(resources["snowflake_tag_association"])
     types = {object_type for _tag, object_type in seen}
-    assert {"TABLE", "VIEW", "TASK", "STREAM"} <= types
+    assert {"TABLE", "VIEW", "TASK"} <= types
     assert not {"DATABASE", "SCHEMA"} & types
     for body in resources["snowflake_tag_association"].values():
         assert set(body) == {"object_identifiers", "object_type", "tag_id", "tag_value"}

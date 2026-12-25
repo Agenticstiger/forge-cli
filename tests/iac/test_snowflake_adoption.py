@@ -60,30 +60,37 @@ def _planned(database: str = "LIBRARY_DB", schema: str = "CIRC") -> List[Dict[st
             "after": [],
             **where,
         },
-        {"op": "sf.stream.ensure", "name": "LOANS_STREAM", "source_table": "LOANS", **where},
-        {"op": "sf.view.ensure", "name": "RECENT_V", "query": "SELECT 1", **where},
     ]
 
 
-def _policies() -> Dict[str, Any]:
-    return {
-        "policies": {
-            "masking": [
+def _filtered(expose: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    """``expose`` with a masked column and a row filter, the policies forge derives from them."""
+    expose = expose or _expose()
+    expose["binding"]["principals"] = {"group:volunteers": "VOLUNTEER"}
+    expose["contract"]["schema"] += [
+        {"name": "MEMBER_EMAIL", "type": "string"},
+        {"name": "BRANCH", "type": "string"},
+    ]
+    expose["policy"] = {
+        "authz": {
+            "columnRestrictions": [
                 {
-                    "name": "MASK_EMAIL",
-                    "body": "'***'",
-                    "signature": "(VAL VARCHAR) RETURNS VARCHAR",
+                    "principal": "group:volunteers",
+                    "columns": ["MEMBER_EMAIL"],
+                    "access": "mask",
+                    "mask": "last_four",
                 }
             ],
-            "row_access": [
-                {
-                    "name": "BRANCH_ONLY",
-                    "condition": "TRUE",
-                    "signature": "(VAL VARCHAR) RETURNS BOOLEAN",
-                }
-            ],
+            "rowFilters": [{"principal": "group:volunteers", "where": "BRANCH = 'NORTH'"}],
         }
     }
+    return expose
+
+
+def _row_policy_block(contract: Dict[str, Any]) -> Tuple[str, str]:
+    """The block of the row access policy ``emit`` derives, by the names forge gave it."""
+    ((key, body),) = _plugin().emit(contract)["snowflake_row_access_policy"].items()
+    return (f"snowflake_row_access_policy.{key}", f'"LIBRARY_DB"."CIRC"."{body["name"]}"')
 
 
 def _pairs(blocks: Sequence[Any]) -> List[Tuple[str, str]]:
@@ -109,7 +116,7 @@ def test_an_owned_warehouse_is_not_adopted() -> None:
     assert "snowflake_warehouse" not in _types(_adopted(contract))
 
 
-def test_a_planned_task_is_adopted_by_its_path_and_a_view_and_a_stream_are_not() -> None:
+def test_a_planned_task_is_adopted_by_its_path() -> None:
     assert _adopted(_contract(), _planned()) == [
         ("snowflake_database.library_loans_LIBRARY_DB", "LIBRARY_DB"),
         ("snowflake_schema.library_loans_LIBRARY_DB_CIRC", '"LIBRARY_DB"."CIRC"'),
@@ -121,33 +128,12 @@ def test_a_planned_task_is_adopted_by_its_path_and_a_view_and_a_stream_are_not()
     ]
 
 
-def test_a_view_of_the_views_list_is_not_adopted_materialized_or_not() -> None:
-    """The provider re-creates a view after an import, and a tag or a row access policy set on it
-    outside forge does not survive that: such a view is left to the failure hint."""
-    plain = _planned()[2]
-    materialized = {**plain, "op": "sf.view.materialized.ensure", "name": "TOTALS_V"}
-    for action in (plain, materialized):
-        assert "snowflake_view" in _plugin().emit(_contract(), [action])  # the module writes it
-        assert "snowflake_view" not in _types(_adopted(_contract(), [action]))
-
-
-def test_a_view_exposure_and_a_view_of_the_views_list_with_one_name_get_one_block() -> None:
-    expose = _expose("snowflake_view", query="SELECT 2")
-    del expose["binding"]["location"]["table"]
-    expose["binding"]["location"]["view"] = "RECENT_V"
-    pairs = _adopted(_contract(expose), [_planned()[2]])
-    views = [address for address, _ in pairs if address.startswith("snowflake_view.")]
-    assert views == ["snowflake_view.library_loans_LIBRARY_DB_CIRC_RECENT_V"]  # the exposure's
-
-
 def test_a_declared_row_access_policy_is_adopted_and_a_masking_policy_is_not() -> None:
-    contract = _contract(security=_policies())
-    assert _adopted(contract)[-1:] == [
-        (
-            "snowflake_row_access_policy.library_loans_rowaccess_LIBRARY_DB_CIRC_BRANCH_ONLY",
-            '"LIBRARY_DB"."CIRC"."BRANCH_ONLY"',
-        ),
-    ]
+    contract = _contract(_filtered())
+    assert "snowflake_masking_policy" in _plugin().emit(contract)
+    pairs = _adopted(contract)
+    assert pairs[-1] == _row_policy_block(contract)
+    assert "snowflake_masking_policy" not in _types(pairs)
 
 
 def test_the_row_access_policy_the_access_declarations_derive_is_adopted() -> None:
@@ -163,17 +149,16 @@ def test_the_row_access_policy_the_access_declarations_derive_is_adopted() -> No
 
 
 def test_what_the_provider_would_replace_or_cannot_be_checked_is_not_adopted() -> None:
-    """A stream (re-created, losing what it has not delivered), a masking policy (replaced), an
-    external volume and a Glue catalog integration (account level, unverifiable)."""
+    """A masking policy (replaced), an external volume and a Glue catalog integration (account
+    level, unverifiable)."""
     left_out = {
-        "snowflake_stream_on_table",
         "snowflake_masking_policy",
         "snowflake_external_volume",
         "snowflake_catalog_integration_aws_glue",
     }
     emitted: set = set()
     for contract, actions in (
-        (_contract(security=_policies()), _planned()),
+        (_contract(_filtered()), _planned()),
         (governed_contract(), ()),
         (_volume(), ()),
         (_glue(), ()),
@@ -194,19 +179,19 @@ def test_nothing_in_a_database_or_schema_the_product_only_references_is_adopted(
     the product only references, and adopting it would let this one rewrite it: the apply stops
     on it instead."""
     shared = {"mode": "shared", "pool": "civic-pool"}
-    contract = _contract(packaging=shared, security=_policies())
+    contract = _contract(_filtered(), packaging=shared)
     pairs = _adopted(contract, _planned())
     assert not {"snowflake_task", "snowflake_row_access_policy"} & set(_types(pairs))
     # the same contract with a database and a schema the module creates adopts both
     assert {"snowflake_task", "snowflake_row_access_policy"} <= set(
-        _types(_adopted(_contract(security=_policies()), _planned()))
+        _types(_adopted(_contract(_filtered()), _planned()))
     )
 
 
 def test_a_task_and_a_row_access_policy_need_a_database_and_a_schema_the_module_creates() -> None:
     """A task and a row access policy need both the database and the schema to be the module's."""
     schema_only = {"mode": "shared", "pool": "civic-pool", "containers": {"schema": "isolated"}}
-    contract = _contract(packaging=schema_only, security=_policies())
+    contract = _contract(_filtered(), packaging=schema_only)
     pairs = _adopted(contract, _planned())
     assert "snowflake_database" not in _types(pairs)
     assert not {"snowflake_task", "snowflake_row_access_policy"} & set(_types(pairs))
@@ -229,7 +214,7 @@ def test_a_task_whose_database_or_schema_is_not_the_created_one_is_not_adopted()
 
 def test_the_blocks_come_in_a_stable_order_tasks_by_address_then_policies() -> None:
     tasks = [{**_planned()[0], "name": name} for name in ("ZETA_TASK", "ALPHA_TASK")]
-    pairs = _adopted(_contract(security=_policies()), tasks)
+    pairs = _adopted(_contract(_filtered()), tasks)
     named = [rid.split(".")[-1] for address, rid in pairs if address.startswith("snowflake_task.")]
     assert named == ['"ALPHA_TASK"', '"ZETA_TASK"']
     assert _types(pairs)[-1] == "snowflake_row_access_policy"
@@ -241,8 +226,7 @@ def test_the_blocks_come_in_a_stable_order_tasks_by_address_then_policies() -> N
     ids=["quote", "line-break", "override"],
 )
 def test_a_name_snowflake_cannot_take_quoted_gets_no_block(name: str) -> None:
-    """A row access policy's name is the contract's text and is not refused by the emitter: no
-    import id is written for one that cannot be quoted."""
+    """No import id is written for a row access policy whose name cannot be quoted."""
 
     def resources(policy: str) -> Dict[str, Any]:
         return {
@@ -351,8 +335,7 @@ def test_the_existing_blocks_are_unchanged() -> None:
 
 
 def test_a_contract_the_emitter_refuses_keeps_the_blocks_it_planned_without_it() -> None:
-    contract = _contract(security={"access_control": {"grants": "text"}})
-    contract["metadata"] = "text"
+    contract = _contract(metadata="text")
     blocks = _plugin().discover_imports(contract, _planned())
     assert [b.to for b in blocks if b.to.startswith("snowflake_database.")]
 
@@ -381,8 +364,7 @@ def test_reading_the_module_for_its_addresses_does_not_repeat_a_warning_of_the_e
 def test_the_emit_warning_is_back_after_a_read_the_emitter_refused(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    refused = _contract(security={"access_control": {"grants": "text"}})
-    refused["metadata"] = "text"
+    refused = _contract(metadata="text")
     with caplog.at_level(logging.WARNING, logger=_EMIT_LOGGER):
         _plugin().discover_imports(refused, _planned())
         assert any("no import candidates" in record.getMessage() for record in caplog.records)
@@ -404,11 +386,11 @@ def _volume() -> Dict[str, Any]:
 
 _CASES = {
     "warehouse": (_contract(_expose(warehouse="LIBRARY_WH"), packaging=_OWNED), ()),
-    "task-stream-view": (_contract(), _planned()),
-    "policies": (_contract(security=_policies()), ()),
+    "task": (_contract(), _planned()),
+    "policies": (_contract(_filtered()), ()),
     "governed-policies": (governed_contract(), ()),
     "all": (
-        _contract(_expose(warehouse="LIBRARY_WH"), packaging=_OWNED, security=_policies()),
+        _contract(_filtered(_expose(warehouse="LIBRARY_WH")), packaging=_OWNED),
         _planned(),
     ),
 }
@@ -475,8 +457,6 @@ def test_every_type_the_module_writes_is_adopted_hinted_or_left_out_with_a_reaso
     from fluid_build.iac.providers.snowflake_adoption import ADOPTED_TYPES
     from fluid_build.iac.providers.snowflake_brownfield import _TYPES as HINTED
 
-    from .conftest import function_action, procedure_action
-
     by_discover_imports = {
         "snowflake_database",
         "snowflake_schema",
@@ -499,15 +479,8 @@ def test_every_type_the_module_writes_is_adopted_hinted_or_left_out_with_a_reaso
         | set(left_out)
     )
     emitted: set = set()
-    actions = _planned() + [
-        procedure_action("LIBRARY_DB", "CIRC"),
-        function_action("LIBRARY_DB", "CIRC"),
-    ]
     for contract, planned in (
-        (
-            _contract(_expose(warehouse="LIBRARY_WH"), packaging=_OWNED, security=_policies()),
-            actions,
-        ),
+        (_contract(_filtered(_expose(warehouse="LIBRARY_WH")), packaging=_OWNED), _planned()),
         (governed_contract(), ()),
         (_volume(), ()),
         (_glue(), ()),

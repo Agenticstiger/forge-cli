@@ -5,12 +5,12 @@
 """
 Snowflake Planning Engine - Generates execution plan from FLUID contract.
 
-5-Phase Architecture:
+Phases:
 1. Infrastructure: Databases, schemas, warehouses
-2. IAM: Roles, grants, row-level security
-3. Build: Stored procedures, UDFs, tasks
-4. Expose: Tables, views, streams
-5. Schedule: Task orchestration, pipes
+2. Replace snapshots: Pre-flight clones (destructive modes only)
+3. Expose: Tables
+4. Build: The SQL of the builds
+5. Schedule: Task orchestration
 
 Enhanced with governance:
 - Tag extraction from contract (mirrors GCP labels)
@@ -536,9 +536,7 @@ def _wrap_sql_for_target(
 
     * No target_output_id is resolvable — caller is responsible for
       the sink in the SQL itself.
-    * The matched expose isn't a ``snowflake_table`` binding — likely
-      a view / stream / different format that has its own emission
-      path elsewhere in the planner.
+    * The matched expose isn't a ``snowflake_table`` binding.
     * The user SQL already contains an ``INSERT``, ``CREATE``, ``MERGE``,
       ``UPDATE``, ``DELETE``, ``COPY``, or ``TRUNCATE`` keyword at the
       top level — the author already declared a sink, don't double-wrap.
@@ -659,9 +657,7 @@ def _plan_expose(
                     "schema": schema_name,
                     "table": table_name,
                     "columns": columns,
-                    "cluster_by": contract_schema.get("cluster_by")
-                    or properties.get("cluster_by")
-                    or [],
+                    "cluster_by": properties.get("cluster_by") or [],
                     "comment": expose.get("description")
                     or expose.get("title")
                     or properties.get("comment"),

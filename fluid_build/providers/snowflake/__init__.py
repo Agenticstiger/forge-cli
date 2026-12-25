@@ -7,9 +7,7 @@ Snowflake provider package.
 
 Production-grade Snowflake provider with comprehensive features:
   - Database, schema, and table management
-  - Views and materialized views
-  - Stored procedures and UDFs
-  - Streams and tasks
+  - Tasks
   - RBAC and data governance
   - Data sharing and secure views
 

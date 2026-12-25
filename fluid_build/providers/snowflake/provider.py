@@ -7,9 +7,7 @@ Production-grade Snowflake Provider for FLUID Build.
 
 Implements comprehensive Snowflake integration with:
 - Database, schema, and table management
-- View and materialized view support
-- Stored procedure and UDF management
-- Stream and task orchestration
+- Task orchestration
 - Role-based access control (RBAC)
 - Data sharing and secure views
 - Performance monitoring and optimization
@@ -35,9 +33,7 @@ class SnowflakeProviderEnhanced(BaseProvider):
 
     Features:
     - Complete database/schema/table management
-    - View and materialized view support
-    - Stored procedures and UDFs
-    - Stream processing and tasks
+    - Tasks
     - RBAC and data governance
     - Data sharing and secure views
     - Cost optimization and monitoring
@@ -253,10 +249,11 @@ class SnowflakeProviderEnhanced(BaseProvider):
 
         Converts contract specifications into concrete Snowflake operations:
         - Databases and schemas
-        - Tables, views, materialized views
-        - Streams and tasks
-        - Stored procedures and UDFs
-        - RBAC grants
+        - Tables
+        - The SQL of the builds
+        - Tasks
+
+        The OpenTofu module writes grants, masks and row filters.
 
         The optional ``mode`` carries the apply-time mode and triggers
         destructive semantics (``CREATE OR REPLACE TABLE AS SELECT``
