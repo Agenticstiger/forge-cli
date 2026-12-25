@@ -304,6 +304,13 @@ partitioning's shape. Changing `retention` later is an in-place update of
 also refuses without `--allow-data-loss`; BigQuery cannot un-partition a table, so to
 keep data longer, set a longer `retention` instead.
 
+A full build by dbt makes the table again without a partition expiry. The generated dbt
+project does not name the expiry, because one project can build in several environments.
+When `fluid apply` runs dbt itself, it applies the module a second time after the build,
+which sets `expiration_ms` back in place. After a dbt run of your own, run `fluid apply`.
+Both work only on a table that dbt built with its partitions, so the model has to name
+`partition_by`. `fluid generate transformation` writes it, or warns that it does not.
+
 A replaced table comes back governed. BigQuery deletes a table's row access policies
 and its IAM policy with the table, and `tofu` did not see it in the same apply: a row
 access policy's `table_id` is the same string before and after, so it planned the

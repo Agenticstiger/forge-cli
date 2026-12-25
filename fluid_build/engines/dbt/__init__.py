@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from ..base import (
     GenerationResult,
@@ -146,6 +146,15 @@ class DbtEngine(TransformationEngine):
             for path in files
             if path.startswith("models/") and path.endswith(".sql")
         }
+        own_place: Set[str] = set()
+        if adapter == "bigquery":
+            from ._bigquery_layout import names_its_place
+
+            own_place = {
+                path.rsplit("/", 1)[-1][: -len(".sql")]
+                for path, sql in files.items()
+                if path.startswith("models/") and path.endswith(".sql") and names_its_place(sql)
+            }
         # A stage may be named after an expose the build's outputs do not list.
         absent -= _emitted_model_names
         # The models another dbt build or the author put into the same folder keep their
@@ -181,6 +190,7 @@ class DbtEngine(TransformationEngine):
                     if adapter == "databricks"
                     else frozenset()
                 ),
+                own_place=own_place,
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
@@ -198,6 +208,7 @@ class DbtEngine(TransformationEngine):
             # table cannot be aliased there, so it must be built by a model named after it.
             # A Snowflake model named after a declared table is pinned to it through
             # dbt_project.yml instead, where dbt reads a model's own entry.
+            from ._bigquery_layout import layout_pins as bigquery_layout_pins
             from .project_yml import pin_models
             from .schema_yml import (
                 pinned_model_macros,
@@ -219,20 +230,32 @@ class DbtEngine(TransformationEngine):
                 if adapter == "snowflake"
                 else {}
             )
-            if layout_pins:
-                paths = {
-                    path.rsplit("/", 1)[-1][: -len(".sql")]: path
-                    for path in files
-                    if path.startswith("models/") and path.endswith(".sql")
-                }
+            paths = {
+                path.rsplit("/", 1)[-1][: -len(".sql")]: path
+                for path in files
+                if path.startswith("models/") and path.endswith(".sql")
+            }
+            table_pins = (
+                bigquery_layout_pins(
+                    contract,
+                    build=build,
+                    written=set(paths),
+                    beside=beside,
+                    own_place=own_place,
+                )
+                if adapter == "bigquery"
+                else layout_pins
+            )
+            if table_pins:
                 files["dbt_project.yml"] = pin_models(
                     files["dbt_project.yml"],
                     {
                         paths[model]: config
-                        for model, config in layout_pins.items()
+                        for model, config in table_pins.items()
                         if model in paths
                     },
                 )
+            if layout_pins:
                 files.update(pinned_model_macros(sorted(layout_pins)))
             if mesh_hub:
                 # dependencies.yml is orthogonal to schema.yml, so we still

@@ -135,6 +135,46 @@ def test_nothing_is_applied_again_without_a_dbt_build_into_a_governed_table(
     assert ran.applied == []
 
 
+def _expiring(**location: Any) -> Dict[str, Any]:
+    contract = _contract(governed=False)
+    [exposure] = contract["exposes"]
+    exposure["contract"]["schema"].append({"name": "ordered_on", "type": "date"})
+    exposure["binding"]["location"].update(location)
+    exposure["lifecycle"] = {"retention": "P30D", "expire": True}
+    return contract
+
+
+def test_a_dbt_build_into_a_table_that_expires_applies_again(ran, capsys) -> None:
+    """The generated project names no expiry, so the table that dbt made again has none."""
+    assert _run(_expiring(partitionBy=["ordered_on"])) == 0
+    assert ran.kwargs == [{"redeclare": True}] and ran.applied[0].allow_data_loss is False
+    said = capsys.readouterr().out
+    assert "partition expiry" in said and "row access policies" not in said
+
+
+@pytest.mark.parametrize("change", ["no-expire", "a-view", "refused"])
+def test_a_table_that_does_not_expire_is_not_applied_again(ran, change: str) -> None:
+    contract = _expiring(partitionBy=["ordered_on"])
+    [exposure] = contract["exposes"]
+    if change == "no-expire":
+        exposure["lifecycle"]["expire"] = False
+    elif change == "a-view":
+        exposure["binding"]["format"] = "bigquery_view"
+    else:
+        exposure["binding"]["location"]["partitionBy"] = ["consent"]
+    assert _run(contract) == 0
+    assert ran.applied == []
+
+
+def test_a_refused_second_apply_says_that_the_old_rows_do_not_expire(ran) -> None:
+    ran.refuse = "1 resource would be removed; `tofu` said more"
+    with pytest.raises(CLIError) as refused:
+        _run(_expiring(partitionBy=["ordered_on"]))
+    error = str(refused.value.context["error"])
+    assert "old rows do not expire" in error and "partition_by" in error
+    assert "policies" not in error
+
+
 def test_a_build_the_runner_reads_as_written_counts_as_written(
     ran, monkeypatch: pytest.MonkeyPatch
 ) -> None:
