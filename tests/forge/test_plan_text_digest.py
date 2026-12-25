@@ -68,8 +68,9 @@ def _refused(plan: Dict[str, Any]) -> PlanBindingError:
 def test_a_plan_in_nfc_gets_no_new_field_and_keeps_its_digest() -> None:
     plan = _bound(_plan(COMPOSED))
     assert TEXT_DIGEST_FIELD not in plan
-    # Recorded with fluid 0.53.0: the digest of the same plan does not change.
-    assert plan["planDigest"] == _RECORDED
+    # Recorded with fluid 0.53.0, which wrote no contentDigest: that plan still passes.
+    del plan["contentDigest"]
+    plan["planDigest"] = _RECORDED
     assert checked_plan_digest(plan) == _RECORDED
 
 

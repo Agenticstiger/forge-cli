@@ -41,7 +41,14 @@ runs (``cli/apply.py``).
 Together, the digests cover the text of the plan as written. ``planDigest`` is taken
 over canonical JSON, whose text is in Unicode NFC, so a plan with other text also
 carries ``textDigest``, over the same JSON with its text as written, under
-``planDigest``. :func:`checked_plan_digest` is the one check of both.
+``planDigest``. :func:`checked_plan_digest` is the one check of these digests.
+
+``planDigest`` covers where the contract lay (``contract_metadata.source_path``, and a
+bundle's ``source_contract``), so the same contract planned in two checkouts has two.
+``contentDigest`` (:func:`compute_content_digest`) is the digest to compare between
+checkouts and runners: the plan without those paths, its text as written. It is under
+``planDigest``, and it binds nothing: ``fluid apply`` goes by ``planDigest``. What is left
+out is part of the format, because every fluid takes the digest again and refuses another one.
 
 Two design decisions baked into the digest algorithm:
 
@@ -102,6 +109,16 @@ _NON_DIGEST_FIELDS = frozenset(_DIGEST_FIELDS + _VOLATILE_FIELDS)
 #: The ``plan.json`` field that holds the digest of the plan's text as written. Only a plan whose
 #: text is not all in NFC has one. Not masked out of ``planDigest``.
 TEXT_DIGEST_FIELD = "textDigest"
+
+#: The ``plan.json`` field that holds the digest of the plan without the place it was made in. Not
+#: masked out of ``planDigest``: a fluid that does not know the field covers it as well.
+CONTENT_DIGEST_FIELD = "contentDigest"
+#: What ``contract_metadata`` records about that place: the absolute path of the contract or the
+#: bundle, and of the contract the bundle was made from. PART OF THE FORMAT: a fluid that leaves
+#: out another field and one that does not refuse each other's plans. A new place goes into one of
+#: these two fields, or not into the plan. Should another field ever have to stay out, a second
+#: digest beside this one leaves it out, and ``contentDigest`` keeps its rule.
+_PLACE_FIELDS = frozenset(("source_path", "source_contract"))
 
 _Path = List[Union[str, int]]
 _PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
@@ -250,6 +267,30 @@ def compute_plan_digest(plan: Dict[str, Any]) -> str:
     # key (on/off/yes/no) parses it as a Python bool, and ``sort_keys=True``
     # cannot order a mixed bool/str key set.
     return "sha256:" + hashlib.sha256(_canonical_json(stripped).encode("utf-8")).hexdigest()
+
+
+def compute_content_digest(plan: Mapping[str, Any]) -> str:
+    """The digest of ``plan`` without the place it was made in.
+
+    Two checkouts of one contract, planned by the same fluid with the same options and in the
+    same environment, have the same one. Left out is what :func:`compute_plan_digest` leaves out,
+    the two paths of ``contract_metadata`` (:data:`_PLACE_FIELDS`), ``textDigest``, which covers
+    them, and the field itself. A key of either name elsewhere in the plan is content, and stays
+    in. It does not say where relative local paths land, which those two paths decide.
+
+    It is one value with no second one beside it, so the text is taken as written, as for a
+    contract (:func:`compute_contract_digest`): two file names that only look the same are two.
+
+    A plan with a saved OpenTofu plan (``--tofu``) has a digest of its own each time: the record
+    names that file's sha256. So have a plan of a contract file and one of its bundle, which
+    record what they were made from.
+    """
+    left_out = _NON_DIGEST_FIELDS | {CONTENT_DIGEST_FIELD, TEXT_DIGEST_FIELD}
+    body = {k: v for k, v in plan.items() if k not in left_out}
+    metadata = body.get("contract_metadata")
+    if isinstance(metadata, Mapping):
+        body["contract_metadata"] = {k: v for k, v in metadata.items() if k not in _PLACE_FIELDS}
+    return sha256_bytes(_canonical_json(body, nfc=False).encode("utf-8"))
 
 
 def _text_as_written(plan: Mapping[str, Any]) -> Tuple[Optional[str], str]:
@@ -555,6 +596,8 @@ def inject_digests(
     # check. ``verify_plan_binding`` rejects a bundleDigest/bindingMode
     # contradiction.
     out["bindingMode"] = "bound" if bundle_path else "raw"
+    # Before the two digests that cover it.
+    out[CONTENT_DIGEST_FIELD] = compute_content_digest(out)
     # The text as written, when canonical JSON writes some of it in another way.
     out.pop(TEXT_DIGEST_FIELD, None)
     place, text_digest = _text_as_written(out)
@@ -603,9 +646,9 @@ class PlanBindingError(ValueError):
     - ``"binding-mode-mismatch"`` — ``bindingMode`` contradicts the
       presence/absence of ``bundleDigest`` — e.g. a ``"bound"`` plan whose
       ``bundleDigest`` was stripped to skip the bundle check (J6).
-    - ``"plan-tamper"``     — plan's ``planDigest`` disagrees with the
-      recomputed digest over the plan body. Someone edited ``plan.json``
-      between stages 6 and 7.
+    - ``"plan-tamper"``     — plan's ``planDigest`` or ``contentDigest``
+      disagrees with the recomputed digest over the plan body. Someone edited
+      ``plan.json`` between stages 6 and 7.
     - ``"plan-text-unbound"``: the plan's digests do not cover its text as written: an
       older fluid made it, it was edited, or two of its keys become one
       (:func:`checked_plan_digest`).
@@ -645,10 +688,12 @@ def checked_plan_digest(plan: Mapping[str, Any], *, again: str = _PLAN_AGAIN) ->
     The one check behind every command that accepts or reports a plan digest. The digest is
     recomputed and must be the stored one. It is taken over text in NFC, so a plan with other
     text must also hold the digest of its text as written (``textDigest``), and a ``textDigest``
-    must match wherever there is one. ``again`` is what the refusal tells the reader to do.
+    must match wherever there is one, as must a ``contentDigest`` (an older fluid writes none).
+    ``again`` is what the refusal tells the reader to do.
 
     Raises:
-        PlanBindingError: ``"plan-tamper"`` when ``planDigest`` is missing or is another one;
+        PlanBindingError: ``"plan-tamper"`` when ``planDigest`` is missing or is another one, or
+            ``contentDigest`` is another one;
             ``"plan-text-unbound"`` when the digests do not cover the text as written: text not in
             NFC without a ``textDigest`` (an older fluid made the plan, or it was edited), another
             ``textDigest``, or two keys that become one. It never shows the text, and names the
@@ -691,6 +736,12 @@ def checked_plan_digest(plan: Mapping[str, Any], *, again: str = _PLAN_AGAIN) ->
             f"plan.json: the text at {place} is not in Unicode NFC, and the plan has no "
             f"{TEXT_DIGEST_FIELD} that covers it as written: an older fluid made the plan, or it "
             f"was edited. {again}.",
+        )
+    if CONTENT_DIGEST_FIELD in plan and plan[CONTENT_DIGEST_FIELD] != compute_content_digest(plan):
+        raise PlanBindingError(
+            "plan-tamper",
+            f"plan.json: its {CONTENT_DIGEST_FIELD} is not the digest of what it holds, so it was "
+            f"edited. {again}.",
         )
     return recomputed
 
@@ -915,6 +966,7 @@ def verify_tofu_plan(record: Mapping[str, Any], data: Optional[bytes]) -> None:
 
 
 __all__ = [
+    "CONTENT_DIGEST_FIELD",
     "DBT_PROJECTS_FIELD",
     "MAINTENANCE_ACTIONS_CHANGED",
     "CollidingKeysError",
@@ -926,6 +978,7 @@ __all__ = [
     "checked_plan_digest",
     "dbt_projects_record",
     "coerce_keys_to_str",
+    "compute_content_digest",
     "compute_contract_digest",
     "compute_contract_file_digest",
     "compute_plan_digest",

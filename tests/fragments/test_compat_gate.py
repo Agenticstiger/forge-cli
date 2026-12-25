@@ -910,6 +910,7 @@ def _apply_registered(
 # by those, and by the digest they move. Both sides' plans are compared with the block taken
 # out, the registry's keys and their old spellings taken out of every ``tags`` and ``labels``
 # map, and the digest taken again over the rest: every other byte of the plan still has to match.
+# ``contentDigest`` is taken out with them: it is new since v0.24.0, and ``planDigest`` covers it.
 _ATTRIBUTION_BLOCK = "a plan carries an attribution block, and its digest covers it"
 
 
@@ -940,13 +941,15 @@ def _strip_attribution_keys(node: Any, spellings: frozenset) -> Any:
 
 
 def _plan_without_attribution(text: Optional[str]) -> Optional[str]:
-    """A ``plan.json`` as it reads without the attribution keys, its digest taken again."""
+    """A ``plan.json`` as it reads without the attribution keys and ``contentDigest``, its digest
+    taken again."""
     if text is None:
         return None
     from fluid_build.forge.core.plan_digest import compute_plan_digest
 
     plan = _strip_attribution_keys(json.loads(text), _attribution_spellings())
     plan.pop("attribution", None)
+    plan.pop("contentDigest", None)
     if "planDigest" in plan:
         plan["planDigest"] = compute_plan_digest(plan)
     return json.dumps(plan, indent=2, sort_keys=True)

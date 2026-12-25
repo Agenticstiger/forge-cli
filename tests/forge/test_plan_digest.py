@@ -32,8 +32,10 @@ import pytest
 
 from fluid_build.forge.core.bundle import build_bundle_tgz, packet_digest, write_tgz
 from fluid_build.forge.core.plan_digest import (
+    CONTENT_DIGEST_FIELD,
     PACKET_DIGEST_FIELD,
     PlanBindingError,
+    compute_content_digest,
     compute_contract_digest,
     compute_plan_digest,
     inject_digests,
@@ -694,7 +696,11 @@ class TestPacketDigest:
         "edit, rehash, kind",
         [
             # An older fluid's plan: bound, digested, no packetDigest.
-            (lambda plan: plan.pop(PACKET_DIGEST_FIELD), True, "packet-missing"),
+            (
+                lambda plan: (plan.pop(PACKET_DIGEST_FIELD), plan.pop(CONTENT_DIGEST_FIELD)),
+                True,
+                "packet-missing",
+            ),
             # An edited value is caught by planDigest first.
             (
                 lambda plan: plan.update({PACKET_DIGEST_FIELD: "sha256:" + "0" * 64}),
@@ -714,6 +720,7 @@ class TestPacketDigest:
     def test_a_raw_plan_carrying_one_is_binding_mode_mismatch(self) -> None:
         plan = inject_digests(_minimal_plan(), bundle_path=None)
         plan[PACKET_DIGEST_FIELD] = "sha256:" + "a" * 64
+        plan[CONTENT_DIGEST_FIELD] = compute_content_digest(plan)
         plan["planDigest"] = compute_plan_digest(plan)
         assert self._refusal(plan, None).kind == "binding-mode-mismatch"
 
