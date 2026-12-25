@@ -608,7 +608,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 _normalize_singular_build_key(compiled), Path(contract_path), env
             )
         except compute_policy.ComputePolicyError as e:
-            sys.stderr.write(f"❌ Bundle tgz build failed: {_redact_error_str(e)}\n")
+            sys.stderr.write(f"❌ Bundle tgz build failed: {shown_error(e)}\n")
             return 1
         for policy_warning in policy_warnings:
             logger.warning("%s", policy_warning)
