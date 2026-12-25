@@ -647,7 +647,7 @@ def run(args, logger: logging.Logger) -> int:
 
         try:
             compute_snapshot.record_on_plan(
-                plan, contract, args.contract, planned_env or getattr(args, "env", None), logger
+                plan, rest, args.contract, planned_env or getattr(args, "env", None), logger
             )
         except compute_policy.ComputePolicyError as exc:
             raise CLIError(

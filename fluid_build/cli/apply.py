@@ -3628,7 +3628,7 @@ def _run_in_project(args, logger: logging.Logger) -> int:
                 bool(getattr(args, "dry_run", False)),
                 apply_engine,
             )
-            _gate_compute_for_apply(args, source_contract, verified_plan_data, resolved_build_id)
+            _gate_compute_for_apply(args, engine_contract, verified_plan_data, resolved_build_id)
         on_aws = apply_engine != "opentofu" or not _leaves_aws_alone(args)
         every_table = on_aws or mixed or needs_build(resolved_mode)
         _ask_whose_default_bucket(

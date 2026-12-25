@@ -978,3 +978,49 @@ def test_the_gate_says_nothing_the_run_says(sessions, tofu, capsys) -> None:
     assert _apply("contract.fluid.yaml") == 0
     assert tofu and len(sessions) == 1
     assert "".join(capsys.readouterr()).count("are deprecated") == 1
+
+
+# ------------------------------------------------- a managed job beside the Snowflake build
+
+
+def _mixed(monkeypatch, build: Dict[str, Any], flink: Any = None, own: Any = None) -> None:
+    """A managed Flink job beside ``build``. ``flink``: the job's table is a Snowflake binding
+    with these properties. ``own``: the properties of the binding the build writes."""
+    monkeypatch.setattr(
+        "fluid_build.streaming.runtime.reconcile",
+        lambda *a, **k: [{"build": "ingest-orders", "status": "running"}],
+    )
+    example = Path(cli_mod.__file__).resolve().parents[2] / "examples" / "flink-iceberg"
+    contract = yaml.safe_load((example / "contract.fluid.yaml").read_text())
+    if flink:
+        contract["exposes"][0]["binding"].update(platform="snowflake", properties=flink)
+    build["outputs"] = ["loans"]
+    contract["builds"] = contract["builds"] + [build]
+    contract["exposes"] = contract["exposes"] + _contract(build, properties=own)["exposes"]
+    _write(contract)
+
+
+def test_the_gate_reads_the_contract_the_builds_get(sessions, tofu, monkeypatch) -> None:
+    _mixed(monkeypatch, _build(), flink={"warehouse": "RES_WH"}, own={"warehouse": "ROGUE_WH"})
+    assert _apply("contract.fluid.yaml", "--env", "dev") != 0
+    assert tofu == [] and sessions == []
+
+
+def test_the_gate_does_not_refuse_for_a_managed_jobs_table(sessions, tofu, monkeypatch) -> None:
+    _mixed(monkeypatch, _build(), flink={"warehouse": "ROGUE_WH"})
+    assert _apply("contract.fluid.yaml", "--env", "dev") == 0
+    assert tofu and len(sessions) == 1
+
+
+@pytest.mark.parametrize("resources", [{"computeClass": "transform-large"}, {}])
+def test_a_mixed_plan_records_a_build_without_an_id_where_the_run_looks(
+    sessions, tofu, monkeypatch, resources
+) -> None:
+    build = _build(**resources)
+    del build["id"]
+    _mixed(monkeypatch, build)
+    assert _apply("contract.fluid.yaml", "--env", "dev") == 0
+    _applied_input("plan.json", "dev")
+    assert _apply("plan.json", "--env", "dev") == 0
+    assert len(sessions) == 2
+    assert sessions[0]["warehouse"] == sessions[1]["warehouse"]
