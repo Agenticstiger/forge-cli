@@ -23,6 +23,7 @@ from fluid_build import compute_snapshot
 from fluid_build.cli import _apply_release_archive as arc
 from fluid_build.cli import verify
 from fluid_build.cli._common import CLIError
+from fluid_build.cli.apply import run as apply_run
 from fluid_build.cli.bundle import bundle_contract_id, materialize_contract
 from fluid_build.cli.bundle import run as bundle_run
 from fluid_build.cli.plan import run as plan_run
@@ -201,6 +202,44 @@ def test_a_class_the_policy_does_not_define_is_not_bundled(tmp_path: Path) -> No
     assert not Path("out.tgz").exists()
 
 
+def test_a_contract_without_snowflake_packs_nothing(tmp_path: Path) -> None:
+    contract = _contract()
+    contract["builds"][0]["execution"]["runtime"]["platform"] = "local"
+    contract["exposes"][0]["binding"] = {
+        "platform": "local",
+        "format": "csv",
+        "location": {"path": "out/loans.csv"},
+    }
+    _write(tmp_path, contract)
+    assert _bundle() == 0
+    assert COMPUTE_POLICY_MEMBER not in _members()
+
+
+def test_the_bundle_says_that_it_carries_no_policy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    product = tmp_path / "product"
+    product.mkdir()
+    _write(product, _contract(), policy=None)
+    (tmp_path / "fluid.workspace.yaml").write_text("version: 1\n")
+    (tmp_path / cp.POLICY_FILENAME).write_text(_POLICY)
+    assert (
+        _run(
+            bundle_run,
+            "bundle",
+            "product/contract.fluid.yaml",
+            "--format",
+            "tgz",
+            "--out",
+            "out.tgz",
+        )
+        == 0
+    )
+    printed = capsys.readouterr()
+    said = " ".join([printed.out, printed.err, *(r.getMessage() for r in caplog.records)])
+    assert "carries no compute policy" in " ".join(said.split())
+
+
 # ------------------------------------------------------------------ fluid plan
 
 
@@ -263,7 +302,88 @@ def test_a_dbt_snowflake_build_with_no_platform_gets_the_default_class(
     assert [(d.build, d.warehouse) for d in decisions] == [("model", "PRD_S")]
 
 
+def test_a_warehouse_on_the_binding_leaves_the_row_out(tmp_path: Path) -> None:
+    contract = _contract()
+    contract["exposes"][0]["binding"]["location"]["warehouse"] = "MY_WH"
+    _write(tmp_path, contract)
+    assert "compute" not in _plan("contract.fluid.yaml")["attribution"]
+
+
+def test_a_recorded_warehouse_edited_in_the_plan_is_refused_by_apply(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    plan = _plan("contract.fluid.yaml")
+    plan["attribution"]["compute"][0]["warehouse"] = "BIG_XL"
+    Path("plan.json").write_text(json.dumps(plan))
+    with pytest.raises(CLIError) as caught:
+        _run(apply_run, "apply", "plan.json", "--dry-run")
+    assert "plan-tamper" in json.dumps(caught.value.context) + caught.value.event
+
+
+def test_a_member_over_the_size_cap_is_a_policy_problem(tmp_path: Path) -> None:
+    contract = _contract(computeClass="transform-small")
+    _write(tmp_path, contract)
+    build_bundle_tgz(contract, Path("out.tgz"), compute_policy=b"#" * (cp.MAX_POLICY_BYTES + 1))
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        compute_snapshot.read_bundle_policy("out.tgz")
+    assert caught.value.kind == "compute-policy-too-large"
+    with pytest.raises(CLIError) as planned:
+        _plan("out.tgz")
+    assert planned.value.event == "plan_bundle_invalid"
+
+
 # ------------------------------------------------------------------ fluid validate
+
+
+@pytest.mark.parametrize("member", ["no-policy", "link", "declared-link"])
+def test_a_bad_member_is_reported_for_a_contract_that_names_no_class(
+    tmp_path: Path, member: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    contract = _contract()
+    _write(tmp_path, contract)
+    policy = None if member == "link" else b"fluidComputePolicy: 9\n"
+    build_bundle_tgz(contract, Path("out.tgz"), compute_policy=policy)
+    if member != "no-policy":
+        with tarfile.open("out.tgz") as tar:
+            kept = [
+                (m, tar.extractfile(m).read())
+                for m in tar.getmembers()
+                if m.isfile() and m.name != COMPUTE_POLICY_MEMBER
+            ]
+        with tarfile.open("out.tgz", "w:gz") as tar:
+            entry = tarfile.TarInfo(COMPUTE_POLICY_MEMBER)
+            entry.type = tarfile.SYMTYPE
+            entry.linkname = "MANIFEST.json"
+            tar.addfile(entry)
+            for info, data in kept:
+                tar.addfile(info, io.BytesIO(data))
+    if member == "declared-link":
+        # The MANIFEST check refuses this one before the policy is read.
+        assert _run(validate_run, "validate", "out.tgz", "--offline") != 0
+        assert cli_mod.main(["doctor", "--contract", "out.tgz"]) != 0
+        return
+    assert compute_snapshot.bundle_findings(contract, "out.tgz")
+    assert _run(validate_run, "validate", "out.tgz", "--offline") != 0
+    capsys.readouterr()
+    cli_mod.main(["doctor", "--contract", "out.tgz", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert cp.POLICY_FILENAME in json.dumps(report["capabilities"])
+
+
+def test_validate_strict_accepts_the_member(tmp_path: Path) -> None:
+    _write(tmp_path, _contract(computeClass="transform-small"))
+    assert _bundle() == 0
+    assert _run(validate_run, "validate", "out.tgz", "--offline", "--strict") == 0
+
+
+def test_a_bundle_is_checked_for_the_environment_it_was_built_for(tmp_path: Path) -> None:
+    """The class has no warehouse for prod, and the bundle was built for dev."""
+    _write(
+        tmp_path,
+        _contract(computeClass="transform-small"),
+        policy=_POLICY.replace(", prod: PRD_S", ""),
+    )
+    assert _bundle("--env", "dev") == 0
+    assert _run(validate_run, "validate", "out.tgz", "--offline") == 0
 
 
 def test_validate_of_a_bundle_checks_against_the_snapshot(tmp_path: Path) -> None:

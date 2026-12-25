@@ -5,9 +5,12 @@
   digest. The file is packed as written, `description` and comments included, with the warehouse
   names of every environment in it. `fluid plan`, `fluid validate`
   and `fluid doctor --contract` read the copy a bundle carries, never the file on disk in its place.
+  A copy that is no policy is refused by `plan` and reported by `validate` and `doctor`, also
+  for a contract that names no class.
 - `fluid plan` records, under `planDigest`, the compute class, warehouse, statement timeout and
   source of each Snowflake build (`attribution.compute` in `plan.json`). A build with no class is
-  left out when the contract names its own warehouse. The run does not choose its warehouse from the
+  left out when the contract names a warehouse of its own, and when the policy has no default
+  class. The run does not choose its warehouse from the
   class yet.
 
 ### Changed
@@ -24,12 +27,15 @@
 - `fluid.compute.yaml` at a `fluid.workspace.yaml` above the contract's folder is no longer read
   from everywhere. In a git repository it has to be inside that repository. With no repository (a
   container image, an unpacked archive) the workspace file has to name its root, for example
-  `ref_root: .`. It is never read at the filesystem root, a home or a temp folder.
+  `ref_root: .`. A workspace at the filesystem root, in a home folder (`/home/<name>` in a
+  container included) or in a temp folder is never read: put the file beside the contract.
 - `fluid verify --release` with a contract file compares its compute policy too, so a change to
-  `fluid.compute.yaml` after sealing is a mismatch. A release whose bundle carries no policy is
+  `fluid.compute.yaml` after sealing is a mismatch. Any byte counts, comments, other environments
+  and line endings included, also for a contract that names no class. A release whose bundle carries no policy is
   compared without it, whatever the policy file says today, and verify says so.
-- With a policy file, build and apply a bundle with the same release: an older one refuses a bundle
-  that holds the file.
+- With a policy file, build and apply a bundle with the same release. With an older one, a release
+  apply refuses a bundle that holds the file, `fluid plan` goes on, `fluid validate` warns and
+  `fluid validate --strict` fails.
 - A Snowflake contract beside a policy file that is invalid, too large, not a plain file or a link
   out of the workspace no longer bundles: fix or remove `fluid.compute.yaml`.
 - The policy file must have one name: a hard-linked file is not read.

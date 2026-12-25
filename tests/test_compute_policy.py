@@ -636,7 +636,55 @@ def test_a_home_that_is_a_repository_does_not_make_it_a_workspace(
 ) -> None:
     root = _workspace(tmp_path)
     monkeypatch.setenv("HOME", str(root))
-    _refusal_kind(root)
+    _refused_beside(root, "that folder is a home folder, and a policy there is never read")
+
+
+def _refused_beside(root: Path, why: str) -> None:
+    """The refusal says why, and the way out it names is the contract's own folder."""
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        cp.locate(root.joinpath(*_CONTRACT))
+    assert why in str(caught.value)
+    assert "inside the repository" not in str(caught.value)
+    own = root.joinpath(*_CONTRACT).parent.resolve()
+    assert caught.value.remediation == f"Put {cp.POLICY_FILENAME} beside the contract in {own}."
+
+
+@pytest.mark.parametrize(
+    "reason, why",
+    [
+        ("home_ancestor", "that folder holds a home folder"),
+        ("user_home", "that folder is a home folder"),
+        ("temp_root", "that folder is a temp folder"),
+        ("filesystem_root", "that folder is the filesystem root"),
+    ],
+)
+def test_a_broad_workspace_is_named_for_what_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, why: str
+) -> None:
+    from fluid_build.providers import _duckdb_sandbox
+
+    root = _workspace(tmp_path)  # in a repository, and naming its root: neither helps here
+    _names_a_root(root)
+    monkeypatch.setattr(_duckdb_sandbox, "broad_root_reason", lambda path: reason)
+    _refused_beside(root, why)
+
+
+def test_a_refused_ref_root_is_named(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    (root / "other").mkdir()
+    _names_a_root(root, "other")
+    _refused_beside(root, "the ref_root in its fluid.workspace.yaml is not accepted")
+
+
+def test_the_switch_that_turns_ref_root_off_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root)
+    monkeypatch.setenv("FLUID_IGNORE_WORKSPACE_REF_ROOT", "1")
+    _refused_beside(root, "FLUID_IGNORE_WORKSPACE_REF_ROOT is set")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="hard links")

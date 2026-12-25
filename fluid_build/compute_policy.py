@@ -156,51 +156,78 @@ def policy_schema() -> Dict[str, Any]:
     return json.loads(text)
 
 
-def _workspace_names_root(directory: Path) -> bool:
-    """Whether the workspace above ``directory`` declares a ``ref_root`` the loader accepts for
-    it. The loader's own vetting: at or below the workspace file, holding the contract, and not
-    the filesystem root, a home or a temp root."""
+# Why a workspace's policy is not read, in the words of the refusal. The first four keys are
+# the answers of ``broad_root_reason``.
+_NOT_TRUSTED = {
+    "filesystem_root": "that folder is the filesystem root, and a policy there is never read",
+    "home": "that folder is a home folder, and a policy there is never read",
+    "user_home": "that folder is a home folder, and a policy there is never read",
+    "home_ancestor": "that folder holds a home folder, and a policy there is never read",
+    "temp_root": "that folder is a temp folder, and a policy there is never read",
+    "switched_off": (
+        "the contract is not inside a git repository, and FLUID_IGNORE_WORKSPACE_REF_ROOT is set"
+    ),
+    "ref_root_refused": (
+        "the contract is not inside a git repository, and the ref_root in its "
+        "fluid.workspace.yaml is not accepted"
+    ),
+    "no_ref_root": (
+        "the contract is not inside a git repository, and its fluid.workspace.yaml names no "
+        "ref_root"
+    ),
+    "outside_repository": "that folder is not inside the repository the contract is in",
+}
+
+
+def _unnamed_root_reason(directory: Path) -> Optional[str]:
+    """``None`` when the workspace above ``directory`` declares a ``ref_root`` the loader
+    accepts for it, else why not. The loader's own vetting: at or below the workspace file,
+    holding the contract, and not the filesystem root, a home or a temp root."""
     from fluid_build import loader
 
     if os.environ.get(loader.IGNORE_WORKSPACE_REF_ROOT_ENV, "").strip():
-        return False
+        return "switched_off"
     found = loader._workspace_ref_root(directory)
-    # With no ``ref_root`` the loader answers the plain directory; with one it refuses, why.
-    return not found.refused and found.root != loader._RefRoot(directory)
+    if found.refused:
+        return "ref_root_refused"
+    # With no ``ref_root`` the loader answers the plain directory.
+    return "no_ref_root" if found.root == loader._RefRoot(directory) else None
 
 
-def _workspace_of(contract_path: Any) -> Tuple[Path, Optional[Path], bool]:
+def _workspace_of(contract_path: Any) -> Tuple[Path, Optional[Path], Optional[str]]:
     """``(the contract's directory, the workspace directory above it that is not trusted,
-    whether the contract is in a repository)``.
+    why)``. The last two are ``None`` when there is nothing to refuse.
 
     The workspace is the nearest ``fluid.workspace.yaml`` above the contract. Its directory is
     never trusted when it is the filesystem root, a home or a temp root. In a repository (a
     ``.git`` folder, or a file in a worktree or a submodule) it is trusted at or below the
     repository root. In none, a container image or an unpacked archive, it is trusted only when
-    the workspace file names a root (:func:`_workspace_names_root`)."""
+    the workspace file names a root (:func:`_unnamed_root_reason`)."""
     start = Path(str(contract_path)).resolve()
     directory = start if start.is_dir() else start.parent
     workspace = find_workspace_root(directory)
     if workspace is None or workspace == directory:
-        return directory, None, False
+        return directory, None, None
     # The vetting the workspace ``ref_root`` and the DuckDB sandbox use (loader.py).
     from fluid_build.providers._duckdb_sandbox import _VCS_MARKERS, broad_root_reason
 
-    repository = next(
-        (
-            candidate
-            for candidate in [directory, *directory.parents]
-            if any(os.path.lexists(candidate / marker) for marker in _VCS_MARKERS)
-        ),
-        None,
-    )
-    if broad_root_reason(workspace) is None:
+    reason = broad_root_reason(workspace)
+    if reason is None:
+        repository = next(
+            (
+                candidate
+                for candidate in [directory, *directory.parents]
+                if any(os.path.lexists(candidate / marker) for marker in _VCS_MARKERS)
+            ),
+            None,
+        )
         if repository is None:
-            if _workspace_names_root(directory):
-                return directory, None, False
-        elif workspace == repository or repository in workspace.parents:
-            return directory, None, True
-    return directory, workspace, repository is not None
+            reason = _unnamed_root_reason(directory)
+        elif workspace != repository and repository not in workspace.parents:
+            reason = "outside_repository"
+    if reason is None:
+        return directory, None, None
+    return directory, workspace, reason
 
 
 def policy_root(contract_path: Any) -> Path:
@@ -217,23 +244,29 @@ def locate(contract_path: Any) -> Tuple[Path, Optional[Path]]:
     """``(root, policy file or None)`` for a contract. The file is the one at the root, and only
     that one: a link that leads out of the root is refused (:class:`ComputePolicyError`), and so
     is a file at a workspace above the contract that is not trusted (:func:`_workspace_of`)."""
-    directory, untrusted, in_repository = _workspace_of(contract_path)
+    directory, untrusted, reason = _workspace_of(contract_path)
     root = policy_root(contract_path)
     candidate = root / POLICY_FILENAME
     try:
         if not (candidate.exists() or candidate.is_symlink()):
             if untrusted is not None and os.path.lexists(untrusted / POLICY_FILENAME):
-                raise ComputePolicyError(
-                    "compute-policy-outside-repository",
-                    f"{POLICY_FILENAME} in {untrusted} is not read: that folder is not inside "
-                    "the repository the contract is in.",
-                    (
+                beside = f"Put {POLICY_FILENAME} beside the contract in {directory}."
+                if reason == "outside_repository":
+                    remediation = (
                         "Move the workspace inside the git repository, or put the file beside "
                         f"the contract in {directory}."
-                        if in_repository
-                        else "Run inside the git repository that holds the workspace, or set "
+                    )
+                elif reason == "no_ref_root":
+                    remediation = (
+                        "Run inside the git repository that holds the workspace, or set "
                         "ref_root: . in its fluid.workspace.yaml."
-                    ),
+                    )
+                else:
+                    remediation = beside
+                raise ComputePolicyError(
+                    "compute-policy-outside-repository",
+                    f"{POLICY_FILENAME} in {untrusted} is not read: {_NOT_TRUSTED[reason]}.",
+                    remediation,
                 )
             return root, None
         real = candidate.resolve()  # RuntimeError for a link that leads back to itself, before 3.13

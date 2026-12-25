@@ -124,7 +124,15 @@ def read_bundle_policy(bundle: Any) -> Optional[cp.ComputePolicy]:
         expected = (manifest.get("files") or {}).get(COMPUTE_POLICY_MEMBER)
         if expected is None or not all(member.isreg() for member in members):
             raise _unusable_member()
-        data = read_tar_member_bounded(tar, COMPUTE_POLICY_MEMBER, cap=cp.MAX_POLICY_BYTES)
+        try:
+            data = read_tar_member_bounded(tar, COMPUTE_POLICY_MEMBER, cap=cp.MAX_POLICY_BYTES)
+        except ValueError:
+            raise cp.ComputePolicyError(
+                "compute-policy-too-large",
+                f"{COMPUTE_POLICY_MEMBER} in the bundle is larger than "
+                f"{cp.MAX_POLICY_BYTES // 1024} KB.",
+                "A compute policy maps classes to warehouses; split what else it holds out.",
+            ) from None
     if "sha256:" + hashlib.sha256(data).hexdigest() != expected:
         raise _unusable_member()
     return cp.parse_policy(data, source=cp.POLICY_FILENAME)
@@ -134,7 +142,9 @@ def bundle_findings(
     contract: Mapping[str, Any], bundle: Any, env: Optional[str] = None
 ) -> Optional[List[str]]:
     """What is wrong with the classes ``contract`` names, judged by the bundle's own snapshot and
-    the environment the bundle was built for. ``None`` for a bundle without a snapshot."""
+    the environment the bundle was built for. A Snowflake contract also gets a snapshot that is
+    no policy reported when it names no class, as ``fluid plan`` refuses it. ``None`` for a
+    bundle without a snapshot."""
     problem: Optional[cp.ComputePolicyError] = None
     policy: Optional[cp.ComputePolicy] = None
     try:
@@ -144,13 +154,16 @@ def bundle_findings(
     except cp.ComputePolicyError as exc:
         problem = exc
     built = (read_bundle_source(Path(bundle)) or {}).get("env")
-    return cp.contract_findings(
+    findings = cp.contract_findings(
         contract,
         policy=policy,
         policy_problem=problem,
         where="the bundle",
         environment=built or env,
     )
+    if not findings and problem is not None and targets_snowflake(contract):
+        return [f"{problem} {problem.remediation}".strip()]
+    return findings
 
 
 def record_on_plan(
