@@ -8,7 +8,7 @@ import functools
 import logging
 import sys
 from collections.abc import Iterable
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 # snowflake.connector is imported on first USE, never at import. ``snowflake`` and
 # ``SNOWFLAKE_AVAILABLE`` stay readable as module attributes (PEP 562); a
@@ -260,6 +260,19 @@ class SnowflakeConnection:
                 return cur.fetchall()
             except Exception:
                 return None
+
+    def records(self, sql: str) -> List[Dict[str, Any]]:
+        """The rows of ``sql`` as mappings of column name to value, in one statement. A result
+        that cannot be fetched raises: it is never read as no rows."""
+        log.debug("Executing SQL:\n%s", sql)
+        with self._conn.cursor() as cur:
+            cur.execute(sql)
+            if cur.description is None:
+                raise RuntimeError("Snowflake returned no columns for a query")
+            names = [column[0] for column in cur.description]
+            if len({str(name).lower() for name in names}) != len(names):
+                raise RuntimeError(f"Snowflake returned two columns of one name: {names}")
+            return [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
 
     def executescript(self, script: str):
         # Split on ; safely (Snowflake supports multi-statements when enabled; we do manual split).
