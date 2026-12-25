@@ -22,7 +22,7 @@ import yaml
 
 import fluid_build.cli as cli_mod
 from fluid_build import compute_policy as cp
-from fluid_build import compute_snapshot
+from fluid_build import compute_run, compute_snapshot
 from fluid_build.build_runners import base
 from fluid_build.build_runners.dbt import runner as dbt_runner
 from fluid_build.cli.bundle import run as bundle_run
@@ -660,3 +660,219 @@ def test_dbts_run_record_holds_the_warehouse_dbt_ran_on(dbt, profile, recorded) 
     assert _run() == 0
     (record,) = Path(".fluid/runs/silver.shelf.loans/transform/runs").glob("*.json")
     assert json.loads(record.read_text())["facets"]["warehouse"] == recorded
+
+
+# ------------------------------------------------------------------ a plan from a policy, no rows
+
+
+def _warned(caplog: pytest.LogCaptureFixture) -> List[str]:
+    return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@pytest.mark.parametrize(
+    ("resources", "policy", "warehouse"),
+    [({"warehouse": "RES_WH"}, _POLICY, "RES_WH"), ({}, _NO_DEFAULT, "COMPUTE_WH")],
+    ids=["contract-warehouse", "no-default"],
+)
+def test_a_plan_with_no_rows_runs_as_the_contract_does(
+    sessions, monkeypatch, resources, policy, warehouse
+) -> None:
+    monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "SHELL_WH")
+    _write(_contract(_build(**resources)), policy)
+    assert _make_plan()["attribution"]["compute"] == []
+    assert _run("plan.json") == 0
+    assert _warehouses(sessions) == [warehouse]
+    assert sessions[0]["session_params"] == {"QUERY_TAG": "forge:silver.shelf.loans"}
+
+
+def test_the_flag_over_a_plans_contract_warehouse_names_both(sessions, caplog) -> None:
+    _write(_contract(_build(warehouse="RES_WH")))
+    _make_plan()
+    assert _run("plan.json", warehouse="BREAK_GLASS_WH") == 0
+    assert any("BREAK_GLASS_WH" in m and "RES_WH" in m for m in _warned(caplog))
+
+
+@pytest.mark.parametrize("case", ["no-policy", "not-snowflake"])
+def test_a_plan_records_nothing_where_no_policy_answers(case) -> None:
+    contract = _contract()
+    if case == "not-snowflake":
+        contract["builds"][0]["execution"]["runtime"]["platform"] = "local"
+        contract["exposes"][0]["binding"] = {
+            "platform": "local",
+            "format": "csv",
+            "location": {"path": "out/loans.csv"},
+        }
+    _write(contract, None if case == "no-policy" else _POLICY)
+    assert "compute" not in _make_plan()["attribution"]
+
+
+# ------------------------------------------------------------------ a plan of another environment
+
+
+def test_a_plan_of_another_environment_is_refused(sessions, caplog, capsys) -> None:
+    _write(_contract(_build("first", warehouse="RES_WH"), _build("second")))
+    _make_plan()
+    assert _run("plan.json", env="prod") != 0
+    assert sessions == []
+    said = _said(caplog, capsys)
+    assert "environment dev," in said
+    assert "Plan again with --env prod." in said
+    assert any("compute-plan-environment" in r.getMessage() for r in caplog.records)
+
+
+# ------------------------------------------------------------------ the queued timeout in a plan
+
+
+def test_a_plan_records_and_applies_the_queued_timeout(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    assert _make_plan()["attribution"]["compute"][0]["statementQueuedTimeoutSeconds"] == 120
+    assert _run("plan.json") == 0
+    assert sessions[0]["session_params"]["STATEMENT_QUEUED_TIMEOUT_IN_SECONDS"] == 120
+
+
+def test_a_dbt_build_records_no_queued_timeout() -> None:
+    contract = _dbt_contract(computeClass="transform-small")
+    (row,) = compute_snapshot.plan_record(contract, _policy(), None)
+    assert row["statementQueuedTimeoutSeconds"] is None
+
+
+def test_a_queued_timeout_that_is_no_number_is_unusable(sessions, caplog) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    plan = _make_plan()
+    plan["attribution"]["compute"][0]["statementQueuedTimeoutSeconds"] = "120"
+    Path("plan.json").write_text(json.dumps(plan))
+    assert _run("plan.json", no_verify_plan_binding=True) != 0
+    assert sessions == []
+
+
+def test_the_attribution_schema_lists_the_queued_timeout() -> None:
+    schema = Path(cp.__file__).parent / "schemas" / "attribution-1.json"
+    row = json.loads(schema.read_text())["properties"]["compute"]["items"]["properties"]
+    assert row["statementQueuedTimeoutSeconds"] == {"type": ["integer", "null"]}
+
+
+# ------------------------------------------------------------------ a contract warehouse's value
+
+
+@pytest.mark.parametrize("written", ["   ", "{{ env.WH }}"], ids=["blank", "empty-variable"])
+@pytest.mark.parametrize("field", ["resources", "location", "properties"])
+def test_an_empty_contract_warehouse_is_not_named(sessions, monkeypatch, written, field) -> None:
+    monkeypatch.setenv("WH", "")
+    named = {"warehouse": written}
+    contract = (
+        _contract(_build(**named))
+        if field == "resources"
+        else _contract(**{field: named})  # type: ignore[arg-type]
+    )
+    _write(contract)
+    if written.startswith("{{"):
+        # The SQL runner refuses an empty variable when it renders the contract, so the
+        # decision is read where it is made.
+        (made,) = compute_run.prepare_run(
+            contract=contract,
+            builds=contract["builds"],
+            source="contract.fluid.yaml",
+            plan_data=None,
+            environment=None,
+            flag=None,
+            log=LOG,
+        ).values()
+        assert made.warehouse == "DEV_XS"
+        return
+    assert _run() == 0
+    assert _warehouses(sessions) == ["DEV_XS"]
+
+
+_MARKER = "$$$DBT_SECRET_START$$$DBT_ENV_SECRET_X$$$DBT_SECRET_END$$$"
+
+
+@pytest.mark.parametrize("source", ["contract.fluid.yaml", "out.tgz", "plan.json"])
+@pytest.mark.parametrize(
+    "written", ["two words", _MARKER, "{{ env.WH }}"], ids=["words", "marker", "variable"]
+)
+def test_a_contract_warehouse_that_is_no_name_is_refused(
+    sessions, monkeypatch, caplog, capsys, source, written
+) -> None:
+    monkeypatch.setenv("WH", "from the shell")
+    _write(_contract(location={"warehouse": written}))
+    if source == "plan.json":
+        _make_plan()
+    elif source == "out.tgz":
+        _make_bundle()
+    capsys.readouterr()
+    caplog.clear()
+    assert _run(source) != 0
+    assert sessions == []
+    assert any("compute-warehouse-unusable" in r.getMessage() for r in caplog.records)
+    assert "from the shell" not in _said(caplog, capsys)
+
+
+def test_the_flags_own_value_is_not_checked(sessions) -> None:
+    _write(_contract())
+    assert _run(warehouse="BREAK-GLASS") == 0
+    assert _warehouses(sessions) == ["BREAK-GLASS"]
+
+
+# ------------------------------------------------------------------ rows, flags and dbt profiles
+
+
+def test_a_build_with_no_applied_class_does_not_fail_the_record() -> None:
+    policy = cp.parse_policy(_POLICY.replace(", prod: PRD_S}", "}").encode())
+    ingest = _acquisition()
+    del ingest["execution"]["runtime"]["resources"]["computeClass"]
+    contract = _contract(ingest, _build(computeClass="transform-large"))
+    rows = compute_snapshot.plan_record(contract, policy, "prod")
+    assert [row["warehouse"] for row in rows] == ["PRD_L"]
+
+
+def test_a_flag_that_no_build_uses_is_warned_about(caplog) -> None:
+    build = _build()
+    build["execution"]["runtime"]["platform"] = "local"
+    compute_run.prepare_run(
+        contract=_contract(build),
+        builds=[build],
+        source="contract.fluid.yaml",
+        plan_data=None,
+        environment=None,
+        flag="BREAK_GLASS_WH",
+        log=LOG,
+    )
+    (said,) = _warned(caplog)
+    assert "--warehouse was not used" in said
+
+
+def test_a_relative_profiles_dir_is_read_from_where_dbt_runs() -> None:
+    Path("proj/prof").mkdir(parents=True)
+    Path("proj/prof/profiles.yml").write_text(
+        "shelf:\n  target: dev\n  outputs:\n    dev:\n      type: snowflake\n"
+        "      warehouse: PROFILE_WH\n"
+    )
+    chosen = compute_run.BuildCompute(
+        build="transform", runner=compute_run.DBT, warehouse="DEV_L", source="a class"
+    )
+    result = dbt_runner._warehouse_of_run(
+        chosen, _build(), {"profile": "shelf"}, Path("prof"), Path("proj"), False
+    )
+    assert result[0] == ("PROFILE_WH", "dbt profile")
+
+
+def test_a_generated_profile_that_is_not_snowflakes_is_warned_about(dbt, caplog, capsys) -> None:
+    contract = _dbt_contract(computeClass="transform-large")
+    del contract["builds"][0]["execution"]["runtime"]["platform"]
+    _write(contract)
+    assert _run(warehouse="BREAK_GLASS_WH") == 0
+    assert dbt[0]["output"]["type"] == "duckdb"
+    said = _said(caplog, capsys)
+    assert "not a Snowflake one" in said
+    assert "from --warehouse" not in said
+    assert "statement timeout" not in said
+
+
+@pytest.mark.parametrize("applied", [True, False], ids=["applied", "not-applied"])
+def test_resolve_json_says_when_a_class_is_not_applied(capsys, applied) -> None:
+    build = _build(computeClass="transform-small") if applied else _acquisition()
+    _write(_contract(build))
+    assert cli_mod.main(["compute", "resolve", "contract.fluid.yaml", "--json"]) == 0
+    (decision,) = json.loads(capsys.readouterr().out)["decisions"]
+    assert decision.get("applied", True) is applied
+    assert ("applied" in decision) is not applied

@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
@@ -1654,37 +1654,52 @@ def _warehouse_of_run(
     profiles_dir: Optional[Path],
     working_dir: Path,
     generated: bool,
-) -> Tuple[Tuple[Optional[str], str], Optional[str]]:
-    """``((warehouse to record, its source), warning)`` for a dbt run whose warehouse the run
+) -> Tuple[Tuple[Optional[str], str], Optional[str], bool]:
+    """``((warehouse to record, its source), warning, on Snowflake)`` for a dbt run whose warehouse the run
     decided. A profile forge writes holds it. A profile of the user's may name another as
     plain text, which dbt then uses: that one is recorded, with a warning naming both. Where
     what dbt will use cannot be told, none is recorded, with a warning. A warning means the
-    run's own lines about the warehouse would not hold, so they are left unsaid."""
+    run's own lines about the warehouse would not hold, so they are left unsaid. The last value
+    is false for a profile forge writes that is not a Snowflake one: what is said about the
+    class's timeouts would not hold either."""
     props = build.get("properties") or {}
     name = _resolve_dbt_profile_name(props, project_config)
     directory = profiles_dir
     if directory is None:
         local = working_dir / "profiles.yml"
         directory = working_dir if local.is_file() else Path.home() / ".dbt"
+    # dbt runs in working_dir, so a relative directory is relative to it.
+    directory = working_dir / directory
     output = _profile_output(directory, name, props.get("target") or os.getenv("DBT_TARGET"))
     decided = (compute.warehouse, compute.source)
     snowflake = str(output.get("type") or "").lower() == "snowflake"
     if generated:
-        return (decided if snowflake else (None, "dbt profile")), None
+        if snowflake:
+            return decided, None, True
+        warning = (
+            f"Build {spell(str(build.get('id', 'unknown')))}: the generated dbt profile is not a "
+            f"Snowflake one, so warehouse {spell(compute.warehouse)} ({compute.source}) is not "
+            "used."
+        )
+        return (None, "dbt profile"), warning, False
     written = output.get("warehouse")
     written = written.strip() if snowflake and isinstance(written, str) else ""
     templated = "{{" in written or "{%" in written
     match = _ENV_VAR_TEMPLATE_RE.fullmatch(written) if templated else None
     if match and match.group(1) == "SNOWFLAKE_WAREHOUSE":
-        return decided, None
+        return decided, None, True
     if written.upper() == compute.warehouse.upper():
-        return decided, None
+        return decided, None, True
     if not written or templated:
-        return (None, "dbt profile"), (
-            f"Build {spell(str(build.get('id', 'unknown')))}: forge cannot tell which warehouse "
-            f"the dbt profile {spell(str(name))} uses, so it may not be "
-            f"{spell(compute.warehouse)} ({compute.source}). Write "
-            "\"{{ env_var('SNOWFLAKE_WAREHOUSE') }}\" as its warehouse."
+        return (
+            (None, "dbt profile"),
+            (
+                f"Build {spell(str(build.get('id', 'unknown')))}: forge cannot tell which warehouse "
+                f"the dbt profile {spell(str(name))} uses, so it may not be "
+                f"{spell(compute.warehouse)} ({compute.source}). Write "
+                "\"{{ env_var('SNOWFLAKE_WAREHOUSE') }}\" as its warehouse."
+            ),
+            True,
         )
     warning = (
         f"Build {spell(str(build.get('id', 'unknown')))}: the dbt profile {spell(str(name))} "
@@ -1692,7 +1707,7 @@ def _warehouse_of_run(
         f"{spell(compute.warehouse)} ({compute.source}). Write "
         "\"{{ env_var('SNOWFLAKE_WAREHOUSE') }}\" there to use the latter."
     )
-    return (written, "dbt profile"), warning
+    return (written, "dbt profile"), warning, True
 
 
 def execute_dbt_build(
@@ -1821,7 +1836,7 @@ def execute_dbt_build(
             from ..base import _say_compute
 
             child_env = {**child_env, **compute.environment()}
-            record["warehouse"], other = _warehouse_of_run(
+            record["warehouse"], other, on_snowflake = _warehouse_of_run(
                 compute,
                 build,
                 project_config,
@@ -1831,7 +1846,8 @@ def execute_dbt_build(
             )
             if other:
                 LOG.warning("compute: %s", other)
-            _say_compute(compute, overridden=other is not None)
+            said = compute if on_snowflake else replace(compute, notes=())
+            _say_compute(said, overridden=other is not None)
 
         successful_runs = 0
         failed_runs = 0

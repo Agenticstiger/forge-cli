@@ -191,8 +191,9 @@ def record_on_plan(
     except cp.ComputePolicyError as exc:
         _warn_no_record(logger, exc)
         return
-    if rows:
-        plan["attribution"]["compute"] = rows
+    # An empty list too: it says a policy answered, so an apply of the plan runs as one of the
+    # contract does.
+    plan["attribution"]["compute"] = rows
 
 
 def _warn_no_record(logger: Any, exc: cp.ComputePolicyError) -> None:
@@ -205,7 +206,7 @@ def plan_record(
     """``attribution.compute`` of a plan: what the policy says for each Snowflake build whose
     runner applies a class (``compute_run.runner_kind``). A build that names no class is left
     out when the contract names a warehouse for it, which comes before the policy's default
-    class. A dbt build records no statement timeout: no run of it sets one.
+    class. A dbt build records no statement timeouts: no run of it sets one.
 
     Raises :class:`~fluid_build.compute_policy.ComputePolicyError` when a class or environment
     cannot be resolved."""
@@ -219,7 +220,12 @@ def plan_record(
             "environment": d.environment,
             "warehouse": d.warehouse,
             "statementTimeoutSeconds": None if d.runner == DBT else d.statement_timeout_seconds,
+            "statementQueuedTimeoutSeconds": (
+                None
+                if d.runner == DBT
+                else policy.snowflake_classes[d.class_name].statement_queued_timeout_seconds
+            ),
         }
-        for d in cp.build_decisions(contract, policy, env)
-        if d.class_name is not None and d.runner is not None
+        for d in cp.build_decisions(contract, policy, env, applied_only=True)
+        if d.class_name is not None
     ]

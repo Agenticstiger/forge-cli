@@ -259,7 +259,7 @@
       }
     },
     "compute": {
-      "description": "Present when a compute policy (fluid.compute.yaml) answers for a Snowflake build: the class, warehouse and statement timeout of each one in the environment.",
+      "description": "Present when a compute policy (fluid.compute.yaml) answers for a Snowflake build: the class, warehouse and statement timeouts of each one in the environment.",
       "type": "array",
       "items": {
         "type": "object",
@@ -270,7 +270,8 @@
           "source": { "enum": ["contract", "policy default"] },
           "environment": { "type": "string" },
           "warehouse": { "type": "string" },
-          "statementTimeoutSeconds": { "type": ["integer", "null"] }
+          "statementTimeoutSeconds": { "type": ["integer", "null"] },
+          "statementQueuedTimeoutSeconds": { "type": ["integer", "null"] }
         },
         "additionalProperties": true
       }

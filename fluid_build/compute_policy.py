@@ -561,29 +561,38 @@ def snowflake_bindings(
     return found
 
 
+def _names_a_warehouse(value: Any) -> bool:
+    from fluid_build.util.env_templates import render_text
+
+    return bool(render_text(value).strip() if isinstance(value, str) else value)
+
+
 def contract_warehouse(
     contract: Mapping[str, Any], build: Mapping[str, Any]
 ) -> Optional[ContractWarehouse]:
     """The warehouse the contract names for ``build`` where a policy is: the build's own
     ``resources.warehouse``, then ``binding.location.warehouse``, then
     ``binding.properties.warehouse``. An Iceberg binding's ``location.warehouse`` names its
-    catalog's warehouse, not compute, and is not read."""
+    catalog's warehouse, not compute, and is not read. A value that is blank, or renders to
+    nothing from its ``{{ env.* }}`` templates, names no warehouse."""
     from fluid_build.providers._iceberg_catalog import is_iceberg_format
 
     execution = build.get("execution")
     runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
     resources = runtime.get("resources") if isinstance(runtime, Mapping) else None
-    if isinstance(resources, Mapping) and resources.get("warehouse"):
+    if isinstance(resources, Mapping) and _names_a_warehouse(resources.get("warehouse")):
         return ContractWarehouse(
             resources["warehouse"], "builds[].execution.runtime.resources.warehouse", True
         )
     bindings = snowflake_bindings(contract)
     for binding, location in bindings:
-        if location.get("warehouse") and not is_iceberg_format(binding.get("format")):
+        if _names_a_warehouse(location.get("warehouse")) and not is_iceberg_format(
+            binding.get("format")
+        ):
             return ContractWarehouse(location["warehouse"], "binding.location.warehouse", False)
     for binding, _location in bindings:
         properties = binding.get("properties")
-        if isinstance(properties, Mapping) and properties.get("warehouse"):
+        if isinstance(properties, Mapping) and _names_a_warehouse(properties.get("warehouse")):
             return ContractWarehouse(properties["warehouse"], "binding.properties.warehouse", True)
     return None
 
@@ -739,12 +748,17 @@ def resolve(
 
 
 def build_decisions(
-    contract: Mapping[str, Any], policy: ComputePolicy, environment: Optional[str]
+    contract: Mapping[str, Any],
+    policy: ComputePolicy,
+    environment: Optional[str],
+    *,
+    applied_only: bool = False,
 ) -> List[Decision]:
     """What the policy says for each build that runs on Snowflake: the class it names, else the
     warehouse the contract names for it (:func:`contract_warehouse`, with no class and no
     timeout), else the policy's default class with its warehouse and statement timeout in the
-    environment. A build with none of these is listed with none. Raises
+    environment. A build with none of these is listed with none. With ``applied_only``, a build
+    whose runner applies no class is left out before its class is resolved. Raises
     :class:`ComputePolicyError` when a class or environment cannot be resolved."""
     from fluid_build.compute_run import runner_kind
 
@@ -757,6 +771,8 @@ def build_decisions(
         if not on_snowflake:
             continue
         runner = runner_kind(build)
+        if applied_only and runner is None:
+            continue
         named = resources.get("computeClass")
         own = contract_warehouse(contract, build) if named is None else None
         if own is not None:

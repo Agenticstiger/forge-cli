@@ -210,7 +210,7 @@ def run_resolve(args: argparse.Namespace, logger: logging.Logger) -> int:
 
 
 def _decision_document(decision: cp.Decision) -> Dict[str, Any]:
-    return {
+    document = {
         "build": decision.build,
         "field": decision.where,
         "class": decision.class_name,
@@ -221,6 +221,9 @@ def _decision_document(decision: cp.Decision) -> Dict[str, Any]:
             None if decision.runner == DBT else decision.statement_timeout_seconds
         ),
     }
+    if decision.runner is None:
+        document["applied"] = False
+    return document
 
 
 def _decision_lines(decisions: List[cp.Decision]) -> List[str]:

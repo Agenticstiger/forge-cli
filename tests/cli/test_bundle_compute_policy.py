@@ -254,6 +254,7 @@ def test_plan_records_class_warehouse_and_source(tmp_path: Path) -> None:
             "environment": "prod",
             "warehouse": "PRD_S",
             "statementTimeoutSeconds": 3600,
+            "statementQueuedTimeoutSeconds": None,
         }
     ]
 
@@ -275,7 +276,7 @@ def test_plan_of_a_bundle_without_a_snapshot_reads_no_policy(tmp_path: Path) -> 
 
 def test_a_contract_warehouse_is_not_recorded_as_the_default_class(tmp_path: Path) -> None:
     _write(tmp_path, _contract(warehouse="MY_WH"))
-    assert "compute" not in _plan("contract.fluid.yaml")["attribution"]
+    assert _plan("contract.fluid.yaml")["attribution"]["compute"] == []
 
 
 def test_plan_records_the_default_class_of_a_build_with_no_resources(tmp_path: Path) -> None:
@@ -306,7 +307,7 @@ def test_a_warehouse_on_the_binding_leaves_the_row_out(tmp_path: Path) -> None:
     contract = _contract()
     contract["exposes"][0]["binding"]["location"]["warehouse"] = "MY_WH"
     _write(tmp_path, contract)
-    assert "compute" not in _plan("contract.fluid.yaml")["attribution"]
+    assert _plan("contract.fluid.yaml")["attribution"]["compute"] == []
 
 
 def test_a_recorded_warehouse_edited_in_the_plan_is_refused_by_apply(tmp_path: Path) -> None:

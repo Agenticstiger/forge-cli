@@ -7,7 +7,7 @@
   `defaultClass`, and `COMPUTE_WH`. SQL builds get the class's statement timeouts and a
   `QUERY_TAG` of `forge:<contract id>:<env>`; dbt builds get the warehouse and the query tag.
   An apply of a bundle reads the bundle's policy, and an apply of a saved plan runs on what the
-  plan records.
+  plan records. An apply of a saved plan for another environment is refused.
 - `fluid apply --warehouse NAME` runs the builds on that warehouse. A class's statement timeout
   still applies to it.
 
@@ -20,6 +20,7 @@
   the environment.
 - A build that names a `computeClass` with no policy file, and a plan that records no warehouse
   for a class, are refused.
+- A plan records the class's queued statement timeout too (`statementQueuedTimeoutSeconds`).
 - A plan records no statement timeout for a dbt build (`statementTimeoutSeconds: null`), since
   no run of one sets it, and `fluid compute resolve` says so. It records a row per build: a
   build the contract names a warehouse for is left out, and so is a build whose runner applies

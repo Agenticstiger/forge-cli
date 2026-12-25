@@ -184,11 +184,20 @@ def _listed_or_refused(
 def _from_contract(
     contract: Mapping[str, Any], build: Mapping[str, Any], made: BuildCompute
 ) -> Tuple[Optional[BuildCompute], bool]:
-    """``(the decision or None, whether the field is a deprecated one)``."""
+    """``(the decision or None, whether the field is a deprecated one)``. A value that is no
+    warehouse name is refused; the message holds the field, never the value."""
     own = cp.contract_warehouse(contract, build)
     if own is None:
         return None, False
-    return replace(made, warehouse=_text(own.value), source=own.where), own.deprecated
+    warehouse = _text(own.value)
+    if not cp._WAREHOUSE_NAME.fullmatch(warehouse):
+        raise cp.ComputePolicyError(
+            "compute-warehouse-unusable",
+            f"Build {spell(made.build)}: what {own.where} holds is not a warehouse name "
+            "(letters, digits, _ and $, starting with a letter or _).",
+            "Write a warehouse name there, or name a compute class instead.",
+        )
+    return replace(made, warehouse=warehouse, source=own.where), own.deprecated
 
 
 def _fallback(made: BuildCompute, why: str) -> BuildCompute:
@@ -245,6 +254,7 @@ def _by_plan(
     contract: Mapping[str, Any],
     build: Mapping[str, Any],
     made: BuildCompute,
+    environment: Optional[str],
 ) -> Optional[BuildCompute]:
     named = _class_of(build, made.build)
     row = (rows or {}).get(made.build)
@@ -261,18 +271,26 @@ def _by_plan(
         own, _deprecated = _from_contract(contract, build, made)
         return own or _fallback(made, "the plan records no default class for it.")
     warehouse, timeout = row.get("warehouse"), row.get("statementTimeoutSeconds")
+    queued = row.get("statementQueuedTimeoutSeconds")
     class_name = row.get("class")
     if (
         not isinstance(warehouse, str)
         or not cp._WAREHOUSE_NAME.fullmatch(warehouse)
         or not isinstance(class_name, str)
         or (named is not None and class_name != named)
-        or not (timeout is None or type(timeout) is int)
+        or not all(value is None or type(value) is int for value in (timeout, queued))
     ):
         raise cp.ComputePolicyError(
             "compute-plan-unusable",
             f"Build {spell(made.build)}: the plan's compute record cannot be used.",
             "Plan again.",
+        )
+    if environment and row.get("environment") != environment:
+        raise cp.ComputePolicyError(
+            "compute-plan-environment",
+            f"Build {spell(made.build)}: the plan records its warehouse for environment "
+            f"{spell(str(row.get('environment')))}, and this run is for {spell(environment)}.",
+            f"Plan again with --env {environment}.",
         )
     return replace(
         made,
@@ -280,6 +298,7 @@ def _by_plan(
         source=f"the plan's record of class {spell(class_name)}",
         class_name=class_name,
         statement_timeout=timeout,
+        queued_timeout=queued,
     )
 
 
@@ -346,6 +365,11 @@ def prepare_run(
     if flag is not None and not flag.strip():
         raise cp.ComputePolicyError("compute-warehouse-empty", "--warehouse names no warehouse.")
     if not wanted:
+        if flag is not None:
+            log.warning(
+                "compute: --warehouse was not used: no build of this run takes a warehouse "
+                "from it."
+            )
         return {}
     _warn_deprecated(contract, [build for build, _ in wanted], log)
 
@@ -373,7 +397,7 @@ def prepare_run(
         )
         chosen: Optional[BuildCompute] = None
         if is_plan:
-            chosen = _by_plan(rows, contract, build, made)
+            chosen = _by_plan(rows, contract, build, made, lookup_environment)
         elif policy is not None:
             chosen = _by_policy(policy, contract, build, made, lookup_environment, flag is not None)
         elif not is_bundle and _class_of(build, made.build) is not None:
