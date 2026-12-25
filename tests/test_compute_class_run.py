@@ -539,7 +539,7 @@ def test_without_a_policy_a_sql_build_runs_as_it_did(sessions, monkeypatch, case
         {
             "account": "xy12345",
             "user": "LOADER",
-            "password": "not-a-real-password",
+            "password": "not-a-real-password",  # pragma: allowlist secret
             "warehouse": warehouse,
             "database": "SHELF_DB",
             "schema": "LENDING",
