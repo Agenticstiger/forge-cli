@@ -119,7 +119,9 @@ dotenv files of the directory you run it from (`.env`, `.env.<environment>`,
 - Export the variable in your shell or CI job, or put it in your
   `FLUID_SECRETS_FILE`. The dbt FLUID runs on the host inherits it. The dbt
   container gets only the adapter-prefixed names (`SNOWFLAKE_`, `DBT_`,
-  `GOOGLE_`, ...), libpq's connection variables (`PGHOST`, `PGUSER`, ...) and
+  `GOOGLE_`, ...), libpq's connection variables (`PGHOST`, `PGUSER`, ...), the
+  names of a Google Cloud project (`GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`,
+  `FLUID_PROJECT`, `FLUID_DBT_PROJECT`) and
   what the project's dotenv files exported, so also list the name (or a prefix
   ending in `_`) in `FLUID_DBT_FORWARD_ENV`, a comma-separated list you export
   yourself; a project file cannot set it.
