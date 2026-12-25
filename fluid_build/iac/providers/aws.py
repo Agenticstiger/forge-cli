@@ -100,11 +100,13 @@ from ..published_texts import published_texts, refuse_labels
 from ..row_access import RowFilter, row_filters_for
 from ..same_objects import SameObjects
 from ..table_hold import TableHold
+from ..table_layout import ReplacedLayout
 from ..versions import required_providers
 from . import (
     aws_glue_jars,
     aws_ingest,
     aws_layout,
+    aws_layout_trigger,
     aws_lf_addresses,
     aws_maintained,
     aws_storage,
@@ -1313,6 +1315,11 @@ class AwsIacPlugin:
             *aws_layout.glue_partition_key_changes(plan),
             *aws_table_parameters.projection_changes(plan),
         ]
+
+    def replaced_layouts(self, plan: Mapping[str, Any]) -> List[ReplacedLayout]:
+        """The live Glue tables the saved plan replaces for their partition keys
+        (``aws_layout_trigger.replaced_layouts``)."""
+        return aws_layout_trigger.replaced_layouts(plan)
 
     def unwritten_parameters(self, plan: Mapping[str, Any]) -> Dict[str, TableHold]:
         """The live parameters of a partitioned Glue table that the saved plan would remove
