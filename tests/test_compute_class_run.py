@@ -575,3 +575,88 @@ def test_without_a_policy_dbts_profile_is_what_it_was(
     assert dbt[0]["output"]["warehouse"] == warehouse
     assert "query_tag" not in dbt[0]["output"]
     assert dbt[0]["env"].get("SNOWFLAKE_WAREHOUSE") == shell
+
+
+# ------------------------------------------------------------------ timeouts and the flag's line
+
+
+def test_a_dbt_build_records_no_statement_timeout() -> None:
+    contract = _dbt_contract(computeClass="transform-large")
+    (row,) = compute_snapshot.plan_record(contract, _policy(), None)
+    assert row["statementTimeoutSeconds"] is None
+
+
+def test_a_dbt_run_says_once_that_the_class_timeout_is_not_applied(dbt, caplog) -> None:
+    contract = _dbt_contract(computeClass="transform-large")
+    contract["builds"][0]["execution"]["trigger"] = {"type": "manual", "iterations": 2}
+    _write(contract)
+    assert _run(delay=0) == 0
+    said = [r.getMessage() for r in caplog.records if "statement timeout" in r.getMessage()]
+    assert len(dbt) == 2
+    assert len(said) == 1
+    assert "transform" in said[0] and "warehouse or the user" in said[0]
+
+
+@pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
+def test_resolve_gives_a_dbt_build_no_timeout_it_will_not_have(capsys, as_json) -> None:
+    _write(_dbt_contract(computeClass="transform-large"))
+    argv = ["compute", "resolve", "contract.fluid.yaml", *(["--json"] if as_json else [])]
+    assert cli_mod.main(argv) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    if as_json:
+        assert '"statementTimeoutSeconds": null' in out
+    else:
+        assert "statement timeout 7200s" not in out
+        assert "dbt does not apply" in out and "warehouse or the user" in out
+
+
+def test_the_flag_keeps_the_classs_statement_timeout(sessions) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    assert _run(warehouse="BREAK_GLASS_WH") == 0
+    assert sessions[0]["session_params"]["STATEMENT_TIMEOUT_IN_SECONDS"] == 3600
+    assert sessions[0]["session_params"]["STATEMENT_QUEUED_TIMEOUT_IN_SECONDS"] == 120
+
+
+def test_a_contract_warehouse_takes_no_timeout_and_no_plan_row(sessions) -> None:
+    contract = _contract(_build(warehouse="RES_WH"))
+    _write(contract)
+    assert _run() == 0
+    assert sessions[0]["session_params"] == {"QUERY_TAG": "forge:silver.shelf.loans"}
+    assert compute_snapshot.plan_record(contract, _policy(), None) == []
+
+
+def test_the_flags_line_names_the_build_the_warehouse_and_the_flag(sessions, capsys) -> None:
+    _write(_contract(_build(computeClass="transform-small")))
+    assert _run(warehouse="BREAK_GLASS_WH") == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Build transform: running on BREAK_GLASS_WH, from --warehouse." in out
+    assert "DEV_XS" not in out
+
+
+@pytest.mark.parametrize("source", ["plan.json", "out.tgz"])
+def test_the_flag_over_a_recorded_warehouse_names_both(sessions, caplog, source) -> None:
+    _write(_contract(_build(computeClass="transform-large")))
+    _make_plan() if source == "plan.json" else _make_bundle()
+    assert _run(source, warehouse="BREAK_GLASS_WH") == 0
+    assert _warehouses(sessions) == ["BREAK_GLASS_WH"]
+    assert sessions[0]["session_params"]["STATEMENT_TIMEOUT_IN_SECONDS"] == 7200
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("BREAK_GLASS_WH" in m and "DEV_L" in m for m in warned)
+
+
+@pytest.mark.parametrize(
+    ("profile", "recorded"),
+    [("PROFILE_WH", "PROFILE_WH"), (None, "DEV_L")],
+    ids=["profile-names-another", "generated-profile"],
+)
+def test_dbts_run_record_holds_the_warehouse_dbt_ran_on(dbt, profile, recorded) -> None:
+    _write(_dbt_contract(computeClass="transform-large"))
+    if profile:
+        _own_profile(profile)
+    Path("dbt/target").mkdir()
+    Path("dbt/target/run_results.json").write_text(
+        json.dumps({"metadata": {}, "results": [], "elapsed_time": 0})
+    )
+    assert _run() == 0
+    (record,) = Path(".fluid/runs/silver.shelf.loans/transform/runs").glob("*.json")
+    assert json.loads(record.read_text())["facets"]["warehouse"] == recorded

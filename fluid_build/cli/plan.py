@@ -1545,7 +1545,7 @@ def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
 def print_governance_notes(contract: Dict[str, Any]) -> None:
     """Print what ``fluid validate`` notes about governance the target does not apply
     (``iac/governance_notes.py``), the AWS ``accessPolicy`` warning it gives, and each
-    Snowflake build's compute class, which plan and apply do not apply yet.
+    Snowflake build's compute class that the build's runner does not apply.
 
     Printed by ``fluid plan`` and ``fluid apply``, never recorded in ``plan.json``, so no
     digest moves. Text only: a contract the schema gate let through that these helpers cannot

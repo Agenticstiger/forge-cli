@@ -20,8 +20,8 @@ environment, how long a statement of the class may run and what a warehouse of t
           warehouses: {dev: DEV_TRANSFORM_XS, prod: PRD_TRANSFORM_S}
 
 This module reads the file, checks it and answers what a class is in an environment. It starts
-no session and changes no run: which warehouse a run uses is decided where the settings are
-resolved (``providers/snowflake/util/config.py``).
+no session and changes no run: which warehouse a build of a run uses is decided in
+``compute_run``.
 
 The file is input from disk, so it is read as such: it is found only at the root of the
 workspace (:func:`policy_root`), a link that leads out of that root is refused, the file is
@@ -59,8 +59,10 @@ __all__ = [
     "ComputeClass",
     "ComputePolicy",
     "ComputePolicyError",
+    "ContractWarehouse",
     "Decision",
     "build_decisions",
+    "contract_warehouse",
     "contract_findings",
     "declared_classes",
     "unapplied_class_notes",
@@ -73,6 +75,7 @@ __all__ = [
     "read_policy",
     "resolve",
     "runs_on_snowflake",
+    "snowflake_bindings",
 ]
 
 #: The policy file's name, at the workspace root.
@@ -136,10 +139,22 @@ class Decision:
     build: str
     where: str
     class_name: Optional[str]
-    source: str  # "contract" | "policy default" | "none"
+    source: str  # "contract" | "contract warehouse" | "policy default" | "none"
     environment: Optional[str]
     warehouse: Optional[str]
     statement_timeout_seconds: Optional[int]
+    #: ``compute_run.runner_kind`` of the build: ``None`` when its runner applies no class.
+    runner: Optional[str] = field(default=None, compare=False)
+
+
+@dataclass(frozen=True)
+class ContractWarehouse:
+    """The warehouse a contract names for a build: the value as written, the field, and
+    whether that field is deprecated."""
+
+    value: Any
+    where: str
+    deprecated: bool
 
 
 # ---------------------------------------------------------------------------- the file
@@ -509,16 +524,68 @@ def declared_classes(contract: Mapping[str, Any]) -> List[Tuple[str, str, Any]]:
 
 
 def unapplied_class_notes(contract: Mapping[str, Any]) -> List[str]:
-    """One note for each Snowflake build that names a ``computeClass``. ``fluid validate``
-    checks the class; ``fluid plan`` and ``fluid apply`` do not choose the warehouse from it
-    yet, so the note says which settings still do."""
+    """One note for each Snowflake build that names a ``computeClass`` its runner does not
+    apply (``compute_run.runner_kind``), so the note says which settings still choose."""
+    from fluid_build.compute_run import runner_kind
+
+    builds = contract.get("builds")
+    mappings = [b for b in (builds if isinstance(builds, list) else []) if isinstance(b, Mapping)]
     return [
         f"Build {spell(build_id)}: compute class {spell(resources['computeClass'])} is checked "
         "by fluid validate but not applied yet. The build's warehouse still comes from the "
         "binding's warehouse, SNOWFLAKE_WAREHOUSE, your dbt profile or your saved sign-in."
-        for build_id, _where, platform, resources, _runs in _build_resources(contract)
-        if "computeClass" in resources and str(platform or "").lower() == "snowflake"
+        for build, (build_id, _where, platform, resources, _runs) in zip(
+            mappings, _build_resources(contract), strict=True
+        )
+        if "computeClass" in resources
+        and str(platform or "").lower() == "snowflake"
+        and runner_kind(build) is None
     ]
+
+
+def snowflake_bindings(
+    contract: Mapping[str, Any],
+) -> List[Tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """``(binding, location)`` of the contract's own Snowflake binding and of each expose's."""
+    exposes = contract.get("exposes")
+    held = [contract] + list(exposes if isinstance(exposes, list) else [])
+    found: List[Tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+    for holder in held:
+        binding = holder.get("binding") if isinstance(holder, Mapping) else None
+        if not isinstance(binding, Mapping) or binding.get("platform") != "snowflake":
+            continue
+        location = binding.get("location") or (
+            holder.get("location") if holder is not contract else None
+        )
+        found.append((binding, location if isinstance(location, Mapping) else {}))
+    return found
+
+
+def contract_warehouse(
+    contract: Mapping[str, Any], build: Mapping[str, Any]
+) -> Optional[ContractWarehouse]:
+    """The warehouse the contract names for ``build`` where a policy is: the build's own
+    ``resources.warehouse``, then ``binding.location.warehouse``, then
+    ``binding.properties.warehouse``. An Iceberg binding's ``location.warehouse`` names its
+    catalog's warehouse, not compute, and is not read."""
+    from fluid_build.providers._iceberg_catalog import is_iceberg_format
+
+    execution = build.get("execution")
+    runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+    resources = runtime.get("resources") if isinstance(runtime, Mapping) else None
+    if isinstance(resources, Mapping) and resources.get("warehouse"):
+        return ContractWarehouse(
+            resources["warehouse"], "builds[].execution.runtime.resources.warehouse", True
+        )
+    bindings = snowflake_bindings(contract)
+    for binding, location in bindings:
+        if location.get("warehouse") and not is_iceberg_format(binding.get("format")):
+            return ContractWarehouse(location["warehouse"], "binding.location.warehouse", False)
+    for binding, _location in bindings:
+        properties = binding.get("properties")
+        if isinstance(properties, Mapping) and properties.get("warehouse"):
+            return ContractWarehouse(properties["warehouse"], "binding.properties.warehouse", True)
+    return None
 
 
 def _class_name_problem(value: Any) -> Optional[str]:
@@ -674,17 +741,40 @@ def resolve(
 def build_decisions(
     contract: Mapping[str, Any], policy: ComputePolicy, environment: Optional[str]
 ) -> List[Decision]:
-    """What the policy says for each build that runs on Snowflake: the class it names (else the
-    policy's default) and the warehouse and statement timeout that class has in the environment.
-    A build with no class and no default is listed with none. Raises
+    """What the policy says for each build that runs on Snowflake: the class it names, else the
+    warehouse the contract names for it (:func:`contract_warehouse`, with no class and no
+    timeout), else the policy's default class with its warehouse and statement timeout in the
+    environment. A build with none of these is listed with none. Raises
     :class:`ComputePolicyError` when a class or environment cannot be resolved."""
+    from fluid_build.compute_run import runner_kind
+
+    builds = contract.get("builds")
+    mappings = [b for b in (builds if isinstance(builds, list) else []) if isinstance(b, Mapping)]
     decisions: List[Decision] = []
-    for build_id, where, _platform, resources, on_snowflake in _build_resources(contract):
+    for build, (build_id, where, _platform, resources, on_snowflake) in zip(
+        mappings, _build_resources(contract), strict=True
+    ):
         if not on_snowflake:
             continue
+        runner = runner_kind(build)
         named = resources.get("computeClass")
+        own = contract_warehouse(contract, build) if named is None else None
+        if own is not None:
+            decisions.append(
+                Decision(
+                    build_id,
+                    where,
+                    None,
+                    "contract warehouse",
+                    None,
+                    str(own.value),
+                    None,
+                    runner,
+                )
+            )
+            continue
         if named is None and policy.snowflake_default_class is None:
-            decisions.append(Decision(build_id, where, None, "none", None, None, None))
+            decisions.append(Decision(build_id, where, None, "none", None, None, None, runner))
             continue
         klass, env = resolve(policy, named, environment)
         decisions.append(
@@ -696,6 +786,7 @@ def build_decisions(
                 environment=env,
                 warehouse=klass.warehouses[env],
                 statement_timeout_seconds=klass.statement_timeout_seconds,
+                runner=runner,
             )
         )
     return decisions

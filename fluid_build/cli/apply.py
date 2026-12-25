@@ -919,6 +919,14 @@ def register(subparsers: argparse._SubParsersAction):
         help="With --mode maintain: the Iceberg expose whose iceberg.maintenance runs.",
     )
     build_group.add_argument(
+        "--warehouse",
+        help=(
+            "Run the Snowflake builds on this warehouse, instead of the one their compute "
+            "class or the contract names; a class's statement timeout still applies. Applies "
+            "to the builds only, not to the tables and grants OpenTofu makes."
+        ),
+    )
+    build_group.add_argument(
         "--delay",
         type=int,
         default=2,

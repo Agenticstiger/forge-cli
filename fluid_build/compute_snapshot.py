@@ -6,8 +6,8 @@
 ``fluid bundle`` packs the bytes of ``fluid.compute.yaml`` into the bundle, under the MANIFEST
 digest, for a contract that targets Snowflake. A bundle is then read from that snapshot only,
 never from the file on disk, so a release says which warehouses it was made for. ``fluid plan``
-records what each Snowflake build's class is (:func:`plan_record`). Nothing here starts a session
-or changes which warehouse a run uses.
+records what each Snowflake build's class is (:func:`plan_record`), and an apply of that plan runs
+on what it records (``compute_run``). Nothing here starts a session.
 """
 
 from __future__ import annotations
@@ -202,21 +202,15 @@ def _warn_no_record(logger: Any, exc: cp.ComputePolicyError) -> None:
 def plan_record(
     contract: Mapping[str, Any], policy: cp.ComputePolicy, env: Optional[str]
 ) -> List[Dict[str, Any]]:
-    """``attribution.compute`` of a plan: what the policy says for each build that runs on
-    Snowflake. A build that names no class is left out when the contract names a warehouse of
-    its own, which comes before the policy's default class.
+    """``attribution.compute`` of a plan: what the policy says for each Snowflake build whose
+    runner applies a class (``compute_run.runner_kind``). A build that names no class is left
+    out when the contract names a warehouse for it, which comes before the policy's default
+    class. A dbt build records no statement timeout: no run of it sets one.
 
     Raises :class:`~fluid_build.compute_policy.ComputePolicyError` when a class or environment
     cannot be resolved."""
-    own_warehouse = any(
-        isinstance(binding.get(part), Mapping) and binding[part].get("warehouse")
-        for binding in _bindings(contract)
-        for part in ("location", "properties")
-    ) or any(
-        ((b.get("execution") or {}).get("runtime") or {}).get("resources", {}).get("warehouse")
-        for b in _builds(contract)
-        if cp.runs_on_snowflake(b)
-    )
+    from fluid_build.compute_run import DBT
+
     return [
         {
             "build": d.build,
@@ -224,8 +218,8 @@ def plan_record(
             "source": d.source,
             "environment": d.environment,
             "warehouse": d.warehouse,
-            "statementTimeoutSeconds": d.statement_timeout_seconds,
+            "statementTimeoutSeconds": None if d.runner == DBT else d.statement_timeout_seconds,
         }
         for d in cp.build_decisions(contract, policy, env)
-        if d.class_name is not None and (d.source == "contract" or not own_warehouse)
+        if d.class_name is not None and d.runner is not None
     ]

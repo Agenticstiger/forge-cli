@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from fluid_build import compute_policy as cp
 from fluid_build.cli.console import cprint_json, cprint_literal
+from fluid_build.compute_run import DBT
 
 COMMAND = "compute"
 
@@ -216,13 +217,18 @@ def _decision_document(decision: cp.Decision) -> Dict[str, Any]:
         "source": decision.source,
         "environment": decision.environment,
         "warehouse": decision.warehouse,
-        "statementTimeoutSeconds": decision.statement_timeout_seconds,
+        "statementTimeoutSeconds": (
+            None if decision.runner == DBT else decision.statement_timeout_seconds
+        ),
     }
 
 
 def _decision_lines(decisions: List[cp.Decision]) -> List[str]:
     lines: List[str] = []
     for d in decisions:
+        if d.source == "contract warehouse":
+            lines.append(f"{d.where}: {d.warehouse}, the warehouse the contract names (no class).")
+            continue
         if d.class_name is None:
             lines.append(
                 f"{d.where}: no computeClass, and the policy has no snowflake.defaultClass."
@@ -233,7 +239,14 @@ def _decision_lines(decisions: List[cp.Decision]) -> List[str]:
             if d.statement_timeout_seconds is not None
             else ""
         )
+        if timeout and d.runner == DBT:
+            timeout = (
+                ". dbt does not apply the class's statement timeout: a timeout set on the "
+                "warehouse or the user does"
+            )
+        applied = "" if d.runner else ". Not applied: this build's runner applies no compute class"
         lines.append(
-            f"{d.where}: {d.class_name} ({d.source}) -> {d.warehouse} in {d.environment}{timeout}"
+            f"{d.where}: {d.class_name} ({d.source}) -> {d.warehouse} in {d.environment}"
+            f"{timeout}{applied}"
         )
     return lines

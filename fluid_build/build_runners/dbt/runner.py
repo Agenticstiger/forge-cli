@@ -32,12 +32,13 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
 
 import yaml
 
 from fluid_build._console import cprint, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
+from fluid_build._errors import spell
 from fluid_build._gcp_project import DBT_LOCATION_ENV, DBT_PROJECT_ENV, PROJECT_ENV
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
@@ -975,6 +976,7 @@ def _build_containerized_dbt_command(
     args: List[str],
     project_dir: Path,
     profiles_dir: Optional[Path],
+    extra_env: Sequence[str] = (),
 ) -> List[str]:
     """``docker run`` for a dbt the local install cannot run: a digest-pinned image,
     exactly pinned packages from wheels only, the project and profiles mounted,
@@ -987,7 +989,7 @@ def _build_containerized_dbt_command(
     # ``-e KEY`` (no ``=value``) tells docker to inherit the value from the current
     # process env. That keeps secrets out of argv (visible via ``ps``) and out of
     # the command-log line printed by ``cprint``.
-    env_keys = sorted(_container_env(adapter))
+    env_keys = sorted({*_container_env(adapter), *extra_env})
     container_args = _rewrite_dbt_args_for_container(args, project_dir, profiles_dir)
 
     cmd = [
@@ -1074,6 +1076,7 @@ def build_dbt_command(
     profiles_dir: Optional[Path] = None,
     project_config: Optional[Dict[str, Any]] = None,
     apply_mode: Optional[str] = None,
+    extra_env: Sequence[str] = (),
 ) -> List[str]:
     """Build the dbt CLI command for a dbt-based build.
 
@@ -1168,7 +1171,13 @@ def build_dbt_command(
         # where users may legitimately rely on partial-parse for fast iteration.
         container_args = [dbt_args[0], "--no-partial-parse", *dbt_args[1:]]
         _say_container(dbt_executable, adapter)
-        return _build_containerized_dbt_command(adapter, container_args, project_dir, profiles_dir)
+        return _build_containerized_dbt_command(
+            adapter,
+            container_args,
+            project_dir,
+            profiles_dir,
+            **({"extra_env": extra_env} if extra_env else {}),
+        )
 
     if dbt_executable:
         package = CONTAINER_ADAPTER_PINS.get(adapter or "", f"dbt-{adapter}")
@@ -1246,6 +1255,7 @@ def build_dbt_run_record(
     finished_at: str,
     duration_seconds: float,
     returncode: int,
+    warehouse: Optional[Tuple[Optional[str], str]] = None,
 ) -> Dict[str, Any]:
     """Shape a canonical FLUID run record from a parsed ``RunResults``.
 
@@ -1300,6 +1310,8 @@ def build_dbt_run_record(
         "elapsed_time": results.elapsed_time,
     }
     facets.update(counts)
+    if warehouse is not None:
+        facets["warehouse"], facets["warehouse_source"] = warehouse
 
     return {
         "run_id": run_id,
@@ -1383,6 +1395,7 @@ def _persist_dbt_run_record(
     finished_at: str,
     duration_seconds: float,
     product_id: Optional[str] = None,
+    warehouse: Optional[Tuple[Optional[str], str]] = None,
 ) -> Optional[str]:
     """Parse ``target/run_results.json`` and persist a FLUID run record.
 
@@ -1432,6 +1445,7 @@ def _persist_dbt_run_record(
             finished_at=finished_at,
             duration_seconds=duration_seconds,
             returncode=returncode,
+            warehouse=warehouse,
         )
         # Route through the FileStateStore chokepoint (the PR #272 redaction
         # funnel) — NEVER json.dump directly.
@@ -1633,6 +1647,54 @@ def _hand_over_place(
     _RUN_PLACE.set(place)
 
 
+def _warehouse_of_run(
+    compute: Any,
+    build: Dict[str, Any],
+    project_config: Dict[str, Any],
+    profiles_dir: Optional[Path],
+    working_dir: Path,
+    generated: bool,
+) -> Tuple[Tuple[Optional[str], str], Optional[str]]:
+    """``((warehouse to record, its source), warning)`` for a dbt run whose warehouse the run
+    decided. A profile forge writes holds it. A profile of the user's may name another as
+    plain text, which dbt then uses: that one is recorded, with a warning naming both. Where
+    what dbt will use cannot be told, none is recorded, with a warning. A warning means the
+    run's own lines about the warehouse would not hold, so they are left unsaid."""
+    props = build.get("properties") or {}
+    name = _resolve_dbt_profile_name(props, project_config)
+    directory = profiles_dir
+    if directory is None:
+        local = working_dir / "profiles.yml"
+        directory = working_dir if local.is_file() else Path.home() / ".dbt"
+    output = _profile_output(directory, name, props.get("target") or os.getenv("DBT_TARGET"))
+    decided = (compute.warehouse, compute.source)
+    snowflake = str(output.get("type") or "").lower() == "snowflake"
+    if generated:
+        return (decided if snowflake else (None, "dbt profile")), None
+    written = output.get("warehouse")
+    written = written.strip() if snowflake and isinstance(written, str) else ""
+    templated = "{{" in written or "{%" in written
+    match = _ENV_VAR_TEMPLATE_RE.fullmatch(written) if templated else None
+    if match and match.group(1) == "SNOWFLAKE_WAREHOUSE":
+        return decided, None
+    if written.upper() == compute.warehouse.upper():
+        return decided, None
+    if not written or templated:
+        return (None, "dbt profile"), (
+            f"Build {spell(str(build.get('id', 'unknown')))}: forge cannot tell which warehouse "
+            f"the dbt profile {spell(str(name))} uses, so it may not be "
+            f"{spell(compute.warehouse)} ({compute.source}). Write "
+            "\"{{ env_var('SNOWFLAKE_WAREHOUSE') }}\" as its warehouse."
+        )
+    warning = (
+        f"Build {spell(str(build.get('id', 'unknown')))}: the dbt profile {spell(str(name))} "
+        f"names warehouse {spell(written)}, so dbt runs on it, not on "
+        f"{spell(compute.warehouse)} ({compute.source}). Write "
+        "\"{{ env_var('SNOWFLAKE_WAREHOUSE') }}\" there to use the latter."
+    )
+    return (written, "dbt profile"), warning
+
+
 def execute_dbt_build(
     build: Dict[str, Any],
     project_dir: Path,
@@ -1644,11 +1706,15 @@ def execute_dbt_build(
     force_run: bool = False,
     apply_mode: Optional[str] = None,
     contract: Optional[Mapping[str, Any]] = None,
+    compute: Any = None,
 ) -> int:
     """Execute a dbt-based build.
 
     ``contract`` is the one that declares ``build``: a BigQuery profile that forge writes
     takes its project.
+
+    ``compute`` (``compute_run.BuildCompute``) is the warehouse the run decided for this
+    build, or ``None``: dbt's profile and environment are then what they were.
 
     The optional ``apply_mode`` carries the ``fluid apply --mode``
     value through to ``build_dbt_command`` so destructive modes append
@@ -1694,7 +1760,10 @@ def execute_dbt_build(
             # A DuckDB profile's database lives in another place in a container; asked only
             # when the profile is a DuckDB one. A dry run makes no directory.
             run=DbtRun(
-                lambda: _dbt_runs_in_container(build), prepare=not dry_run, contract=contract
+                lambda: _dbt_runs_in_container(build),
+                prepare=not dry_run,
+                contract=contract,
+                snowflake=compute.dbt_profile() if compute is not None else {},
             ),
         )
         # dbt runs in the folder of the contract, where a relative DBT_PROFILES_DIR starts
@@ -1716,6 +1785,7 @@ def execute_dbt_build(
             profiles_dir=profiles_dir,
             project_config=project_config,
             apply_mode=apply_mode,
+            **({"extra_env": tuple(compute.environment())} if compute is not None else {}),
         )
     except (RuntimeError, OSError, yaml.YAMLError, EnvTemplateError) as exc:
         if temp_profiles_dir:
@@ -1745,6 +1815,24 @@ def execute_dbt_build(
 
         cprint(f"{'=' * 80}\n")
 
+        child_env = _host_env()
+        record: Dict[str, Any] = {}
+        if compute is not None:
+            from ..base import _say_compute
+
+            child_env = {**child_env, **compute.environment()}
+            record["warehouse"], other = _warehouse_of_run(
+                compute,
+                build,
+                project_config,
+                profiles_dir,
+                contract_dir,
+                temp_profiles_dir is not None,
+            )
+            if other:
+                LOG.warning("compute: %s", other)
+            _say_compute(compute, overridden=other is not None)
+
         successful_runs = 0
         failed_runs = 0
 
@@ -1764,7 +1852,7 @@ def execute_dbt_build(
                         cwd=contract_dir,
                         capture_output=no_output,
                         text=True,
-                        env=_host_env(),
+                        env=child_env,
                     )
 
                     duration = time.time() - start_time
@@ -1780,6 +1868,7 @@ def execute_dbt_build(
                         started_at=started_at,
                         finished_at=utc_now_iso(),
                         duration_seconds=duration,
+                        **record,
                     )
 
                     if result.returncode == 0:
