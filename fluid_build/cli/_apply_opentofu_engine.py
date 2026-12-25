@@ -1093,7 +1093,7 @@ def _finish_apply(
                 "opentofu apply raw output tail: %s",
                 _tail(apply_result.stderr or apply_result.stdout),
             )
-            raise _apply_failure(apply_result, workdir, plugin)
+            raise _apply_failure(apply_result, workdir, plugin, contract)
         applied = _applied(changes, apply_result, waited)
         record(applied)
 
@@ -4371,6 +4371,11 @@ def _guard_packaging_transitions(
     without_lookups = getattr(plugin, "without_lookups", None)
     if callable(without_lookups):
         state, known = without_lookups(contract, state, import_candidates)
+    unowned = getattr(plugin, "without_unowned_containers", None)
+    if callable(unowned):
+        read = lambda: runner.tofu_state_resources(workdir, env=env)  # noqa: E731
+        state, more = unowned(contract, state, read)
+        known += more
     try:
         adoptions = guard_ownership_transitions(
             contract,
@@ -4800,7 +4805,8 @@ def _reconcile_with_state(
     write_module(module_path, json.dumps(module, indent=2))
     if not announce:
         return reports
-    for report in reports:
+    datasets = [r for r in reports if "dataset" in r]  # others are said by the plan
+    for report in datasets:
         kept = report.get("kept") or []
         cprint(
             f"\n  dataset {report['dataset']}: its access list was written by an older "
@@ -4814,7 +4820,8 @@ def _reconcile_with_state(
                 else ""
             )
         )
-    warn(logger, "gcp_dataset_access_reconciled", datasets=reports)
+    if datasets:
+        warn(logger, "gcp_dataset_access_reconciled", datasets=datasets)
     return reports
 
 
@@ -4847,7 +4854,9 @@ def _mentions_state_lock(text: str) -> bool:
     return "state lock" in low or "locking state" in low
 
 
-def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
+def _apply_failure(
+    result: Any, workdir: str, plugin: Any = None, contract: Optional[Mapping[str, Any]] = None
+) -> CLIError:
     """The error for a failed ``tofu apply``: what failed, on which resource, and the way on.
 
     ``-json`` puts every diagnostic on stdout as one JSON line, so the raw tail
@@ -4861,6 +4870,7 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
     keyword ``diagnostics`` gets every diagnostic of the failure as well (``address``,
     ``summary`` and ``detail`` each, redacted), so that it can give each failed object its own
     hint; what the failure shows stays the first diagnostic in full, with the others counted.
+    One that takes the keyword ``contract`` gets the contract applied.
     """
     diagnostics = _diagnostics(getattr(result, "events", None))
     context: Dict[str, Any] = {}
@@ -4897,7 +4907,7 @@ def _apply_failure(result: Any, workdir: str, plugin: Any = None) -> CLIError:
         f"To see what exists, run 'tofu state list' in {shlex.quote(workdir)}"
         f"{_data_dir_note(workdir)}"
     ]
-    hints = _plugin_failure_hints(plugin, diagnostics, address, summary, detail) + hints
+    hints = _plugin_failure_hints(plugin, diagnostics, address, summary, detail, contract) + hints
     if locked:
         hints.append(
             "The state is locked: wait for the other run, or 'tofu force-unlock <id>'"
@@ -4913,6 +4923,7 @@ def _plugin_failure_hints(
     address: str,
     summary: str,
     detail: str,
+    contract: Optional[Mapping[str, Any]] = None,
 ) -> List[str]:
     """The plugin's own way on for a failed apply (its optional ``apply_failure_hints``), ``[]``
     when it has none. ``address``, ``summary`` and ``detail`` are the first diagnostic's, as the
@@ -4929,7 +4940,10 @@ def _plugin_failure_hints(
     if _takes_keyword(plugin_hints, "diagnostics"):
         if not diagnostics:
             return []
-        return list(plugin_hints(address, said, diagnostics=_diagnostic_fields(diagnostics)))
+        more: Dict[str, Any] = {"diagnostics": _diagnostic_fields(diagnostics)}
+        if _takes_keyword(plugin_hints, "contract"):
+            more["contract"] = contract
+        return list(plugin_hints(address, said, **more))
     return list(plugin_hints(address, said)) if (address or said) else []
 
 

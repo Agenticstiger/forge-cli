@@ -35,7 +35,11 @@ def say_forgotten(
 ) -> None:
     """Name what the plan takes out of the state for the module's ``removed`` blocks, which the
     plan's counts leave out. For a plugin that sets ``says_forgotten``; one that words its own
-    does not. ``forgotten`` are the addresses the plan forgets."""
+    does not. ``forgotten`` are the addresses the plan forgets. A plugin's ``forgotten_notices``
+    words what it says of them either way."""
+    notices = getattr(plugin, "forgotten_notices", None)
+    for line in notices(sorted(forgotten)) if callable(notices) and forgotten else []:
+        cprint_literal(line, soft_wrap=True)
     if not getattr(plugin, "says_forgotten", False) or not forgotten:
         return
     mine = sorted(set(forgotten).intersection(plugin_removed(plugin, contract, actions)))

@@ -51,13 +51,13 @@ class TestSnowflakeInfra:
     OpenTofu owns the whole shape, with no separate native step."""
 
     def test_emits_database_schema_and_table(self):
-        res = _sf().emit(_contract([_table_exposure(database="DB", schema="PUBLIC", table="T")]))
+        res = _sf().emit(_contract([_table_exposure(database="DB", schema="SC", table="T")]))
         assert "snowflake_database" in res
         assert "snowflake_schema" in res
         assert "snowflake_table" in res
         assert next(iter(res["snowflake_database"].values()))["name"] == "DB"
         schema_body = next(iter(res["snowflake_schema"].values()))
-        assert schema_body["name"] == "PUBLIC"
+        assert schema_body["name"] == "SC"
         # `is_transient` is pinned so re-apply / brownfield import does not
         # plan a destructive replace ("default" != a real schema's "false").
         assert schema_body["is_transient"] == "false"

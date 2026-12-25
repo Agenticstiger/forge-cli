@@ -423,6 +423,7 @@ class TestScopeBoundaries:
             _contract(
                 [
                     _iceberg_exposure(
+                        schema="SC",
                         warehouse="s3://lake/p/",
                         iam_role_arn="arn:aws:iam::123456789012:role/r",
                     )
