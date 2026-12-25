@@ -159,6 +159,8 @@ class DbtEngine(TransformationEngine):
         # when a modeling technique is set because the staged builder owns
         # the model set under that path; emitting a generic schema.yml here
         # can collide with provider-authored or scaffold-authored model docs.
+        from ._databricks_names import names_on_disk, warn_of_layout
+
         technique = transformation_intent.data_modeling_technique if transformation_intent else None
         if technique not in {"data_vault_2", "dimensional"}:
             # ``--model-contracts`` (opt-in): emit dbt model contracts on the
@@ -174,6 +176,11 @@ class DbtEngine(TransformationEngine):
                 emitted_models=_emitted_model_names,
                 build=build,
                 elsewhere=absent,
+                on_disk=(
+                    names_on_disk(output_dir, _emitted_model_names)
+                    if adapter == "databricks"
+                    else frozenset()
+                ),
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
@@ -205,6 +212,8 @@ class DbtEngine(TransformationEngine):
                 build=build,
                 elsewhere=not_written,
             )
+            if adapter == "databricks":
+                warn_of_layout(contract, emitted_models=_emitted_model_names, elsewhere=not_written)
             layout_pins = (
                 snowflake_layout_pins(contract, emitted_models=_emitted_model_names, build=build)
                 if adapter == "snowflake"
