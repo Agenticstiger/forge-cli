@@ -49,6 +49,7 @@ from fluid_build.credentials.protected_env import (  # noqa: E402
     is_protected_env_key,
     unpaired_endpoints,
 )
+from tests._dlt_stand_in import stand_in_for_dlt  # noqa: E402
 from tests._dotenv_pairing_support import (  # noqa: E402
     DECOY_KEY,
     OPERATOR_KEY,
@@ -1108,9 +1109,7 @@ class _PostgresCredentials:
 def _fake_dlt(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = types.SimpleNamespace(credentials_type=lambda: _PostgresCredentials)
     destination = types.SimpleNamespace(spec=lambda: spec)
-    fake = types.ModuleType("dlt")
-    fake.destinations = types.SimpleNamespace(postgres=lambda: destination)  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "dlt", fake)
+    stand_in_for_dlt(monkeypatch, destinations=types.SimpleNamespace(postgres=lambda: destination))
 
 
 def _dlt_bridge() -> Dict[str, Optional[str]]:

@@ -10,9 +10,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
-from types import ModuleType
 from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
@@ -20,6 +18,7 @@ import pytest
 from fluid_build._gcp_project import TOFU_PROJECT_ENV
 from fluid_build.build_runners.dlt import runner
 from fluid_build.build_runners.dlt.destinations import place_folder
+from tests._dlt_stand_in import stand_in_for_dlt
 
 pytestmark = [pytest.mark.unit]
 
@@ -98,7 +97,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> List[Optional[str]]:
         found.append(os.environ.get(NAME))
         raise RuntimeError("the source is open")
 
-    monkeypatch.setitem(sys.modules, "dlt", ModuleType("dlt"))
+    stand_in_for_dlt(monkeypatch)
     monkeypatch.setattr(runner, "_make_custom_source", source)
     return found
 
@@ -163,7 +162,7 @@ class TestTheRegion:
             found.append(os.environ.get(self.WHERE))
             raise RuntimeError("the source is open")
 
-        monkeypatch.setitem(sys.modules, "dlt", ModuleType("dlt"))
+        stand_in_for_dlt(monkeypatch)
         monkeypatch.setattr(runner, "_make_custom_source", source)
         _run(folder, _contract(_build(), project="library-prod", **location))
         (region,) = found
@@ -258,9 +257,7 @@ def test_another_place_has_another_working_folder(tmp_path, monkeypatch, source)
         folders.append(os.environ["DLT_DATA_DIR"])
         raise RuntimeError("stopped")
 
-    stand_in = ModuleType("dlt")
-    stand_in.pipeline = stop  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "dlt", stand_in)
+    stand_in_for_dlt(monkeypatch, pipeline=stop)
     monkeypatch.setattr(runner, "_make_custom_source", lambda *_args: object())
     monkeypatch.setattr(runner, "_make_sql_database_source", lambda *_args: object())
 
