@@ -23,5 +23,3 @@
 - When several of the variables name different projects, the order above decides now. Before,
   `GOOGLE_CLOUD_PROJECT` came first and `FLUID_PROJECT` second. For `fluid diff`,
   `FLUID_PROJECT` is also the default of `--project`, which wins over all of them.
-- Loading into BigQuery is unchanged: with no project in the binding or in the variables of
-  OpenTofu, the client still uses its own default.

@@ -20,9 +20,10 @@ The table verify reads is named the way the load names it
 (`build_runners/_bigquery_load.py::bigquery_load_target`): `{{ env.X }}` in the
 binding is resolved as `fluid apply` resolves it, and a binding with no
 `project` uses `GOOGLE_PROJECT` / `GOOGLE_CLOUD_PROJECT` / `GCLOUD_PROJECT` /
-`CLOUDSDK_CORE_PROJECT`, then the client's own (Application Default
-Credentials'), exactly as the load does. With none of them, verify is an error
-naming the table, not a lookup of `.<dataset>.<table>`.
+`CLOUDSDK_CORE_PROJECT`, as the load does. Without one of them, verify, which
+only reads, takes the client's own (Application Default Credentials'); the load
+refuses to write. With no project at all, verify is an error naming the table,
+not a lookup of `.<dataset>.<table>`.
 
 | Check | How | Result when it fails |
 |---|---|---|

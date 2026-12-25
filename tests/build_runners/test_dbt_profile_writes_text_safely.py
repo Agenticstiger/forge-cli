@@ -80,6 +80,8 @@ class Position:
 
 
 IAM = {"REDSHIFT_IAM_PROFILE": "p"}
+#: Without a project the BigQuery profile is refused.
+BIGQUERY = {"GOOGLE_CLOUD_PROJECT": "library"}
 DATABRICKS = {"DATABRICKS_HOST": "operator.example.com", "DATABRICKS_TOKEN": SECRET}
 GLUE = {"texts": NO_QUOTES}
 
@@ -89,8 +91,8 @@ POSITIONS = [
     Position("snowflake", RESOURCES, "schema", "schema"),
     Position("snowflake", RESOURCES, "role", "role"),
     Position("bigquery", RESOURCES, "project", "project"),
-    Position("bigquery", RESOURCES, "dataset", "dataset"),
-    Position("bigquery", RESOURCES, "location", "location"),
+    Position("bigquery", RESOURCES, "dataset", "dataset", env=BIGQUERY),
+    Position("bigquery", RESOURCES, "location", "location", env=BIGQUERY),
     Position("athena", RESOURCES, "s3_staging_dir", "s3_staging_dir"),
     Position("athena", PROPERTIES, "s3_staging_dir", "s3_staging_dir"),
     Position("athena", RESOURCES, "s3_data_dir", "s3_data_dir"),
@@ -149,7 +151,7 @@ POSITIONS = [
     Position("postgres", PROPERTIES, "target", "@target"),
     Position("databricks", RESOURCES, "http_path", "http_path", env=DATABRICKS),
     # The other names the same platforms go by.
-    Position("gcp", RESOURCES, "dataset", "dataset"),
+    Position("gcp", RESOURCES, "dataset", "dataset", env=BIGQUERY),
     Position("aws-athena", RESOURCES, "schema", "schema"),
     Position("aws-glue", RESOURCES, "role_arn", "role_arn"),
     Position("aws", RESOURCES, "schema", "schema"),
@@ -187,12 +189,12 @@ MARKED = {
     "the environment": (_build("postgres"), {"PGHOST": MARKER}, "host"),
     "the name of a secret variable": (
         _build("bigquery", dataset="DBT_ENV_SECRET_PW"),
-        {},
+        BIGQUERY,
         "dataset",
     ),
     "a value nested in a mapping and a list": (
         _build("bigquery"),
-        {"GCP_SERVICE_ACCOUNT_JSON": json.dumps({"outer": {"inner": [MARKER]}})},
+        {**BIGQUERY, "GCP_SERVICE_ACCOUNT_JSON": json.dumps({"outer": {"inner": [MARKER]}})},
         "keyfile_json",
     ),
     # A contract is YAML, and YAML can write bytes (``!!binary``) and a set (``!!set``): the profile

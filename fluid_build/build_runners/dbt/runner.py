@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 import yaml
 
@@ -1572,8 +1572,12 @@ def execute_dbt_build(
     fail_fast: bool = False,
     force_run: bool = False,
     apply_mode: Optional[str] = None,
+    contract: Optional[Mapping[str, Any]] = None,
 ) -> int:
     """Execute a dbt-based build.
+
+    ``contract`` is the one that declares ``build``: a BigQuery profile that forge writes
+    takes its project.
 
     The optional ``apply_mode`` carries the ``fluid apply --mode``
     value through to ``build_dbt_command`` so destructive modes append
@@ -1618,7 +1622,9 @@ def execute_dbt_build(
             contract_dir=contract_dir,
             # A DuckDB profile's database lives in another place in a container; asked only
             # when the profile is a DuckDB one. A dry run makes no directory.
-            run=DbtRun(lambda: _dbt_runs_in_container(build), prepare=not dry_run),
+            run=DbtRun(
+                lambda: _dbt_runs_in_container(build), prepare=not dry_run, contract=contract
+            ),
         )
     except (DbtProfileError, EnvTemplateError) as exc:
         # Refused before the profile is written, and before dbt starts.
