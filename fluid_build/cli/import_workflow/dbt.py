@@ -39,7 +39,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.util.source_names import holds_placeholder, usable_table, without_env_reference
 
@@ -1513,6 +1513,12 @@ def _attach_semantic_models(
         if not isinstance(metric, dict):
             continue
         _attach_metric(metric, uid, measure_home, blocks_by_sm_name, report)
+    declared = {
+        str(metric.get("name") or uid.rsplit(".", 1)[-1])
+        for uid, metric in (manifest.get("metrics") or {}).items()
+        if isinstance(metric, dict)
+    }
+    _leave_out_metrics_without_inputs(blocks_by_sm_name, declared, report)
 
 
 def _semantic_model_expose(
@@ -1810,6 +1816,66 @@ def _pin_relationships_version(contracts: List[Dict[str, Any]], report: ImportRe
         contract["fluidVersion"] = needed
 
 
+def _is_set(input_ref: Mapping[str, Any], setting: str) -> bool:
+    if setting == "filter":
+        return bool(_metric_filter_sql(dict(input_ref)))
+    if setting == "alias":  # one that repeats the name changes nothing
+        return bool(input_ref.get("alias")) and input_ref["alias"] != input_ref.get("name")
+    return bool(input_ref.get(setting))
+
+
+def _changed_inputs(inputs: Sequence[Any], *settings: str) -> List[str]:
+    """What ``inputs``, a dbt metric's, say beside a name that the contract has no place for:
+    ``'rev' with offset_window``. Imported by its name alone such an input is another number,
+    such as this month's revenue for last month's."""
+    found = []
+    for each in inputs:
+        if isinstance(each, Mapping):
+            named = [setting for setting in settings if _is_set(each, setting)]
+            if named:
+                found.append(f"{str(each.get('name'))!r} with {', '.join(named)}")
+    return found
+
+
+def _leave_out_metrics_without_inputs(
+    blocks_by_sm_name: Dict[str, Dict[str, Any]], declared: Set[str], report: ImportReport
+) -> None:
+    """Take out each metric with an input that was not imported, and then those that read it: the
+    contract would name a metric that it does not define. ``declared`` are the metrics of the
+    manifest. A ratio may read a measure too, but not one that stands in for a metric of that
+    name: it would be another number."""
+    blocks = list(blocks_by_sm_name.values())
+    while True:
+        known = {str(metric["name"]) for block in blocks for metric in block.get("metrics", [])}
+        left_out = False
+        for block in blocks:
+            for metric in list(block.get("metrics", [])):
+                missing = [m for m in metric.get("inputMetrics") or [] if m not in known]
+                missing += [
+                    metric[part]
+                    for part in ("numerator", "denominator")
+                    if metric.get(part) in declared - known
+                ]
+                if not missing:
+                    continue
+                left_out = True
+                block["metrics"].remove(metric)
+                report.mapped_one_to_one.remove(_metric_mapped(metric["name"]))
+                report.unsupported.append(
+                    f"metric {metric['name']}: its input {', '.join(map(repr, missing))} was not "
+                    "imported, so it is left out"
+                )
+        if not left_out:
+            break
+    for block in blocks:
+        if block.get("metrics") == []:
+            del block["metrics"]
+
+
+def _metric_mapped(name: str) -> str:
+    return f"metric.{name} → semantics.metrics"
+
+
 def _attach_metric(
     metric: Dict[str, Any],
     uid: str,
@@ -1827,6 +1893,36 @@ def _attach_metric(
             "(cumulative/conversion land with the Tier-1 schema work) — dropped"
         )
         return
+
+    offsets = ("offset_window", "offset_to_grain", "filter")
+    if metric_type == "simple":
+        changed = _changed_inputs([type_params.get("measure")], "filter")
+    elif metric_type == "ratio":
+        parts = [type_params.get("numerator"), type_params.get("denominator")]
+        changed = _changed_inputs(parts, *offsets)
+    else:
+        changed = _changed_inputs(type_params.get("metrics") or [], *offsets, "alias")
+    if changed:
+        report.unsupported.append(
+            f"metric {name}: the contract has no place for its input {'; '.join(changed)}, so it "
+            "is left out"
+        )
+        return
+
+    measure = type_params.get("measure")
+    unsaid = [
+        setting
+        for setting in ("join_to_timespine", "fill_nulls_with")
+        for holder in (measure if isinstance(measure, dict) else {}, type_params)
+        if holder.get(setting) is not None and holder[setting] is not False  # 0 is a value
+    ]
+    if metric.get("time_granularity"):
+        unsaid.append("time_granularity")
+    if unsaid:
+        report.notes.append(
+            f"metric {name}: {', '.join(dict.fromkeys(unsaid))} is not in the contract, which has "
+            "no place for it; it says how days without rows are shown, or the default time grain"
+        )
 
     entry: Dict[str, Any] = {"name": name, "type": metric_type}
     if metric.get("description"):
@@ -1884,7 +1980,7 @@ def _attach_metric(
         )
         return
     home.setdefault("metrics", []).append(entry)
-    report.mapped_one_to_one.append(f"metric.{name} → semantics.metrics")
+    report.mapped_one_to_one.append(_metric_mapped(name))
 
 
 def _metric_filter_sql(metric: Dict[str, Any]) -> Optional[str]:
