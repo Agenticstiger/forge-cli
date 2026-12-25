@@ -28,15 +28,8 @@ addresses contain ``@`` too, so *every group was emitted as a BigQuery
 ``user:`` / ``group:`` / ``serviceAccount:`` prefix, so the type is declared
 rather than guessed.
 
-**Deliberately not unified here: Snowflake.** ``providers/snowflake.py``
-reads ``contract["security"]["access_control"]["grants"]`` and
-``contract["security"]["policies"]``, and ``security`` is *also* absent from
-every schema. But its shape (``{role, privilege, object_type, object_name}``
-— Snowflake-native RBAC against Snowflake objects) does not map onto
-``accessPolicy``'s ``{principal, permissions, resources}`` without real loss,
-and masking / row-access policies have no ``accessPolicy`` equivalent at all.
-Forcing them together would be worse than leaving them separate. That surface
-needs its own schema decision; it is tracked, not silently papered over.
+Snowflake's grants are compiled from the same ``accessPolicy`` by
+``providers/snowflake_governance.py``.
 """
 
 from __future__ import annotations

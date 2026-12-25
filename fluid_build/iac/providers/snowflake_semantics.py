@@ -85,8 +85,7 @@ plan notice** (and no validate warning, which would fail a strict validate): ``s
 Who reads it (measured live): a semantic view reads its tables with its owner's rights, and
 ``SELECT`` on the view is what a query needs (``REFERENCES`` only describes it). So ``SELECT``
 goes to exactly the roles that hold ``SELECT`` on every table the view names, from
-``accessPolicy``, the expose's readers and the legacy ``security.access_control.grants``, and
-waits for each of those table grants.
+``accessPolicy`` and the expose's readers, and waits for each of those table grants.
 
 Changes: the provider applies only a rename and the view's comment in place; a change inside its
 tables, relationships, dimensions or metrics plans as an update and is never sent (measured: the
@@ -140,13 +139,6 @@ _PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 #: What a comment or a synonym may not hold: control characters other than tab and new line.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
-#: A dotted object name that parses cleanly: each part is a whole double-quoted identifier
-#: (``""`` inside it is a quote) or a run of characters with no quote and no dot.
-_DOTTED_NAME = re.compile(r'(?:"(?:[^"]|"")+"|[^".]+)(?:\.(?:"(?:[^"]|"")+"|[^".]+))*')
-
-#: Legacy grant privileges that read a table but are not read as SELECT for the view: named in
-#: the plan, never counted (fail closed).
-_READS_TOO = ("ALL", "ALL PRIVILEGES", "OWNERSHIP")
 
 #: The kind of a declared column type, as the table gets it, and of a CAST target. Closed: a
 #: type not named here has no kind.
@@ -695,9 +687,6 @@ class LogicalTable:
     readers: Set[str] = field(default_factory=set)
     #: Its key comes from the relationships that join it (it declares no primary entity).
     inferred_key: bool = False
-    #: Roles a legacy grant gives it through another privilege that reads (ALL, OWNERSHIP), which
-    #: is not read as SELECT (fail closed): role -> those privileges.
-    all_only: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
 
     def body(self) -> Dict[str, Any]:
         kind, key = self.resource
@@ -910,13 +899,6 @@ def _relation(
     return _Relation(index, exposure, database, schema, table, "snowflake_table"), None
 
 
-def _legacy_role_name(role: Any) -> str:
-    """A role as the provider reads its ``account_role_name`` (``snowflake._legacy_role``)."""
-    from .snowflake import _legacy_role
-
-    return _legacy_role(role) if role is not None else ""
-
-
 def _governed(relation: _Relation) -> bool:
     """The relation's expose declares column restrictions (their ``tag:`` selectors included) or
     row filters (``policy.authz``), as the governance module reads them; a declaration it cannot
@@ -949,51 +931,17 @@ def _product_key(contract: Mapping[str, Any]) -> str:
     return safe_ident(contract.get("id") or contract.get("name") or "product")
 
 
-def _readers(
-    contract: Mapping[str, Any], relation: _Relation
-) -> Tuple[Set[str], Dict[str, Tuple[str, ...]]]:
-    """The roles that hold SELECT on the relation: from the governance the module grants, and the
-    legacy ``security.access_control.grants`` on it.
-
-    A legacy grant counts only when the module's own grant lands on this relation: its
-    ``object_name`` is read as the emitter reads it for the grant (``snowflake._object_parts``:
-    the provider quotes every part it is given, so ``lib.s1.loans`` is granted on
-    ``"lib"."s1"."loans"``), and paired with the relation as the emitter pairs a legacy grant with
-    a declared one (``snowflake._declared_key``), part for part, exactly. A name of another shape,
-    or one that does not parse, never counts; nor does any privilege but ``SELECT``. Answers
-    ``(readers, {role: other privileges that read})``, the second for the plan notice."""
+def _readers(contract: Mapping[str, Any], relation: _Relation) -> Set[str]:
+    """The roles that hold SELECT on the relation, from the governance the module grants."""
     from . import snowflake_governance
-    from .snowflake import _declared_key, _object_parts
 
-    held: Set[str] = set()
-    all_only: Dict[str, Set[str]] = {}
     try:
         grants = snowflake_governance.compile_grants(
             contract, relation.exposure, relation.index, is_table=relation.kind == "snowflake_table"
         )
     except UnsupportedBindingError:
         grants = ()  # refused by the governance compile, which runs first
-    held.update(g.role for g in grants if "SELECT" in g.privileges)
-    access = (contract.get("security") or {}).get("access_control") or {}
-    wanted = ("RELATION", relation.database, relation.schema, relation.table)
-    for grant in access.get("grants") or [] if isinstance(access, Mapping) else []:
-        if not isinstance(grant, Mapping) or not isinstance(grant.get("role"), str):
-            continue
-        privilege = str(grant.get("privilege") or "").strip().upper()
-        if privilege not in ("SELECT", *_READS_TOO):
-            continue
-        named = grant.get("object_name")
-        if not isinstance(named, str) or not _DOTTED_NAME.fullmatch(named):
-            continue  # a name that does not parse cleanly never counts
-        object_type = str(grant.get("object_type") or "").strip().upper()
-        if object_type != "TABLE" or _declared_key(object_type, _object_parts(named)) != wanted:
-            continue
-        role = _legacy_role_name(grant["role"])
-        if privilege == "SELECT":
-            held.add(role)
-        else:
-            all_only.setdefault(role, set()).add(privilege)
-    return held, {role: tuple(sorted(p)) for role, p in all_only.items() if role not in held}
+    return {g.role for g in grants if "SELECT" in g.privileges}
 
 
 def _text(
@@ -1697,7 +1645,7 @@ def _compile_view(
     found_labels = semantics.get("labels")
     labels: Mapping[str, Any] = found_labels if isinstance(found_labels, Mapping) else {}
     primary = main.key_of(("primary",))
-    readers, all_only = _readers(contract, relation)
+    readers = _readers(contract, relation)
     table = LogicalTable(
         alias=alias,
         expose_id=_expose_id(exposure, relation.index),
@@ -1714,7 +1662,6 @@ def _compile_view(
             labels.get("ai-synonyms"), f"{where} semantics.labels.ai-synonyms", refusals, secrets
         ),
         readers=readers,
-        all_only=all_only,
     )
     tables = [table]
     relationships: List[Relationship] = []
@@ -1942,7 +1889,7 @@ def _relate(
         if theirs:
             return  # the target's own view reports them, and this view is dropped with it
         primary = sub.key_of(("primary",))
-        target_readers, target_all_only = _readers(contract, target)
+        target_readers = _readers(contract, target)
         tables.append(
             LogicalTable(
                 alias=target_alias,
@@ -1957,7 +1904,6 @@ def _relate(
                 primary_key=tuple(primary[:1]) or tuple(c for c in to_cols if c is not None),
                 inferred_key=not primary,
                 readers=target_readers,
-                all_only=target_all_only,
             )
         )
         dimensions.extend(sub.dimensions)
@@ -2137,14 +2083,6 @@ def notices(contract: Mapping[str, Any]) -> List[str]:
                 f"{view.where}: {_roles(partial)} read {spell(main.table)} but not every table "
                 f"the semantic view {shown} joins ({joined}), so they get no SELECT on it"
             )
-        for table in view.tables:
-            for role, privileges in sorted(table.all_only.items()):
-                out.append(
-                    f"{view.where}: {spell(role)} holds {spell(table.table)} through "
-                    f"{' and '.join(privileges)} in security.access_control.grants, which is not "
-                    f"read as SELECT, so it gets no SELECT on the semantic view {shown}; grant it "
-                    "SELECT on the table to give it the view"
-                )
         if view.descriptive:
             out.append(
                 f"{view.where} semantics: {', '.join(view.descriptive)} "
@@ -2240,32 +2178,19 @@ def _table_grants_of(
 ) -> Optional[List[str]]:
     """The grants that give ``role`` each table of the view, or ``None`` when one table has
     none in the module (the role is then not given the view). A grant counts when it names the
-    table itself: the module's reference to it, or (a legacy grant) the object name the provider
-    reads, paired part for part with the table, as the readers are counted."""
-    from .snowflake import _declared_key, _object_parts
-
+    table itself, by the module's reference to it."""
     found: List[str] = []
     for table in view.tables:
         key = table.resource[1]
-        wanted = ("RELATION", table.database, table.schema, table.table)
-
-        def names_it(target: Mapping[str, Any]) -> bool:
-            named = target.get("object_name")
-            if _reads_table(named, [key]):
-                return True
-            if not isinstance(named, str) or "${" in named or not _DOTTED_NAME.fullmatch(named):
-                return False
-            return _declared_key("TABLE", _object_parts(named)) == wanted
-
         mine = [
             f"{_GRANT}.{name}"
             for name, body in (resources.get(_GRANT) or {}).items()
             if isinstance(body, Mapping)
-            and _legacy_role_name(body.get("account_role_name")) == role
+            and body.get("account_role_name") == role
             and any(str(p).strip().upper() == "SELECT" for p in body.get("privileges") or [])
             and isinstance(body.get("on_schema_object"), Mapping)
             and str(body["on_schema_object"].get("object_type") or "").upper() == "TABLE"
-            and names_it(body["on_schema_object"])
+            and _reads_table(body["on_schema_object"].get("object_name"), [key])
         ]
         if not mine:
             return None

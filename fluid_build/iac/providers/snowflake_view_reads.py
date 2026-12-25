@@ -3,7 +3,7 @@
 
 """The tables and views of the module that a Snowflake view's body reads.
 
-A view the module makes (an expose view with a body, or one of the contract's ``views[]``) runs
+A view the module makes (an expose view with a body) runs
 SQL that names the relations it reads, which OpenTofu cannot see: without a dependency it may
 create the view before its table, and Snowflake refuses a view over a relation that does not
 exist yet. :func:`depend_on_read_relations` gives each ``snowflake_view`` of the module a
@@ -290,23 +290,6 @@ def governed_views(
     return {view: sorted(tables) for view, tables in found.items() if tables}
 
 
-def _names_view(target: Mapping[str, Any], view: str, name: Optional[Name]) -> bool:
-    """Whether a grant's ``on_schema_object`` is the view at ``view``: a reference to it, or a
-    literal name of a relation type (``snowflake._RELATION_TYPES``: a table and a view share one
-    namespace in a schema) whose parts, read as the provider reads them (each as written, its
-    quotes taken off: ``snowflake._object_parts``), are the view's name."""
-    from .snowflake import _RELATION_TYPES, _object_parts  # here: snowflake imports this module
-
-    object_name = target.get("object_name")
-    if _refers(object_name, view):
-        return True
-    if name is None or str(target.get("object_type") or "").strip().upper() not in _RELATION_TYPES:
-        return False
-    if not isinstance(object_name, str) or object_name.startswith("${"):
-        return False
-    return _object_parts(object_name) == name
-
-
 def order_grants(
     resources: Dict[str, Any], reads: Optional[Mapping[str, List[str]]] = None
 ) -> None:
@@ -317,13 +300,11 @@ def order_grants(
     if not grants:
         return
     governed = _governed_tables(resources)
-    views = resources.get(_VIEW) or {}
     for view, tables in governed_views(resources, reads).items():
         waits = sorted({address for table in tables for address in governed[table]})
-        name = _relation(resources, views.get(view.split(".", 1)[1]) or {})
         for body in grants.values():
             target = (body.get("on_schema_object") or {}) if isinstance(body, Mapping) else {}
-            if not _names_view(target, view, name):
+            if not _refers(target.get("object_name"), view):
                 continue
             held = list(body.get("depends_on") or [])
             body["depends_on"] = held + [address for address in waits if address not in held]
