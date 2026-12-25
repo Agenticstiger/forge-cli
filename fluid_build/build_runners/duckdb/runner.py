@@ -39,7 +39,19 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build.api.runner import (
@@ -88,8 +100,11 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
+from . import _glue_partitions
 
 if TYPE_CHECKING:
+    from fluid_build.iac.providers.aws_layout import GlueLayout
+
     from .._masking import LandingMasker
 
 LOG = logging.getLogger("fluid.acquire.duckdb")
@@ -2764,6 +2779,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # own; recorded as ``facets.landed`` (see ``_landed_facet``).
     destinations: Dict[str, str] = {}
     counted_at_write = True
+    # A partitioned Glue table: what Athena reads of it, and ``facets.partition_registration``.
+    layout = _glue_layout_of(ctx) if partition_by else None
+    partition_facets: Dict[str, Any] = {}
 
     # DLQ writer — created lazily on first bad-row hit so contracts
     # without quality gates pay zero overhead. Quality config comes
@@ -2865,10 +2883,16 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     masked_columns = masker.landed_columns(con, sel, stream)
                     landed_sel = masker.projection(landed_sel, masked_columns, con)
 
+                # Athena reads <key>=<value>/ only in the contract's spelling of the key.
+                landed_sel = _as_contract_spells(con, landed_sel, partition_by)
+
                 # Resolve binding location if present, else write under workdir.
                 out_path = _resolve_destination_path(ctx, stream, sink_format, out_dir)
                 partitioned = _checked_partitioned_write(
                     con, ctx, stream, out_path, sink_format, partition_by
+                )
+                after_copy = _partition_checks(
+                    con, ctx, out_path, partitioned, sink_format, layout, masker, landed_sel
                 )
                 copy_template = _build_copy_destination(out_path, sink_format, partitioned)
                 # ``replace`` on the first ``{select}``, not ``str.format``: the quoted
@@ -2908,8 +2932,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     # tests/build_runners/test_duckdb_partitioned_distortion_refusal.py).
                     written = first_row(con.execute(copy_sql))
                 copy_written = True
-                if partitioned is not None:
-                    _refuse_null_partitions(con, ctx, out_path, partitioned, sink_format)
+                partition_facets.update(after_copy())
                 if written is not None and isinstance(written[0], int):
                     n = written[0]
                 else:
@@ -3187,6 +3210,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         # The split moved rows out of the file the COPY wrote.
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
+    facets.update(partition_facets)
     if masker is not None and masked_output_written:
         if masker.has_distortion:
             # A distortion leaves no shape in the data, so ``fluid verify`` needs to know which
@@ -3805,16 +3829,146 @@ def _checked_partitioned_write(
     return partitioned
 
 
+def _expose_id(ctx: RunContext) -> str:
+    return str((_build_expose(ctx) or {}).get("exposeId") or "")
+
+
+def _glue_layout_of(ctx: RunContext) -> Optional["GlueLayout"]:
+    """The layout of the Glue table the build writes, None where ``validate`` refuses it."""
+    from fluid_build.iac.base import UnsupportedBindingError
+    from fluid_build.iac.providers.aws_layout import glue_layout
+
+    expose = _build_expose(ctx) or {}
+    exposes = ctx.contract.get("exposes") or []
+    index = next((i for i, e in enumerate(exposes) if e is expose), 0)
+    try:
+        return glue_layout(expose, index, _binding_and_location(ctx)[0])
+    except UnsupportedBindingError:
+        return None
+    except Exception as exc:  # noqa: BLE001 - a layout nothing can read never fails a build
+        LOG.warning("duckdb.glue_layout_unreadable err=%s", type(exc).__name__)
+        return None
+
+
+def _as_contract_spells(con: Any, select_sql: str, keys: Sequence[str]) -> str:
+    """``select_sql`` with each partition key column named as the contract spells it: DuckDB
+    names the ``<key>=<value>/`` folders after the column."""
+    if not keys:
+        return select_sql
+    names = [str(row[0]) for row in con.execute(f"DESCRIBE {select_sql}").fetchall()]
+    spelled = {name: key for key in keys for name in names if name.lower() == key.lower()}
+    if all(name == key for name, key in spelled.items()):
+        return select_sql
+    columns = ", ".join(_quoted(spelled.get(name, name)) for name in names)
+    return f"SELECT * FROM ({select_sql}) AS landed({columns})"  # by position, not by name
+
+
+def _quoted(name: str) -> str:
+    escaped = name.replace('"', '""')
+    return f'"{escaped}"'
+
+
+def _partition_checks(
+    con: Any,
+    ctx: RunContext,
+    out_path: str,
+    partitioned: Optional[PartitionedWrite],
+    fmt: str,
+    layout: Optional["GlueLayout"],
+    masker: Optional["LandingMasker"],
+    landed_sel: str,
+) -> Callable[[], Dict[str, Any]]:
+    """A partitioned write's checks around its COPY. Refuses now the rows Athena's projection
+    never reads, and returns the step for after the COPY: it checks what landed, registers
+    the partitions and answers the facets to record."""
+    if partitioned is None:
+        return dict
+    masked: Set[str] = set()
+    if masker is not None:
+        masked = {str(column).lower() for column in masker.facet()["columns"]}
+    projection = dict(layout.projection) if layout is not None else {}
+    if not projection:
+
+        def unprojected() -> Dict[str, Any]:
+            _refuse_null_partitions(con, ctx, out_path, partitioned, fmt)
+            registration = _register_partitions(ctx, out_path, layout, masked)
+            return {"partition_registration": registration}
+
+        return unprojected
+    _glue_partitions.check_rows(
+        con,
+        landed_sel,
+        partitioned.keys,
+        projection,
+        expose_id=_expose_id(ctx),
+        masked=masked,
+    )
+    before = _glue_partitions.outside_folders(
+        _partition_files(ctx, con, out_path, partitioned, fmt), partitioned.keys, projection
+    )
+
+    def projected() -> Dict[str, Any]:
+        files = _partition_files(ctx, con, out_path, partitioned, fmt)
+        _refuse_null_partitions(con, ctx, out_path, partitioned, fmt, files=files)
+        outside = _glue_partitions.outside_folders(files, partitioned.keys, projection)
+        _glue_partitions.refuse_outside_folders(
+            outside - before,
+            out_path,
+            projection,
+            expose_id=_expose_id(ctx),
+            masked=masked,
+        )
+        return {"partition_registration": _register_partitions(ctx, out_path, layout, masked)}
+
+    return projected
+
+
+def _partition_files(
+    ctx: RunContext, con: Any, out_path: str, partitioned: PartitionedWrite, fmt: str
+) -> List[str]:
+    ext = "csv" if fmt == "csv" else "parquet"
+    return _list_files(ctx, con, _partition_glob(out_path, partitioned.keys, ext))
+
+
+def _register_partitions(
+    ctx: RunContext, out_path: str, layout: Optional["GlueLayout"], masked: Set[str]
+) -> Dict[str, Any]:
+    """Register the landed partitions of a table Athena does not project."""
+    if layout is not None and layout.projection:
+        return _glue_partitions.outcome(_glue_partitions.NOT_NEEDED)
+    binding, loc = _binding_and_location(ctx)
+    # The binding's own region, one left templated passed over, as verify reads it.
+    named = (str(raw).strip() for raw in (loc.get("region"), binding.get("region")) if raw)
+    keys = None
+    if layout is not None:
+        keys = [(key.name, key.hive_type) for key in layout.keys]
+    return _glue_partitions.after_landing(
+        database=str(loc.get("database") or ""),
+        table=str(loc.get("table") or ""),
+        keys=keys,
+        destination=out_path,
+        region=next((value for value in named if "{{" not in value), None),
+        connection=ctx.source.connection.raw or {},
+        masked=frozenset(masked),
+    )
+
+
 def _refuse_null_partitions(
-    con: Any, ctx: RunContext, out_path: str, partitioned: PartitionedWrite, fmt: str
+    con: Any,
+    ctx: RunContext,
+    out_path: str,
+    partitioned: PartitionedWrite,
+    fmt: str,
+    *,
+    files: Optional[List[str]] = None,
 ) -> None:
     """Fail the stream when it wrote a null value of a required key: the rows sit under
     ``<key>=__HIVE_DEFAULT_PARTITION__/``, which Athena's projection never names."""
     keys = _required_null_keys(ctx, partitioned)
     if not keys:
         return
-    ext = "csv" if fmt == "csv" else "parquet"
-    files = _list_files(ctx, con, _partition_glob(out_path, partitioned.keys, ext))
+    if files is None:
+        files = _partition_files(ctx, con, out_path, partitioned, fmt)
     for key in keys:
         marker = f"/{key}=__HIVE_DEFAULT_PARTITION__/"
         hit = next((name for name in files if marker in name), None)
@@ -3822,8 +3976,8 @@ def _refuse_null_partitions(
             raise RuntimeError(
                 f"partitioned table: rows with a null {key}, which the contract declares "
                 f"required, landed under {hit}; Athena's partition projection never reads "
-                f"that partition. Fix the source rows, or declare {key} not required (the "
-                "table is then not projected)."
+                f"that partition. Remove the files of this run before you run it again. Fix the "
+                f"source rows, or declare {key} not required (the table is then not projected)."
             )
 
 

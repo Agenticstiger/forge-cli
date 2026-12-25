@@ -108,7 +108,7 @@ def plan_actions(
     3. Replace snapshots — pre-flight ``CREATE SNAPSHOT TABLE`` per
        bigquery_table (destructive modes only).
     4. Expose — tables, APIs, streams.
-    5. Build — dbt / Dataform / SQL transforms.
+    5. Build — SQL transforms (a dbt build runs in its own runner).
     6. Schedule — Composer DAGs / Cloud Scheduler.
 
     For destructive modes (``replace`` / ``replace-and-build``), a SQL
@@ -159,7 +159,6 @@ def _plan_infrastructure(
     Plan infrastructure setup actions.
 
     Creates necessary datasets, buckets, and foundational resources.
-    Supports both old (location.format/properties) and new (binding.format/location) structures.
     """
     actions = []
     datasets_created = set()
@@ -167,20 +166,9 @@ def _plan_infrastructure(
 
     # Analyze exposures to determine required infrastructure
     for exposure in contract.get("exposes", []):
-        # Support both old and new contract structures
-        # Old: exposure.location.format + exposure.location.properties
-        # New: exposure.binding.format + exposure.binding.location
-        location = exposure.get("location", {})
-        binding = exposure.get("binding", {})
-
-        if binding:
-            # v0.7.x structure
-            format_type = binding.get("format")
-            properties = binding.get("location", {})
-        else:
-            # Old structure
-            format_type = location.get("format")
-            properties = location.get("properties", {})
+        binding = exposure.get("binding") or {}
+        format_type = binding.get("format")
+        properties = binding.get("location", {})
 
         if format_type == "bigquery_table":
             # Ensure dataset exists
@@ -229,32 +217,6 @@ def _plan_infrastructure(
 
                 buckets_created.add((bucket_project, bucket_name))
 
-    # Check build section for additional infrastructure needs
-    # Support both v0.7.x builds array
-    from fluid_build.util.contract import get_primary_build
-
-    build_config = get_primary_build(contract) or {}
-    transformation = build_config.get("transformation", {})
-
-    if transformation:
-        engine = transformation.get("engine")
-
-        # dbt/Dataform may need staging buckets
-        if engine in ["dbt-bigquery", "dataform"]:
-            staging_bucket = f"{project}-fluid-staging"
-            if staging_bucket not in [b[1] for b in buckets_created]:
-                actions.append(
-                    {
-                        "op": "gcs.ensure_bucket",
-                        "id": "bucket_staging",
-                        "project": project,
-                        "bucket": staging_bucket,
-                        "location": region,
-                        "storage_class": "STANDARD",
-                        "labels": {**_get_resource_labels(contract), "purpose": "staging"},
-                    }
-                )
-
     logger.debug(
         format_event(
             "infrastructure_planned",
@@ -285,18 +247,9 @@ def _plan_iam_policies(
 
     # For each exposure, apply relevant policies
     for exposure in contract.get("exposes", []):
-        exposure.get("id") or exposure.get("exposeId")
-
-        # Support both old and new structures
-        location = exposure.get("location", {})
-        binding = exposure.get("binding", {})
-
-        if binding:
-            format_type = binding.get("format")
-            properties = binding.get("location", {})
-        else:
-            format_type = location.get("format")
-            properties = location.get("properties", {})
+        binding = exposure.get("binding") or {}
+        format_type = binding.get("format")
+        properties = binding.get("location", {})
 
         if format_type == "bigquery_table":
             dataset_project = properties.get("project", project)
@@ -357,35 +310,14 @@ def _plan_build_transformations(
     is_destructive: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Plan build transformation actions.
+    Plan the inline SQL builds.
 
-    Sets up dbt, Dataform, or other transformation engines. When
-    ``is_destructive`` is True, the action is stamped with
-    ``mode="replace"`` so the dbt executor adds ``--full-refresh``,
-    and a SQL transform into a BigQuery table replaces that table's rows
+    When ``is_destructive`` is True, the action is stamped with
+    ``mode="replace"``, and a SQL transform into a BigQuery table replaces that table's rows
     (:func:`_bq_build_for_target`), keeping the table and its governance.
     """
     actions = []
     apply_mode = "replace" if is_destructive else "amend"
-
-    # Support both v0.7.x builds array
-    from fluid_build.util.contract import get_primary_build
-
-    build_config = get_primary_build(contract) or {}
-    transformation = build_config.get("transformation", {})
-
-    if transformation:
-        from .bq_modeler import plan_transformation_actions
-
-        transformation_actions = plan_transformation_actions(
-            transformation, contract, project, region, logger
-        )
-        # Stamp ``mode`` on each emitted action so downstream executors
-        # (the GCP action handler + bq_modeler runtime) can route additive
-        # vs destructive paths consistently.
-        for action in transformation_actions:
-            action.setdefault("mode", apply_mode)
-        actions.extend(transformation_actions)
 
     # Inline-SQL build path (mirrors the Snowflake planner's
     # ``_plan_build`` SQL emission). For each ``builds[]`` entry with
@@ -401,7 +333,7 @@ def _plan_build_transformations(
         props = build_entry.get("properties", {})
         if not isinstance(props, Mapping):
             props = {}
-        sql_text = build_entry.get("sql") or props.get("sql")
+        sql_text = props.get("sql")
         if not sql_text:
             continue
         outputs = list(build_entry.get("outputs") or [])
@@ -447,8 +379,7 @@ def _bq_build_target(
         (
             ex
             for ex in (contract.get("exposes") or [])
-            if isinstance(ex, Mapping)
-            and (ex.get("exposeId") == target_output_id or ex.get("id") == target_output_id)
+            if isinstance(ex, Mapping) and ex.get("exposeId") == target_output_id
         ),
         None,
     )
@@ -637,28 +568,13 @@ def _plan_exposures(
     """
     actions = []
     for exposure in contract.get("exposes", []):
-        exposure_id = exposure.get("id") or exposure.get("exposeId")
-        exposure.get("type") or exposure.get("kind")
-
-        # Support both old and new structures
-        location = exposure.get("location", {})
-        binding = exposure.get("binding", {})
-
-        if binding:
-            format_type = binding.get("format")
-            properties = binding.get("location", {})
-        else:
-            format_type = location.get("format")
-            properties = location.get("properties", {})
+        exposure_id = exposure.get("exposeId")
+        binding = exposure.get("binding") or {}
+        format_type = binding.get("format")
+        properties = binding.get("location", {})
 
         if format_type == "bigquery_table":
-            # Get schema from either old or new structure
-            schema = exposure.get("schema", [])
-            if not schema:
-                # Use v0.7.x structure
-                contract_def = exposure.get("contract", {})
-                schema = contract_def.get("schema", [])
-
+            schema = exposure.get("contract", {}).get("schema", [])
             actions.append(
                 {
                     "op": "bq.ensure_table",

@@ -20,7 +20,7 @@ else produced. Its ``bundle.tgz`` is therefore treated like any archive from out
    MANIFEST's Merkle root is the one the release sealed, and nothing is unlisted.
 
 There is no hand-written fallback for a Python without the filter (:func:`require_data_filter`).
-Standard library only, besides that one constant.
+Standard library only, besides those two constants.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
-from fluid_build.forge.core.bundle import MAX_BUNDLE_MEMBERS
+from fluid_build.forge.core.bundle import COMPUTE_POLICY_MEMBER, MAX_BUNDLE_MEMBERS
 
 #: Members of a bundle (files and folders both): the cap ``fluid bundle`` writes under, the one
 #: object, so a bundle the bundler wrote is never refused here for its size.
@@ -56,7 +56,7 @@ _FRAMING_BYTES = 8192
 #: The files a bundle may hold at its top, and the folder its dbt projects sit under.
 ALLOWED_FILES = frozenset({"MANIFEST.json", "contract.resolved.yaml", "contract.resolved.json"})
 DBT_PREFIX = "sources/dbt/"
-_ALLOWED_DIRS = frozenset({"sources", "sources/dbt"})
+_ALLOWED_DIRS = frozenset({"sources", "sources/dbt", "sources/compute"})
 #: The one hidden file a packed dbt project holds, at its root (``fluid bundle`` packs it).
 _DBT_ROOT_DOTFILE = ".dbtignore"
 
@@ -185,12 +185,17 @@ def _name_problem(name: str, is_dir: bool) -> Optional[str]:
     if is_dir:
         if name in _ALLOWED_DIRS or (name.startswith(DBT_PREFIX) and len(parts) > 2):
             return None
-        return "is a folder that is not one a bundle holds (sources, sources/dbt and below it)"
-    if name in ALLOWED_FILES:
+        return (
+            "is a folder that is not one a bundle holds (sources, sources/compute, sources/dbt "
+            "and below it)"
+        )
+    if name in ALLOWED_FILES or name == COMPUTE_POLICY_MEMBER:
         return None
     if name.startswith(DBT_PREFIX) and len(parts) >= 4:
         return None
-    allowed = ", ".join(sorted(ALLOWED_FILES) + [f"{DBT_PREFIX}<build id>/..."])
+    allowed = ", ".join(
+        sorted(ALLOWED_FILES) + [COMPUTE_POLICY_MEMBER, f"{DBT_PREFIX}<build id>/..."]
+    )
     return f"has a name outside the allowed ones ({allowed})"
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import stat
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -199,6 +200,7 @@ def _workspace(tmp_path: Path, *, marker: bool = True, policy: Optional[str] = _
     (root / "products" / "loans").mkdir(parents=True)
     if marker:
         (root / "fluid.workspace.yaml").write_text("version: 1\n")
+        (root / ".git").mkdir()  # a workspace above a contract is trusted inside its repository
     if policy is not None:
         (root / cp.POLICY_FILENAME).write_text(policy)
     (root / "products" / "loans" / "contract.fluid.yaml").write_text("id: x\n")
@@ -538,3 +540,166 @@ def test_the_policy_is_found_from_the_contract_and_not_from_a_parent_without_a_w
     root = _workspace(tmp_path, marker=False, policy=None)
     (root / cp.POLICY_FILENAME).write_text(_POLICY)
     assert cp.locate(root / "products" / "loans" / "contract.fluid.yaml")[1] is None
+
+
+# ------------------------------------------------- a workspace above the contract is not trusted
+
+_CONTRACT = ("products", "loans", "contract.fluid.yaml")
+
+
+def _refusal_kind(root: Path) -> str:
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        cp.locate(root.joinpath(*_CONTRACT))
+    assert caught.value.kind == "compute-policy-outside-repository"
+    return str(caught.value)
+
+
+def test_a_policy_above_the_repository_is_refused(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    (root / "products" / ".git").mkdir()
+    assert "is not inside the repository" in _refusal_kind(root)
+
+
+def test_a_policy_above_a_contract_in_no_repository_is_refused(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _refusal_kind(root)
+
+
+def _names_a_root(root: Path, value: str = ".") -> None:
+    (root / "fluid.workspace.yaml").write_text(f"version: 1\nref_root: {value}\n")
+
+
+def test_in_no_repository_a_workspace_that_names_a_root_is_trusted(tmp_path: Path) -> None:
+    """A container image or an unpacked archive has no ``.git``."""
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root)
+    assert cp.locate(root.joinpath(*_CONTRACT))[1] == (root / cp.POLICY_FILENAME).resolve()
+
+
+def test_a_named_root_that_does_not_hold_the_contract_is_not_trusted(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    (root / "other").mkdir()
+    _names_a_root(root, "other")
+    _refusal_kind(root)
+
+
+def test_a_workspace_planted_in_a_temp_root_is_not_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root, "products")  # a root the loader accepts, under a file it must not
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    _refusal_kind(root)
+
+
+def test_a_workspace_root_switched_off_trusts_no_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root)
+    monkeypatch.setenv("FLUID_IGNORE_WORKSPACE_REF_ROOT", "1")
+    _refusal_kind(root)
+
+
+def test_the_refusal_names_the_ways_out(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        cp.locate(root.joinpath(*_CONTRACT))
+    assert "git repository" in caught.value.remediation and "ref_root" in caught.value.remediation
+
+
+def test_a_git_file_marks_a_repository(tmp_path: Path) -> None:
+    """A worktree and a submodule have a ``.git`` file."""
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    (root / ".git").write_text("gitdir: elsewhere\n")
+    assert cp.locate(root.joinpath(*_CONTRACT))[1] == (root / cp.POLICY_FILENAME).resolve()
+
+
+def test_in_no_repository_the_contracts_own_folder_is_trusted(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    own = root.joinpath(*_CONTRACT).parent
+    (own / cp.POLICY_FILENAME).write_text(_POLICY)
+    assert cp.locate(own / "contract.fluid.yaml")[1] == (own / cp.POLICY_FILENAME).resolve()
+
+
+def test_a_home_that_is_a_repository_does_not_make_it_a_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    monkeypatch.setenv("HOME", str(root))
+    _refused_beside(root, "that folder is a home folder, and a policy there is never read")
+
+
+def _refused_beside(root: Path, why: str) -> None:
+    """The refusal says why, and the way out it names is the contract's own folder."""
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        cp.locate(root.joinpath(*_CONTRACT))
+    assert why in str(caught.value)
+    assert "inside the repository" not in str(caught.value)
+    own = root.joinpath(*_CONTRACT).parent.resolve()
+    assert caught.value.remediation == f"Put {cp.POLICY_FILENAME} beside the contract in {own}."
+
+
+@pytest.mark.parametrize(
+    "reason, why",
+    [
+        ("home_ancestor", "that folder holds a home folder"),
+        ("user_home", "that folder is a home folder"),
+        ("temp_root", "that folder is a temp folder"),
+        ("filesystem_root", "that folder is the filesystem root"),
+    ],
+)
+def test_a_broad_workspace_is_named_for_what_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, why: str
+) -> None:
+    from fluid_build.providers import _duckdb_sandbox
+
+    root = _workspace(tmp_path)  # in a repository, and naming its root: neither helps here
+    _names_a_root(root)
+    monkeypatch.setattr(_duckdb_sandbox, "broad_root_reason", lambda path: reason)
+    _refused_beside(root, why)
+
+
+def test_a_refused_ref_root_is_named(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    (root / "other").mkdir()
+    _names_a_root(root, "other")
+    _refused_beside(root, "the ref_root in its fluid.workspace.yaml is not accepted")
+
+
+def test_the_switch_that_turns_ref_root_off_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _workspace(tmp_path)
+    (root / ".git").rmdir()
+    _names_a_root(root)
+    monkeypatch.setenv("FLUID_IGNORE_WORKSPACE_REF_ROOT", "1")
+    _refused_beside(root, "FLUID_IGNORE_WORKSPACE_REF_ROOT is set")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="hard links")
+def test_a_policy_with_a_second_name_is_not_read(tmp_path: Path) -> None:
+    root = _workspace(tmp_path)
+    os.link(root / cp.POLICY_FILENAME, tmp_path / "second-name.yaml")
+    with pytest.raises(cp.ComputePolicyError) as caught:
+        cp.load_policy(root / cp.POLICY_FILENAME)
+    assert caught.value.kind == "compute-policy-unreadable"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links")
+def test_a_link_is_not_followed_by_the_read(tmp_path: Path) -> None:
+    root = _workspace(tmp_path, policy=None)
+    (tmp_path / "real.yaml").write_text(_POLICY)
+    (root / cp.POLICY_FILENAME).symlink_to(tmp_path / "real.yaml")
+    with pytest.raises(cp.ComputePolicyError):
+        cp.load_policy(root / cp.POLICY_FILENAME)

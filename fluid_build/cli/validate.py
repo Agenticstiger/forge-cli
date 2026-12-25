@@ -1179,6 +1179,7 @@ def _run_contract_rules(
     args,
     logger: logging.Logger,
     locate: Optional[Callable[..., Optional[str]]] = None,
+    compute_bundle: Optional[str] = None,
 ) -> None:
     """The contract-level rules ``fluid validate`` runs after JSON-Schema.
 
@@ -1188,7 +1189,8 @@ def _run_contract_rules(
     the same rules on the resolved contract a bundle carries: it used to run
     JSON-Schema only, so a bundle whose overlay pinned a denied region
     validated clean while the same contract validated with ``--env`` failed.
-    Findings are appended to ``validation_result``.
+    Findings are appended to ``validation_result``. ``compute_bundle`` is the bundle being
+    validated: its compute classes are judged by the policy snapshot it carries.
     """
     import fluid_build.cli.validate as _self
 
@@ -1578,15 +1580,24 @@ def _run_contract_rules(
         try:
             from fluid_build.compute_policy import validation_findings
 
+            bundled = None
+            if compute_bundle is not None:
+                from fluid_build.compute_snapshot import bundle_findings
+
+                bundled = bundle_findings(contract, compute_bundle, getattr(args, "env", None))
             _add_findings(
                 validation_result,
                 contract,
                 "contract_compute_class",
                 (
-                    []
-                    if checked_alone()
-                    else validation_findings(
-                        contract, getattr(args, "contract", None), getattr(args, "env", None)
+                    bundled
+                    if bundled is not None
+                    else (
+                        []
+                        if checked_alone()
+                        else validation_findings(
+                            contract, getattr(args, "contract", None), getattr(args, "env", None)
+                        )
                     )
                 ),
                 [],
@@ -4386,14 +4397,24 @@ def validate_loaded_contract(
     manager = manager or _self.FluidSchemaManager()
     version = manager.detect_version(loaded)
     path, env = _rule_source(contract_path, env)
+    bundle = _bundle_given(contract_path)
     with _beside(path) as names:
         result = manager.validate_contract(
             loaded, schema_version=version, offline_only=offline_only
         )
-        _run_rules_into(result, loaded, version, log, plugins, path, env)
+        _run_rules_into(result, loaded, version, log, plugins, path, env, bundle)
     if not path:
         _add_unread_workspace(result, loaded, names)
     return result
+
+
+def _bundle_given(contract_path: Optional[str]) -> Optional[str]:
+    """``contract_path`` when it is a bundle, whole: its compute classes are judged by it."""
+    from fluid_build._contract_loader import _is_bundle_path
+
+    if contract_path and _is_bundle_path(contract_path):
+        return str(Path(contract_path).resolve())
+    return None
 
 
 def _beside(path: Optional[str]) -> ContextManager[List[str]]:
@@ -4521,11 +4542,12 @@ def _run_rules_into(
     plugins: bool,
     path: Optional[str] = None,
     env: Any = None,
+    compute_bundle: Optional[str] = None,
 ) -> None:
     """Run the contract rules (and the plugin validators, when asked) into ``result``, for the
     contract file at ``path`` and its overlay ``env``."""
     rule_args = SimpleNamespace(quiet=True, verbose=False, strict=False, contract=path, env=env)
-    _run_contract_rules(contract, version, result, rule_args, log)
+    _run_contract_rules(contract, version, result, rule_args, log, compute_bundle=compute_bundle)
     if plugins:
         _run_plugin_checks(contract, result, log)
     result.is_valid = result.is_valid and not result.errors
@@ -4983,7 +5005,9 @@ def _bundle_contract_rule_issues(
 
     # What the contract path gets from ``validate_contract`` beyond the JSON Schema.
     schema_manager.check_whole_contract(contract, result, schema_valid=schema_valid)
-    _run_contract_rules(contract, target_version, result, rule_args, logger)
+    _run_contract_rules(
+        contract, target_version, result, rule_args, logger, compute_bundle=tgz_path
+    )
     _run_plugin_checks(contract, result, logger)
     return _bundle_rows(result)
 

@@ -642,6 +642,17 @@ def run(args, logger: logging.Logger) -> int:
         )
         for note in attribution_notes:
             logger.warning("attribution: %s", note)
+        # The class, warehouse and source of each Snowflake build, under planDigest too.
+        from fluid_build import compute_policy, compute_snapshot
+
+        try:
+            compute_snapshot.record_on_plan(
+                plan, contract, args.contract, planned_env or getattr(args, "env", None), logger
+            )
+        except compute_policy.ComputePolicyError as exc:
+            raise CLIError(
+                1, "plan_bundle_invalid", {"bundle": str(bundle_path), "error": str(exc)}
+            )
         untagged = untagged_warning(plan["attribution"])
         if untagged:
             logger.warning("attribution: %s", untagged)
