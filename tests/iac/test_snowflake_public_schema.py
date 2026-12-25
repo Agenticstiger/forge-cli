@@ -22,14 +22,14 @@ from typing import Any, Dict, List
 import pytest
 
 from fluid_build.attribution import keys
-from fluid_build.cli import main
 from fluid_build.cli import _apply_maintained_tables as maintained
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli import _apply_same_objects as same_objects
+from fluid_build.cli import main
+from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, inject_digests
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.module import assemble_tofu_document, build_module, render_tofu_json
 from fluid_build.iac.naming import safe_ident
-from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, inject_digests
 from fluid_build.iac.providers import snowflake_retention
 from fluid_build.iac.same_objects import SameObjects
 from fluid_build.iac.transition import detect_ownership_transitions

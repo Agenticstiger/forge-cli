@@ -14,7 +14,7 @@ it as text, and a state that holds it forgets it without destroying anything. A 
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 from ..._errors import spell
 from ..naming import safe_ident
@@ -44,7 +44,7 @@ def _placed(contract: Mapping[str, Any]) -> Iterator[Tuple[str, str, str, Any]]:
             yield key, database, schema, _placement(packaging, exposure)
 
 
-def _declared(contract: Mapping[str, Any]) -> set:
+def _declared(contract: Mapping[str, Any]) -> Set[str]:
     """The keys of the schemas the module declares."""
     return {
         key
