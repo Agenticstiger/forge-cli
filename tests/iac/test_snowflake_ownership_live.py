@@ -26,7 +26,7 @@ from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import data_dir, runner
 
-from .conftest import LIVE_NAMES, _drop_database, sf_rows, table_contract
+from .conftest import LIVE_NAMES, _drop_database, policy_name, sf_rows, table_contract
 from .test_iac_snowflake_apply_engine import _apply_args, _write_plan
 from .test_snowflake_identifiers_live import _clean
 
@@ -263,7 +263,7 @@ _ROOT = "NIGHTLY"
 _TASKS = (_ROOT, "REPORT", "CLEANUP")
 
 
-def _marked_objects(conn: Any, database: str) -> Dict[str, Dict[str, Any]]:
+def _marked_objects(conn: Any, database: str, policy: str) -> Dict[str, Dict[str, Any]]:
     """The ``created_on``, comment and (for a task) state of the tasks and the row access
     policy, by name."""
     where = f'IN SCHEMA "{database}"."{_SCHEMA}"'
@@ -271,8 +271,8 @@ def _marked_objects(conn: Any, database: str) -> Dict[str, Dict[str, Any]]:
     for name in _TASKS:
         task = _row(conn, f"SHOW TASKS LIKE '{name}' {where}")
         found[name] = {key: task[key] for key in ("created_on", "comment", "state")}
-    policy = _row(conn, f"SHOW ROW ACCESS POLICIES LIKE 'BRANCH_ONLY' {where}")
-    found["BRANCH_ONLY"] = {key: policy[key] for key in ("created_on", "comment")}
+    row = _row(conn, f"SHOW ROW ACCESS POLICIES LIKE '{policy}' {where}")
+    found[policy] = {key: row[key] for key in ("created_on", "comment")}
     return found
 
 
@@ -304,20 +304,16 @@ def test_live_the_marker_is_written_in_place_on_a_task_graph_and_a_row_access_po
             for name in reversed(_TASKS)
         ],
     }
-    contract["security"] = {
-        "policies": {
-            "row_access": [
-                {
-                    "name": "BRANCH_ONLY",
-                    "condition": "TRUE",
-                    "signature": "(VAL VARCHAR) RETURNS BOOLEAN",
-                }
-            ]
-        }
+    (expose,) = contract["exposes"]
+    expose["binding"]["principals"] = {"group:volunteers": "PUBLIC"}
+    where = "LABEL = 'NORTH'"
+    expose["policy"] = {
+        "authz": {"rowFilters": [{"principal": "group:volunteers", "where": where}]}
     }
+    policy = policy_name(contract)
     try:
         assert engine.apply_via_opentofu(_run(contract, tmp_path, adopt_tables=True), _LOG) == 0
-        made = _marked_objects(sf_connection, database)
+        made = _marked_objects(sf_connection, database, policy)
         _made_once(made, made)
 
         # As a release before the marker left them: no comment, and the graph running.
@@ -325,19 +321,19 @@ def test_live_the_marker_is_written_in_place_on_a_task_graph_and_a_row_access_po
             sf_rows(sf_connection, f'ALTER TASK {path}."{name}" SUSPEND')
             sf_rows(sf_connection, f'ALTER TASK {path}."{name}" UNSET COMMENT')
         sf_rows(sf_connection, f"SELECT SYSTEM$TASK_DEPENDENTS_ENABLE('{path}.\"{_ROOT}\"')")
-        sf_rows(sf_connection, f'ALTER ROW ACCESS POLICY {path}."BRANCH_ONLY" UNSET COMMENT')
-        bare = _marked_objects(sf_connection, database)
+        sf_rows(sf_connection, f'ALTER ROW ACCESS POLICY {path}."{policy}" UNSET COMMENT')
+        bare = _marked_objects(sf_connection, database, policy)
         assert {shown.get("state", "started") for shown in bare.values()} == {"started"}
         assert not any(shown["comment"] for shown in bare.values())
 
         assert engine.apply_via_opentofu(_run(contract, tmp_path), _LOG) == 0
-        _made_once(made, _marked_objects(sf_connection, database))
+        _made_once(made, _marked_objects(sf_connection, database, policy))
 
         # With the state lost, the marker read back on import re-attaches them, without the flag.
         for state in tmp_path.rglob("terraform.tfstate*"):
             state.unlink()
         assert engine.apply_via_opentofu(_run(contract, tmp_path), _LOG) == 0
-        _made_once(made, _marked_objects(sf_connection, database))
+        _made_once(made, _marked_objects(sf_connection, database, policy))
     finally:
         with contextlib.suppress(Exception):
             _drop_database(sf_connection, database)

@@ -179,7 +179,7 @@ class TestDroppedContainerActions:
     def test_leaf_actions_are_never_dropped(self):
         actions = [
             {"op": "glue.ensure_table", "id": "t"},
-            {"op": "sf.grant.privilege", "id": "g"},
+            {"op": "sf.sql.execute", "id": "g"},
             {"op": "sf.task.ensure", "id": "task"},
         ]
         kept, dropped = filter_referenced_container_actions(_contract(SHARED), actions)

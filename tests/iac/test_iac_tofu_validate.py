@@ -111,40 +111,7 @@ _SAMPLE_CONTRACTS = {
     },
     "snowflake": {
         "id": "demo.snowflake",
-        "security": {
-            "access_control": {
-                "grants": [
-                    {
-                        "role": "ANALYST",
-                        "privilege": "SELECT",
-                        "object_type": "TABLE",
-                        "object_name": "DEMO_DB.PUBLIC.EVENTS",
-                    },
-                    {
-                        "role": "LOADER",
-                        "privilege": "USAGE",
-                        "object_type": "DATABASE",
-                        "object_name": "DEMO_DB",
-                    },
-                ]
-            },
-            "policies": {
-                "masking": [
-                    {
-                        "name": "MASK_EMAIL",
-                        "body": "CASE WHEN CURRENT_ROLE() = 'ADMIN' THEN val ELSE '***' END",
-                        "signature": "(val VARCHAR) RETURNS VARCHAR",
-                    }
-                ],
-                "row_access": [
-                    {
-                        "name": "TENANT_ISOLATION",
-                        "condition": "tenant_id = CURRENT_ACCOUNT()",
-                        "signature": "(tenant_id VARCHAR) RETURNS BOOLEAN",
-                    }
-                ],
-            },
-        },
+        "accessPolicy": {"grants": [{"principal": "role:ANALYST", "permissions": ["read"]}]},
         "exposes": [
             {
                 "exposeId": "events",
@@ -152,6 +119,20 @@ _SAMPLE_CONTRACTS = {
                     "platform": "snowflake",
                     "format": "snowflake_table",
                     "location": {"database": "DEMO_DB", "schema": "PUBLIC", "table": "EVENTS"},
+                    "principals": {"group:analysts": "ANALYST"},
+                },
+                "policy": {
+                    "authz": {
+                        "columnRestrictions": [
+                            {
+                                "principal": "group:analysts",
+                                "columns": ["MSG"],
+                                "access": "mask",
+                                "mask": "last_four",
+                            }
+                        ],
+                        "rowFilters": [{"principal": "group:analysts", "where": "MSG = 'open'"}],
+                    }
                 },
                 "contract": {
                     "schema": [
@@ -198,14 +179,6 @@ _SAMPLE_CONTRACTS = {
 _SAMPLE_ACTIONS = {
     "snowflake": [
         {
-            "op": "sf.stream.ensure",
-            "database": "DEMO_DB",
-            "schema": "PUBLIC",
-            "name": "EVENTS_STREAM",
-            "source_table": "EVENTS",
-            "append_only": True,
-        },
-        {
             "op": "sf.task.ensure",
             "database": "DEMO_DB",
             "schema": "PUBLIC",
@@ -216,33 +189,6 @@ _SAMPLE_ACTIONS = {
             "after": [],
         },
         {"op": "sf.task.resume", "name": "DAILY_ROLLUP"},
-        {
-            "op": "sf.view.materialized.ensure",
-            "database": "DEMO_DB",
-            "schema": "PUBLIC",
-            "name": "EVENTS_RECENT",
-            "query": "SELECT * FROM DEMO_DB.PUBLIC.EVENTS",
-            "secure": True,
-        },
-        {
-            "op": "sf.procedure.ensure",
-            "database": "DEMO_DB",
-            "schema": "PUBLIC",
-            "name": "REFRESH_AGG",
-            "language": "SQL",
-            "parameters": [],
-            "body": "BEGIN INSERT INTO DEMO_DB.PUBLIC.AGG SELECT 1; RETURN 'ok'; END;",
-        },
-        {
-            "op": "sf.udf.ensure",
-            "database": "DEMO_DB",
-            "schema": "PUBLIC",
-            "name": "MASK_EMAIL_FN",
-            "language": "SQL",
-            "return_type": "VARCHAR",
-            "parameters": [{"name": "email", "type": "VARCHAR"}],
-            "body": "REGEXP_REPLACE(email, '.+@', '***@')",
-        },
     ],
     "gcp": [
         {

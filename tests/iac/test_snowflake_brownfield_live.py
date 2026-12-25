@@ -52,11 +52,7 @@ def _forget_state(root: Path) -> None:
 #: case -> (the word the hint uses for the type, what the contract adds)
 _CASES = {
     "warehouse": "warehouse",
-    "stream": "stream",
     "masking-policy": "masking policy",
-    "procedure": "procedure",
-    "function": "function",
-    "view": "view",
 }
 
 
@@ -65,8 +61,6 @@ def _contract(case: str, database: str, warehouse: str = "") -> Dict[str, Any]:
     if case == "warehouse":
         contract["packaging"] = {"mode": "isolated", "pool": "civic-pool"}
         contract["exposes"][0]["binding"]["location"]["warehouse"] = warehouse
-    elif case == "stream":
-        contract["streams"] = [{"name": "LOANS_STREAM", "source_table": "LOANS"}]
     elif case == "masking-policy":
         # A mask the access declarations derive: the policy gets a name of the module's making.
         contract["exposes"][0]["binding"]["principals"] = {"group:volunteers": "PUBLIC"}
@@ -81,31 +75,6 @@ def _contract(case: str, database: str, warehouse: str = "") -> Dict[str, Any]:
                     }
                 ]
             }
-        }
-    elif case == "view":
-        contract["views"] = [{"name": "RECENT_V", "query": "SELECT 1 AS ONE"}]
-    elif case == "procedure":
-        contract["build"] = {
-            "procedures": [
-                {
-                    "name": "PING_PROC",
-                    "language": "SQL",
-                    "parameters": [{"name": "N", "type": "NUMBER"}],
-                    "body": "BEGIN RETURN 'ok'; END;",
-                }
-            ]
-        }
-    elif case == "function":
-        contract["build"] = {
-            "udfs": [
-                {
-                    "name": "DOUBLE_FN",
-                    "language": "SQL",
-                    "return_type": "NUMBER",
-                    "parameters": [{"name": "N", "type": "NUMBER"}],
-                    "body": "N * 2",
-                }
-            ]
         }
     return contract
 

@@ -244,35 +244,12 @@ def grant_contract(
     table: str,
     *,
     role: str,
-    privilege: str = "SELECT",
     cid: str = "iac.livetest",
 ) -> Dict[str, Any]:
-    """A table contract plus one ``security.access_control.grants[]`` entry."""
+    """A table contract whose ``accessPolicy`` lets ``role`` read it."""
     contract = table_contract(database, schema, table, cid=cid)
-    contract["security"] = {
-        "access_control": {
-            "grants": [
-                {
-                    "role": role,
-                    "privilege": privilege,
-                    "object_type": "TABLE",
-                    "object_name": f"{database}.{schema}.{table}",
-                }
-            ]
-        }
-    }
+    contract["accessPolicy"] = {"grants": [{"principal": f"role:{role}", "permissions": ["read"]}]}
     return contract
-
-
-def stream_action(database: str, schema: str, source_table: str, name: str = "EVENTS_STREAM"):
-    return {
-        "op": "sf.stream.ensure",
-        "database": database,
-        "schema": schema,
-        "name": name,
-        "source_table": source_table,
-        "append_only": True,
-    }
 
 
 def task_action(database: str, schema: str, warehouse: str, name: str = "ROLLUP_TASK"):
@@ -291,73 +268,33 @@ def task_action(database: str, schema: str, warehouse: str, name: str = "ROLLUP_
     }
 
 
-def planned_view_action(database: str, schema: str, name: str = "RECENT_V"):
-    return {
-        "op": "sf.view.ensure",
-        "database": database,
-        "schema": schema,
-        "name": name,
-        "query": "SELECT 1 AS ONE",
-    }
-
-
-def procedure_action(database: str, schema: str, name: str = "PING_PROC"):
-    return {
-        "op": "sf.procedure.ensure",
-        "database": database,
-        "schema": schema,
-        "name": name,
-        "language": "SQL",
-        "parameters": [],
-        "body": "BEGIN RETURN 'ok'; END;",
-    }
-
-
-def function_action(database: str, schema: str, name: str = "DOUBLE_FN"):
-    return {
-        "op": "sf.udf.ensure",
-        "database": database,
-        "schema": schema,
-        "name": name,
-        "language": "SQL",
-        "return_type": "NUMBER",
-        "parameters": [{"name": "N", "type": "NUMBER"}],
-        "body": "N * 2",
-    }
-
-
-def masking_policy_contract(database: str, schema: str, table: str, name: str = "MASK_PII"):
-    """A table contract carrying one ``security.policies.masking`` entry."""
-    contract = table_contract(database, schema, table)
-    contract["security"] = {
-        "policies": {
-            "masking": [
+def policy_contract(
+    database: str, schema: str, table: str, *, cid: str = "iac.livetest"
+) -> Dict[str, Any]:
+    """A table contract with a mask and a row filter, for a role every account has."""
+    contract = table_contract(database, schema, table, cid=cid)
+    (expose,) = contract["exposes"]
+    expose["binding"]["principals"] = {"group:volunteers": "PUBLIC"}
+    expose["policy"] = {
+        "authz": {
+            "columnRestrictions": [
                 {
-                    "name": name,
-                    "body": "'***'",
-                    "signature": "(VAL VARCHAR) RETURNS VARCHAR",
+                    "principal": "group:volunteers",
+                    "columns": ["LABEL"],
+                    "access": "mask",
+                    "mask": "last_four",
                 }
-            ]
+            ],
+            "rowFilters": [{"principal": "group:volunteers", "where": "LABEL = 'NORTH'"}],
         }
     }
     return contract
 
 
-def row_access_policy_contract(database: str, schema: str, table: str, name: str = "TENANT_RAP"):
-    """A table contract carrying one ``security.policies.row_access`` entry."""
-    contract = table_contract(database, schema, table)
-    contract["security"] = {
-        "policies": {
-            "row_access": [
-                {
-                    "name": name,
-                    "condition": "TRUE",
-                    "signature": "(VAL VARCHAR) RETURNS BOOLEAN",
-                }
-            ]
-        }
-    }
-    return contract
+def policy_name(contract: Dict[str, Any], kind: str = "snowflake_row_access_policy") -> str:
+    """The name forge gives the one policy of ``kind`` that ``contract`` declares."""
+    (body,) = snowflake_plugin().emit(contract)[kind].values()
+    return str(body["name"])
 
 
 # ---------------------------------------------------------------------------

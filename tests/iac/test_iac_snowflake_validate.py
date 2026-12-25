@@ -10,7 +10,7 @@ on PATH and registry network access (``tofu init`` downloads the provider)
 
 This is the contract-shape gate: every representative contract — the
 in-repo ``examples/snowflake/*`` ones and a synthetic contract that
-exercises all 11 emitted resource types — must compile to a module the
+exercises the emitted resource types — must compile to a module the
 provider's own schema accepts.
 """
 
@@ -43,7 +43,7 @@ _DUMMY_ENV = {
 }
 
 # A synthetic contract that drives every data-plane + governance resource
-# the plugin emits: database, schema, table, view, and two grant scopes.
+# the plugin emits: database, schema, table, view, grants, a mask and a row filter.
 _FULL_CONTRACT: Dict[str, Any] = {
     "id": "silver.full.surface",
     "name": "Full Surface",
@@ -54,6 +54,20 @@ _FULL_CONTRACT: Dict[str, Any] = {
                 "platform": "snowflake",
                 "format": "snowflake_table",
                 "location": {"database": "FULL_DB", "schema": "FULL_SC", "table": "EVENTS"},
+                "principals": {"group:analysts": "ANALYST"},
+            },
+            "policy": {
+                "authz": {
+                    "columnRestrictions": [
+                        {
+                            "principal": "group:analysts",
+                            "columns": ["LABEL"],
+                            "access": "mask",
+                            "mask": "last_four",
+                        }
+                    ],
+                    "rowFilters": [{"principal": "group:analysts", "where": "LABEL = 'open'"}],
+                }
             },
             "contract": {
                 "schema": [
@@ -78,52 +92,11 @@ _FULL_CONTRACT: Dict[str, Any] = {
             },
         },
     ],
-    "security": {
-        "access_control": {
-            "grants": [
-                {
-                    "role": "ANALYST",
-                    "privilege": "SELECT",
-                    "object_type": "TABLE",
-                    "object_name": "FULL_DB.FULL_SC.EVENTS",
-                },
-                {
-                    "role": "LOADER",
-                    "privilege": "USAGE",
-                    "object_type": "DATABASE",
-                    "object_name": "FULL_DB",
-                },
-            ]
-        },
-        "policies": {
-            "masking": [
-                {
-                    "name": "MASK_LABEL",
-                    "body": "CASE WHEN CURRENT_ROLE() = 'ANALYST' THEN val ELSE '***' END",
-                    "signature": "(val VARCHAR) RETURNS VARCHAR",
-                }
-            ],
-            "row_access": [
-                {
-                    "name": "TENANT_ISOLATION",
-                    "condition": "TRUE",
-                    "signature": "(tenant VARCHAR) RETURNS BOOLEAN",
-                }
-            ],
-        },
-    },
+    "accessPolicy": {"grants": [{"principal": "role:ANALYST", "permissions": ["read"]}]},
 }
 
-# Orchestration actions — streams / tasks / views / procedures / functions.
+# Orchestration actions: tasks.
 _FULL_ACTIONS = [
-    {
-        "op": "sf.stream.ensure",
-        "database": "FULL_DB",
-        "schema": "FULL_SC",
-        "name": "EVENTS_STREAM",
-        "source_table": "EVENTS",
-        "append_only": True,
-    },
     {
         "op": "sf.task.ensure",
         "database": "FULL_DB",
@@ -135,32 +108,6 @@ _FULL_ACTIONS = [
         "after": [],
     },
     {"op": "sf.task.resume", "name": "ROLLUP"},
-    {
-        "op": "sf.view.ensure",
-        "database": "FULL_DB",
-        "schema": "FULL_SC",
-        "name": "EVENTS_RECENT",
-        "query": "SELECT * FROM FULL_DB.FULL_SC.EVENTS",
-    },
-    {
-        "op": "sf.procedure.ensure",
-        "database": "FULL_DB",
-        "schema": "FULL_SC",
-        "name": "REFRESH_AGG",
-        "language": "SQL",
-        "parameters": [],
-        "body": "BEGIN RETURN 'ok'; END;",
-    },
-    {
-        "op": "sf.udf.ensure",
-        "database": "FULL_DB",
-        "schema": "FULL_SC",
-        "name": "DOUBLE_FN",
-        "language": "SQL",
-        "return_type": "NUMBER",
-        "parameters": [{"name": "n", "type": "NUMBER"}],
-        "body": "n * 2",
-    },
 ]
 
 
@@ -191,7 +138,7 @@ def test_example_contract_emits_validatable_module(
 
 
 def test_full_surface_contract_validates(tofu_binary, tofu_env, tmp_path):
-    """A contract exercising all 11 emitted resource types validates clean."""
+    """A contract exercising the emitted resource types validates clean."""
     text = build_module(snowflake_plugin(), _FULL_CONTRACT, actions=_FULL_ACTIONS)
     (tmp_path / "main.tf.json").write_text(text, encoding="utf-8")
     _init_and_validate(tmp_path, tofu_env)
@@ -207,11 +154,9 @@ def test_full_surface_contract_validates(tofu_binary, tofu_env, tmp_path):
         "snowflake_table",
         "snowflake_view",
         "snowflake_grant_privileges_to_account_role",
-        "snowflake_stream_on_table",
         "snowflake_task",
-        "snowflake_procedure_sql",
-        "snowflake_function_sql",
         "snowflake_masking_policy",
+        "snowflake_table_column_masking_policy_application",
         "snowflake_row_access_policy",
     ):
         assert resource_type in resources, f"{resource_type} missing from the module"
