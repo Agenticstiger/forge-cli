@@ -13,7 +13,18 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
-from fluid_build._gcp_project import DBT_PROJECT_ENV, PROJECT_ENV, TOFU_PROJECT_ENV
+from fluid_build._gcp_project import (
+    DBT_LOCATION_ENV,
+    DBT_PROJECT_ENV,
+    DEFAULT_LOCATION,
+    GCP_REGION_ENV,
+    PROJECT_ENV,
+    TOFU_PROJECT_ENV,
+    SeveralLocations,
+    datasets_of_the_build,
+    location_of,
+    tables_of_the_build,
+)
 from fluid_build.util.dbt_jinja import inert
 
 from .project_yml import _sanitize_project_name
@@ -75,6 +86,9 @@ def generate_profiles(
         catalog_expr=resolve_catalog_expr(contract, build),
         project_expr=(
             resolve_project_expr(contract, build) if platform in ("gcp", "bigquery") else None
+        ),
+        location_expr=(
+            resolve_location_expr(contract, build) if platform in ("gcp", "bigquery") else None
         ),
     )
     if not profile:
@@ -158,19 +172,8 @@ def resolve_project_expr(contract: Dict[str, Any], build: Dict[str, Any]) -> str
 
     The contract may name another project with an ``--env`` overlay, and this file is written
     once. So ``fluid apply`` hands dbt the project of its run, which comes first."""
-    from fluid_build.iac.providers.gcp import BIGQUERY_TABLE, BIGQUERY_VIEW, resolve_gcp_target
-    from fluid_build.util.contract import get_expose_id
-
-    exposes = [
-        expose
-        for expose in contract.get("exposes") or []
-        if isinstance(expose, dict) and isinstance(expose.get("binding"), dict)
-    ]
-    outputs = build.get("outputs") or []
     projects = {
-        _contract_expr((expose["binding"].get("location") or {}).get("project"))
-        for expose in [e for e in exposes if get_expose_id(e) in outputs] or exposes
-        if resolve_gcp_target(expose["binding"]) in (BIGQUERY_TABLE, BIGQUERY_VIEW)
+        _contract_expr(table.get("project")) for table in tables_of_the_build(contract, build)
     }
     named = sorted(project for project in projects if project)
     declared = _declared_expr({}, build, ("project",), ())
@@ -186,6 +189,26 @@ def resolve_project_expr(contract: Dict[str, Any], build: Dict[str, Any]) -> str
         # The last one has no default, so that dbt names it when none is set.
         choice = [*_env_vars((*PROJECT_ENV, "GCP_PROJECT")), "env_var('GOOGLE_CLOUD_PROJECT')"]
     return "{{ " + " or ".join([*_env_vars((DBT_PROJECT_ENV,)), *choice]) + " }}"
+
+
+def resolve_location_expr(contract: Dict[str, Any], build: Dict[str, Any]) -> str:
+    """The location dbt runs its BigQuery jobs in and creates a dataset in, chosen as
+    :func:`resolve_project_expr` chooses the project: that of the build, else the one of its
+    tables' datasets, else ``GCP_REGION``, else ``US``, where the module creates a dataset whose
+    binding names no region."""
+    declared = _declared_expr({}, build, ("location",), ())
+    try:
+        named = declared or location_of(datasets_of_the_build(contract, build, _contract_expr))
+    except SeveralLocations:
+        # No default: apply stops too, and dbt on its own names the variable to set.
+        choice = [f"env_var('{DBT_LOCATION_ENV}')"]
+    else:
+        choice = (
+            [_jinja_value(named)]
+            if named
+            else [*_env_vars((GCP_REGION_ENV,)), repr(DEFAULT_LOCATION)]
+        )
+    return "{{ " + " or ".join([*_env_vars((DBT_LOCATION_ENV,)), *choice]) + " }}"
 
 
 def _declared_expr(
@@ -280,6 +303,7 @@ def _profile_for_platform(
     schema_expr: Optional[str] = None,
     catalog_expr: Optional[str] = None,
     project_expr: Optional[str] = None,
+    location_expr: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a profiles.yml dict for the given platform."""
     lower = platform.lower()
@@ -295,7 +319,7 @@ def _profile_for_platform(
                         "project": project_expr or resolve_project_expr({}, {}),
                         "dataset": schema_expr or "analytics_dev",
                         "threads": 4,
-                        "location": "US",
+                        "location": location_expr or resolve_location_expr({}, {}),
                     },
                     "prod": {
                         "type": "bigquery",
@@ -303,7 +327,7 @@ def _profile_for_platform(
                         "project": project_expr or resolve_project_expr({}, {}),
                         "dataset": schema_expr or "analytics",
                         "threads": 8,
-                        "location": "US",
+                        "location": location_expr or resolve_location_expr({}, {}),
                     },
                 },
             }
