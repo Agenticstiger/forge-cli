@@ -149,6 +149,14 @@ def test_a_dropped_value_waits_for_the_flag(moto_endpoint: str, tmp_path: Path) 
     assert _table(moto_endpoint)["Parameters"] == before["Parameters"]
 
 
+def _assert_nothing_to_change(report: Any) -> None:
+    """By what the report names and not by ``plan_exit_code``: the wrapper that setup-opentofu
+    puts around ``tofu`` answers 0 for a plan with changes too. A parameter the apply would
+    remove is ``drift``, anything else it would change is ``pending``."""
+    assert report.checked, report.detail
+    assert {resource.status for resource in report.resources} == {"match"}, report.to_dict()
+
+
 def test_a_diff_reports_no_pending_change_for_them(moto_endpoint: str, tmp_path: Path) -> None:
     cid = "iac.kept.diff"
     _made_then_marked(moto_endpoint, tmp_path, cid)
@@ -158,9 +166,7 @@ def test_a_diff_reports_no_pending_change_for_them(moto_endpoint: str, tmp_path:
     args = _apply_args(tmp_path / "contract.json", tmp_path)
     report = _diff_state.check_state_drift(_partitioned(cid, "eu | us"), args, _LOG)
 
-    assert report.checked, report.detail
-    assert report.plan_exit_code == 0, report.to_dict()
-    assert not report.has_drift
+    _assert_nothing_to_change(report)
     assert module.read_bytes() == applied  # put back as the apply left it
 
 
@@ -185,8 +191,7 @@ def test_a_projection_set_by_hand_is_kept_where_the_contract_declares_none(
     after = _table(moto_endpoint)
     assert (after["VersionId"], after["Parameters"]) == (before["VersionId"], before["Parameters"])
     args = _apply_args(tmp_path / "contract.json", tmp_path)
-    report = _diff_state.check_state_drift(contract, args, _LOG)
-    assert report.plan_exit_code == 0, report.to_dict()
+    _assert_nothing_to_change(_diff_state.check_state_drift(contract, args, _LOG))
 
 
 def test_a_projection_the_contract_drops_waits_for_the_flag(

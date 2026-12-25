@@ -903,7 +903,7 @@ def test_real_cli_dbt_mesh_amend_and_build(aws_real_project, aws_account):
         "start, billed per DPU-hour) and ``fluid generate iac`` does "
         "not yet emit the matching Glue Job + GlueInteractiveSession "
         "configuration end-to-end. Tracked as a forge-cli enhancement; "
-        "covered offline by the Stage 2 ``test_iac_aws_dbt_athena_e2e.py`` "
+        "covered offline by ``test_iac_aws_dbt_athena_e2e.py`` "
         "matrix on the profile-shape side. File issue to enable: "
         "https://github.com/agentics/forge-cli/issues/new "
         "(remove this skip + add the iac.providers.aws.glue_job emitter)."
