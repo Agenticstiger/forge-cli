@@ -151,6 +151,11 @@ from fluid_build.copilot.catalog.models import (
 _log = logging.getLogger(__name__)
 
 
+def _rows_of(cur: Any, sql: str, values: List[str]) -> List[Any]:
+    cur.execute(sql, values)
+    return list(cur.fetchall())
+
+
 class SnowflakeCatalogAdapter(CatalogAdapter):
     """Read metadata from Snowflake Horizon.
 
@@ -347,8 +352,8 @@ class SnowflakeCatalogAdapter(CatalogAdapter):
         """Return full metadata for one Snowflake FQN.
 
         Issues four metadata reads in sequence: TABLES (header),
-        COLUMNS (per-column shape), TABLE_CONSTRAINTS +
-        REFERENTIAL_CONSTRAINTS (PK / FK), TAG_REFERENCES (Horizon
+        COLUMNS (per-column shape), SHOW PRIMARY KEYS and SHOW
+        IMPORTED KEYS (PK / FK), TAG_REFERENCES (Horizon
         tags). Lineage is fetched separately via :meth:`get_lineage`
         to keep table-detail callers from paying the lineage cost
         unless they want it.
@@ -414,17 +419,22 @@ class SnowflakeCatalogAdapter(CatalogAdapter):
                 # database). Wrap each in safe_metadata_call so a
                 # missing view / privilege gap doesn't block the
                 # whole get_table call. Pattern 1.
+                missed: List[str] = []
                 pk_columns = safe_metadata_call(
                     lambda: self._fetch_primary_key(cur, db, sch, name),
                     fallback=[],
                     description="snowflake primary-key fetch",
                     log_target=fqn,
+                    missed=missed,
+                    reads="primary keys",
                 )
                 foreign_keys = safe_metadata_call(
-                    lambda: self._fetch_foreign_keys(cur, db, sch, name),
+                    lambda: self._fetch_foreign_keys(cur, db, sch, name, missed),
                     fallback=[],
                     description="snowflake foreign-key fetch",
                     log_target=fqn,
+                    missed=missed,
+                    reads="foreign keys",
                 )
                 tags = safe_metadata_call(
                     lambda: self._fetch_tags(cur, db, sch, name),
@@ -475,6 +485,7 @@ class SnowflakeCatalogAdapter(CatalogAdapter):
             tags=tags,
             primary_key_columns=list(pk_columns),
             foreign_keys=foreign_keys,
+            not_read=missed,
             columns=columns,
             last_modified=last_altered,
         )
@@ -601,112 +612,74 @@ class SnowflakeCatalogAdapter(CatalogAdapter):
     # -----------------------------------------------------------------
 
     def _fetch_primary_key(self, cur: Any, db: str, sch: str, name: str) -> List[str]:
-        """Return PK column names by joining
-        TABLE_CONSTRAINTS + KEY_COLUMN_USAGE.
+        """The columns of the table's PRIMARY KEY, in key order (``SHOW PRIMARY KEYS``).
 
-        Snowflake constraints are *informational* (not enforced),
-        and many databases never populate ``KEY_COLUMN_USAGE`` —
-        the view exists but returns zero rows, OR the view itself
-        isn't materialised in the customer's account. Soft-fail
-        with an empty list rather than blocking ``get_table``;
-        the modeler agent already handles "no PK declared" via
-        column-name heuristics.
-        """
-        db_quoted = _quote_ident(db, kind="database")
-        try:
-            pk_sql = """
-                SELECT KCU.COLUMN_NAME
-                  FROM {database}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS  TC
-                  JOIN {database}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE   KCU
-                    ON TC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME
-                 WHERE TC.CONSTRAINT_TYPE = 'PRIMARY KEY'
-                   AND TC.TABLE_SCHEMA    = %s
-                   AND TC.TABLE_NAME      = %s
-                 ORDER BY KCU.ORDINAL_POSITION
-                """.replace("{database}", db_quoted)  # nosec B608
-            cur.execute(
-                pk_sql,
-                [sch, name],
-            )
-            return [row[0] for row in cur.fetchall()]
-        except Exception as exc:  # pragma: no cover — schema-driven
-            _log.debug(
-                "fluid.copilot.catalog.snowflake.pk.skipped: %s.%s.%s — %s",
-                db,
-                sch,
-                name,
-                exc,
-            )
-            return []
+        Snowflake declares keys and does not enforce them. Its INFORMATION_SCHEMA names the
+        constraints of a table and has no view of their columns."""
+        rows = self._show_keys(cur, "PRIMARY KEYS", db, sch, name)
+        return [row["column_name"] for row in rows]
 
     def _fetch_foreign_keys(
-        self, cur: Any, db: str, sch: str, name: str
+        self, cur: Any, db: str, sch: str, name: str, missed: List[str]
     ) -> List[CatalogForeignKey]:
-        """Group FK columns by constraint name.
+        """The table's FOREIGN KEYs, each with its columns paired in key order
+        (``SHOW IMPORTED KEYS``).
 
-        Same caveat as :meth:`_fetch_primary_key`: Snowflake FK
-        declarations are informational and frequently absent.
-        Soft-fail with an empty list when the metadata views are
-        missing or the user lacks ``REFERENCES`` privilege — the
-        modeler agent has heuristic FK inference as a fallback.
-        """
-        db_quoted = _quote_ident(db, kind="database")
-        try:
-            fk_sql = """
-                SELECT TC.CONSTRAINT_NAME,
-                       KCU.COLUMN_NAME,
-                       RC.UNIQUE_CONSTRAINT_CATALOG,
-                       RC.UNIQUE_CONSTRAINT_SCHEMA,
-                       KCU2.TABLE_NAME,
-                       KCU2.COLUMN_NAME
-                  FROM {database}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS        TC
-                  JOIN {database}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE         KCU
-                    ON TC.CONSTRAINT_NAME = KCU.CONSTRAINT_NAME
-                  JOIN {database}.INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS  RC
-                    ON TC.CONSTRAINT_NAME = RC.CONSTRAINT_NAME
-                  JOIN {database}.INFORMATION_SCHEMA.KEY_COLUMN_USAGE         KCU2
-                    ON RC.UNIQUE_CONSTRAINT_NAME = KCU2.CONSTRAINT_NAME
-                   AND KCU.ORDINAL_POSITION       = KCU2.ORDINAL_POSITION
-                 WHERE TC.CONSTRAINT_TYPE = 'FOREIGN KEY'
-                   AND TC.TABLE_SCHEMA    = %s
-                   AND TC.TABLE_NAME      = %s
-                 ORDER BY TC.CONSTRAINT_NAME, KCU.ORDINAL_POSITION
-                """.replace("{database}", db_quoted)  # nosec B608
-            cur.execute(
-                fk_sql,
+        The columns read, and the order by ``key_sequence``, are those of the Snowflake dialect
+        for SQLAlchemy (snowflake-sqlalchemy, Apache-2.0). A role that may not see the other
+        table can get fewer keys and no error, so they are counted against TABLE_CONSTRAINTS:
+        what is missing is noted in ``missed``."""
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for row in self._show_keys(cur, "IMPORTED KEYS", db, sch, name):
+            grouped.setdefault(row["fk_name"], []).append(row)
+        keys = []
+        for constraint_name, rows in grouped.items():
+            target = [rows[0].get("pk_database_name") or db]
+            target += [rows[0]["pk_schema_name"], rows[0]["pk_table_name"]]
+            pairs = [(row["fk_column_name"], row["pk_column_name"]) for row in rows]
+            whole = [int(row["key_sequence"]) for row in rows] == list(range(1, len(rows) + 1))
+            if whole and all(target) and all(all(pair) for pair in pairs):
+                keys.append(
+                    CatalogForeignKey(
+                        constraint_name=constraint_name,
+                        from_columns=[pair[0] for pair in pairs],
+                        to_table=".".join(target),
+                        to_columns=[pair[1] for pair in pairs],
+                    )
+                )
+        if self._count_foreign_keys(cur, db, sch, name) != len(keys):
+            missed.append("foreign keys")
+        return keys
+
+    @staticmethod
+    def _count_foreign_keys(cur: Any, db: str, sch: str, name: str) -> Optional[int]:
+        """How many FOREIGN KEYs the table declares, or ``None`` when that cannot be read."""
+        counted: List[Any] = safe_metadata_call(
+            lambda: _rows_of(
+                cur,
+                """
+                SELECT COUNT(*)
+                  FROM {database}.INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+                 WHERE CONSTRAINT_TYPE = 'FOREIGN KEY'
+                   AND TABLE_SCHEMA    = %s
+                   AND TABLE_NAME      = %s
+                """.replace("{database}", _quote_ident(db, kind="database")),  # nosec B608
                 [sch, name],
-            )
-            rows = cur.fetchall()
-        except Exception as exc:  # pragma: no cover — schema-driven
-            _log.debug(
-                "fluid.copilot.catalog.snowflake.fk.skipped: %s.%s.%s — %s",
-                db,
-                sch,
-                name,
-                exc,
-            )
-            return []
-        grouped: Dict[str, Dict[str, Any]] = {}
-        for constraint_name, from_col, ref_db, ref_sch, ref_table, to_col in rows:
-            entry = grouped.setdefault(
-                constraint_name,
-                {
-                    "to_table": f"{ref_db}.{ref_sch}.{ref_table}",
-                    "from_columns": [],
-                    "to_columns": [],
-                },
-            )
-            entry["from_columns"].append(from_col)
-            entry["to_columns"].append(to_col)
-        return [
-            CatalogForeignKey(
-                constraint_name=name,
-                from_columns=entry["from_columns"],
-                to_table=entry["to_table"],
-                to_columns=entry["to_columns"],
-            )
-            for name, entry in grouped.items()
-        ]
+            ),
+            fallback=[],
+            description="snowflake foreign-key count",
+            log_target=f"{db}.{sch}.{name}",
+        )
+        return int(counted[0][0]) if counted else None
+
+    @staticmethod
+    def _show_keys(cur: Any, kind: str, db: str, sch: str, name: str) -> List[Dict[str, Any]]:
+        """The rows of ``SHOW <kind> IN TABLE``, by column name and in key order."""
+        table = ".".join('"' + part.replace('"', '""') + '"' for part in (db, sch, name))
+        cur.execute(f"SHOW {kind} IN TABLE {table}")
+        names = [str(column[0]).lower() for column in cur.description or ()]
+        rows = [dict(zip(names, row, strict=True)) for row in cur.fetchall()]
+        return sorted(rows, key=lambda row: int(row["key_sequence"]))
 
     def _fetch_tags(self, cur: Any, db: str, sch: str, name: str) -> Dict[str, str]:
         """Read object-level Horizon tags from

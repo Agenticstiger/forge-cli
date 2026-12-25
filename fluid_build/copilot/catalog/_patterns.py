@@ -158,7 +158,7 @@ def safe_metadata_call(
     """Run ``func``; on any exception log + return ``fallback``.
 
     Pattern 1 — soft-fail on optional metadata views. Snowflake
-    KEY_COLUMN_USAGE, Unity column-mask API, BigQuery
+    SHOW IMPORTED KEYS, Unity column-mask API, BigQuery
     PARTITIONS-by-name, DataHub relationship aspects — every catalog
     has metadata views that may simply not exist for a given table
     or may be unauthorised under the user's role. Wrapping each

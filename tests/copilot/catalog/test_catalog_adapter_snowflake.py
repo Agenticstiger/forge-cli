@@ -197,7 +197,7 @@ def _wire_get_table_cursor(
 ) -> MagicMock:
     """Pre-program the cursor's ``fetchall`` / ``fetchone`` for a
     ``get_table`` call. Order matches the adapter's call sequence
-    (header → columns → PK → FK → tags).
+    (header → columns → PK → FK → number of FKs → tags).
     """
     conn = MagicMock()
     cur = MagicMock()
@@ -209,10 +209,10 @@ def _wire_get_table_cursor(
     tag_rows = tag_rows or []
 
     # Cursor calls in adapter: header (fetchone), columns (fetchall),
-    # PK (fetchall — via _fetch_primary_key), FK (fetchall — via
-    # _fetch_foreign_keys), tags (fetchall — via _fetch_tags).
+    # PK (fetchall — via _fetch_primary_key), FK and their number (fetchall
+    # twice — via _fetch_foreign_keys), tags (fetchall — via _fetch_tags).
     cur.fetchone.return_value = header_row
-    cur.fetchall.side_effect = [column_rows, pk_rows, fk_rows, tag_rows]
+    cur.fetchall.side_effect = [column_rows, pk_rows, fk_rows, [(len(fk_rows),)], tag_rows]
     return cur
 
 
