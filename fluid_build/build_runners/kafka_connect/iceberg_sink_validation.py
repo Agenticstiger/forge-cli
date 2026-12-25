@@ -186,17 +186,24 @@ _IMPL_CATALOGS: Mapping[str, str] = {
 }
 
 
-def _builds_run_as(
+def builds_run_as(
     contract: Mapping[str, Any], build_id: Any, engine: Optional[str]
 ) -> List[Mapping[str, Any]]:
-    """The builds of ``engine`` (of any engine for ``None``) that run under ``build_id``."""
-    return [
+    """The builds of ``engine`` (of any engine for ``None``) that run under ``build_id``.
+
+    An engine names more than one kind of build: DuckDB loads a source and runs SQL. Where an
+    acquisition build is among them it is the one meant, since only those have a run context.
+    """
+    from .._acquisition_common import is_acquisition_build
+
+    found = [
         build
         for build in contract.get("builds") or []
         if isinstance(build, Mapping)
         and build.get("id", "unknown") == build_id
         and (engine is None or str(build.get("engine") or "").strip().lower() == engine)
     ]
+    return [build for build in found if is_acquisition_build(build)] or found
 
 
 def executing_build(
@@ -212,7 +219,7 @@ def executing_build(
     A build needs no id, so several may run as ``unknown``: a runner names its ``engine``, and two
     of that engine cannot be told apart. ``None`` then, and when no build carries the id.
     """
-    found = _builds_run_as(contract, build_id, engine)
+    found = builds_run_as(contract, build_id, engine)
     return found[0] if len(found) == 1 else None
 
 
@@ -372,7 +379,7 @@ def iceberg_sink_preflight(
     template is read from the contract as written when the runner runs inside
     :func:`contract_as_written`, as the acquisition dispatcher runs it.
     """
-    found = _builds_run_as(contract, build_id, engine)
+    found = builds_run_as(contract, build_id, engine)
     if len(found) > 1:
         return (
             f"iceberg sink preflight failed: {len(found)} builds run as {build_id!r}, so the one "
@@ -406,7 +413,7 @@ def _validate(contract: Mapping[str, Any], *, builds: Optional[Iterable[Any]] = 
 
     candidates = (contract.get("builds") or []) if builds is None else builds
     for engine in ("kafka-connect", "debezium") if builds is None else ():
-        nameless = len(_builds_run_as(contract, "unknown", engine))
+        nameless = len(builds_run_as(contract, "unknown", engine))
         if nameless > 1:
             errors.append(
                 f"{nameless} {engine} builds run as 'unknown', so the run cannot tell them apart. "

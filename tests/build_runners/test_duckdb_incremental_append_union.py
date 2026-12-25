@@ -590,10 +590,10 @@ def test_a_build_whose_outputs_do_not_resolve_is_refused_before_any_write(tmp_pa
     assert not [f for f in (tmp_path / "lake").rglob("*") if f.is_file()]
 
 
-def test_the_first_resolved_output_is_the_one_landed(tmp_path):
+def test_the_output_the_build_names_is_the_one_landed(tmp_path):
     contract = _contract(tmp_path, "parquet")
     _second_expose(contract)
-    contract["builds"][0]["outputs"] = ["other", "events"]
+    contract["builds"][0]["outputs"] = ["other"]  # the contract's second expose
     _source(tmp_path, [(1, "2024-01-01 12:00:00")])
     assert _run(tmp_path, contract) == 0
     lake = tmp_path / "lake"

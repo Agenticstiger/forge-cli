@@ -2701,11 +2701,18 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
 def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     import duckdb
 
-    from .._acquisition_common import landed_exposes
-    from .._acquisition_destination import outputs_another_stage_delivers
+    from .._acquisition_common import landed_exposes, own_build_properties
+    from .._acquisition_destination import outputs_another_stage_delivers, refused_outputs
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
+    # Two builds that run under one id cannot be told apart: neither may take the other's
+    # expose or quality gates.
+    try:
+        build_props = own_build_properties(ctx, "duckdb")
+    except ValueError as exc:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), str(exc))
     # An output that is no exposeId (or none beside several exposes) refuses here, typed,
     # before the gate, a write or a run-start event.
     _build_expose(ctx)
@@ -2724,11 +2731,15 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused_layout:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_layout)
-    refused = _refused_destination(ctx, streams_to_run)
+    outputs = landed_exposes(ctx, "duckdb")
+    refused = _refused_destination(ctx, streams_to_run) or refused_outputs(
+        outputs,
+        len(streams_to_run),
+    )
     if refused:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused)
-    for said in outputs_another_stage_delivers(landed_exposes(ctx, "duckdb"), len(streams_to_run)):
+    for said in outputs_another_stage_delivers(outputs):
         LOG.warning(said)
     partition_by = _partition_columns(ctx)
     # A json append reads the old rows back by declared type: refuse before any write
@@ -2806,14 +2817,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # without quality gates pay zero overhead. Quality config comes
     # from ``properties.quality`` on the build (read once via the
     # acquisition-common props extractor).
-    from .._acquisition_common import get_acquisition_build_props
     from .._dlq import DLQConfig, DLQWriter
 
-    build_index = next(
-        (i for i, b in enumerate(ctx.contract.get("builds", [])) if b.get("id") == ctx.build_id),
-        0,
-    )
-    build_props = get_acquisition_build_props(ctx.contract.get("builds", [{}])[build_index])
     quality_config = build_props.get("quality") or {}
     quality_gates = quality_config.get("gates") or []
     on_error = (quality_config.get("onError") or "fail").strip().lower()

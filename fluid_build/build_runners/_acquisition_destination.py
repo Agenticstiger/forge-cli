@@ -16,7 +16,7 @@ any other platform lands in its object store or its table, or the build is refus
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 from fluid_build.util.location_scheme import url_scheme
 
@@ -164,11 +164,50 @@ def _split_delivered(
     return landed, delivered
 
 
-def outputs_another_stage_delivers(
-    exposes: Sequence[Mapping[str, Any]], stream_count: int
-) -> List[str]:
-    """What to say about the outputs of a build of several streams that it does not write."""
-    delivered = _split_delivered(exposes)[1] if stream_count > 1 else []
+def _place(expose: Mapping[str, Any]) -> Tuple[str, ...]:
+    """Where the expose is, to tell two names of one file or table from two of them. Anything
+    this cannot tell for sure is a place of its own: a build refused for one output too many says
+    so, one that leaves an output empty does not."""
+    binding = _mapping(expose.get("binding"))
+    loc = _mapping(binding.get("location"))
+    own = ("expose", str(expose.get("exposeId")))
+    path = str(loc.get("path") or "")
+    if is_on_this_machine(binding) and url_scheme(path) is None:
+        return ("file", path.rstrip("/").removeprefix("./")) if path else own
+    if _loaded_into(expose, binding):  # the table counts, whatever else the location names
+        keys = ("project", "dataset", "database", "schema", "table")
+        named = tuple(str(loc.get(key) or "") for key in keys)
+        return (_platform(binding), *named) if loc.get("table") else own
+    return (_platform(binding), str(loc.get("bucket") or ""), path) if path else own
+
+
+def refused_outputs(exposes: Sequence[Mapping[str, Any]], stream_count: int) -> str:
+    """Why this build cannot fill each of ``exposes``, its outputs, else ``""``: it writes one
+    per stream, and the others would stay empty with exit 0. Two exposes at one place are one
+    output, and one that another stage delivers is none (:func:`outputs_another_stage_delivers`).
+    """
+    first_at: Dict[Tuple[str, ...], str] = {}
+    for expose in _split_delivered(exposes)[0]:
+        first_at.setdefault(_place(expose), str(expose.get("exposeId")))
+    names = list(first_at.values())
+    if len(names) <= max(stream_count, 1):
+        return ""
+    if stream_count <= 1:
+        empty = ", ".join(repr(name) for name in names[1:])
+        reads = f"the build reads one stream and writes it to {names[0]!r}: nothing would write "
+        reads += empty
+    else:
+        listed = ", ".join(repr(name) for name in names)
+        reads = (
+            f"the build reads {stream_count} streams and names {len(names)} outputs ({listed}): "
+            "not each of them would be written"
+        )
+    return f"outputs: {reads}. Give each output a build of its own, or take it out of the outputs."
+
+
+def outputs_another_stage_delivers(exposes: Sequence[Mapping[str, Any]]) -> List[str]:
+    """What to say about the outputs of a build that it does not write."""
+    delivered = _split_delivered(exposes)[1]
     return [
         f"expose {expose.get('exposeId')!r} is named in the build's outputs, but binds "
         f"{_platform(_mapping(expose.get('binding')))}: another stage delivers it, and this build "
