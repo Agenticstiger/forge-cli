@@ -24,6 +24,7 @@ import yaml
 import fluid_build.cli as cli_mod
 from fluid_build import compute_policy as cp
 from fluid_build import compute_run, compute_snapshot
+from fluid_build._gcp_project import DBT_PROJECT_ENV
 from fluid_build.build_runners import base
 from fluid_build.build_runners.dbt import runner as dbt_runner
 from fluid_build.cli.bundle import run as bundle_run
@@ -503,6 +504,37 @@ def test_dbt_in_a_container_is_handed_the_classs_warehouse(monkeypatch) -> None:
     assert _run() == 0
     (run_command,) = [c for c in commands if c[:2] == ["docker", "run"]]
     assert "SNOWFLAKE_WAREHOUSE" in run_command
+
+
+@pytest.mark.parametrize("launch", ["host", "container"])
+def test_dbt_gets_the_runs_project_and_the_classs_warehouse(monkeypatch, launch) -> None:
+    _write(_dbt_contract(computeClass="transform-large"))
+    seen: List[Any] = []
+    monkeypatch.setattr(
+        dbt_runner,
+        "_dbt_launch",
+        lambda build: dbt_runner._DbtLaunch(launch, executable="dbt-stub", adapter="snowflake"),
+    )
+    monkeypatch.setattr(
+        dbt_runner,
+        "_hand_over_project",
+        lambda *args: dbt_runner._RUN_PROJECT.set("shelf-project"),
+    )
+
+    def _fake(command: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append((list(command), dict(kwargs["env"])))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(dbt_runner.subprocess, "run", _fake)
+    try:
+        assert _run() == 0
+    finally:
+        dbt_runner._RUN_PROJECT.set(None)
+    command, env = seen[-1]
+    assert env["SNOWFLAKE_WAREHOUSE"] == "DEV_L"
+    assert env[DBT_PROJECT_ENV] == "shelf-project"
+    if launch == "container":
+        assert {"SNOWFLAKE_WAREHOUSE", DBT_PROJECT_ENV} <= set(command)
 
 
 # ------------------------------------------------------------------ no policy file, no change
