@@ -266,6 +266,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_CONFLUENT_BINDING` | Fix the Confluent (Tableflow) binding field the message names; the message gives the value it needs. | cli/validate.html |
 | `ERR_CONTRACT_DATABRICKS_BINDING` | Fix the Databricks binding or setting the message names (a SQL warehouse in DATABRICKS_WAREHOUSE_ID, no workspace host in the contract). | cli/validate.html |
 | `ERR_CONTRACT_DBT_COLUMN_TYPE` | Declare the column the message names with a FLUID type that has the same meaning on the build's dbt adapter (string, integer, float, decimal(p,s), boolean, date, timestamp), so dbt does not write its catch-all type. | cli/validate.html |
+| `ERR_CONTRACT_DBT_TABLE` | Name in builds[].outputs everything that each build writes. If a dbt model would replace a table that is not its own, give the model another name and delete its old file, or leave it when that is meant: a note stops nothing. | cli/validate.html |
 | `ERR_CONTRACT_DBT_RUNTIME_PLATFORM` | Set builds[].execution.runtime.platform on the dbt build the message names: databricks to run it as a Databricks job, or local to run it on this machine. | cli/validate.html |
 | `ERR_CONTRACT_BUCKET_IS_AN_ADDRESS` | Write the name of the bucket alone in binding.location.bucket (lake, not s3://lake and not lake/), and a folder in binding.location.path. | cli/validate.html |
 | `ERR_CONTRACT_ICEBERG_BINDING` | Fix the Iceberg binding field the message names: a catalog kind FLUID knows, and one storage location per external volume. | cli/validate.html |

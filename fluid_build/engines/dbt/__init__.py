@@ -122,7 +122,7 @@ class DbtEngine(TransformationEngine):
         adapter = _types.adapter_for_build(build, contract)
 
         from . import _placeholder
-        from ._exposes import models_beside, not_of
+        from ._exposes import _dbt_writers, models_beside, not_of, written_beside
 
         absent = not_of(contract, build)
         model_files = generate_models(
@@ -158,7 +158,10 @@ class DbtEngine(TransformationEngine):
                 for path, sql in files.items()
                 if path.startswith("models/") and path.endswith(".sql") and names_its_place(sql)
             }
+        from ._table_writers import left_to_another_build, say_tables
+
         # A stage may be named after an expose the build's outputs do not list.
+        named = _emitted_model_names & absent
         absent -= _emitted_model_names
         # The models another dbt build or the author put into the same folder keep their
         # entries, which this run writes again. Refusing them is not this run's to do.
@@ -166,6 +169,12 @@ class DbtEngine(TransformationEngine):
         beside = models_beside(contract, build, output_dir, own_folder=own_folder)
         _emitted_model_names |= beside
         absent -= beside
+        # None of them gets the name of a table that only another build writes. A model of
+        # another dbt build in this folder is that build's.
+        theirs = frozenset(_dbt_writers(contract, build, own_folder) if beside else ())
+        if beside and adapter == "databricks":
+            theirs = written_beside(contract, build, own_folder)
+        left = left_to_another_build(contract, build, named | (beside - theirs))
 
         # models/<layer>/schema.yml — per-model dbt tests. We skip this
         # when a modeling technique is set because the staged builder owns
@@ -194,6 +203,7 @@ class DbtEngine(TransformationEngine):
                     else frozenset()
                 ),
                 own_place=own_place,
+                left=left,
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
@@ -296,6 +306,7 @@ class DbtEngine(TransformationEngine):
 
         inject_package_pins(files, output_dir=output_dir)
 
+        say_tables(files, contract, build, adapter, left)
         return files
 
     def validate(

@@ -1764,6 +1764,7 @@ def _run_contract_rules(
             )
 
         _dbt_runtime_platform_check(validation_result, contract)
+        _dbt_table_notes(validation_result, contract)
 
         # --- An id the build phase refuses (WARNING) -----------------------
         _build_id_check(validation_result, contract)
@@ -3565,6 +3566,33 @@ def _dbt_runtime_platform_check(
         check="dbt runtime-platform",
         unchecked="a dbt build with no runtime platform",
     )
+
+
+def _dbt_table_notes(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """What a dbt model would replace that is not its own alone, in the words of
+    ``fluid generate transformation``: a note, never a warning, so ``--strict`` passes."""
+    from fluid_build._validation_issues import anchor
+
+    said: Dict[str, str] = {}
+    builds = contract.get("builds")
+    for build in builds if isinstance(builds, list) else []:
+        if not isinstance(build, Mapping):
+            continue
+        try:
+            from fluid_build.engines.dbt._table_writers import contract_lines
+
+            for table, sentence in contract_lines(contract, build).items():
+                # Where no build names the expose, one sentence for the table is enough.
+                said.setdefault(table if "no build names it" in sentence else sentence, sentence)
+        except Exception as exc:  # noqa: BLE001 - said, and nothing it could find is an error
+            said[""] = (
+                f"dbt table check could not run ({type(exc).__name__}: {exc}); it was not checked "
+                "whether a dbt model replaces the table of another build"
+            )
+    for sentence in said.values():
+        validation_result.add_note(
+            sentence, event="contract_dbt_table", pointer=anchor(contract, "builds")
+        )
 
 
 def _build_id_check(validation_result, contract: Mapping[str, Any]) -> None:

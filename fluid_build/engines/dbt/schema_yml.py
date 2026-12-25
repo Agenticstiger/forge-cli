@@ -154,6 +154,7 @@ def generate_schema_yml(
     elsewhere: AbstractSet[str] = frozenset(),
     on_disk: AbstractSet[str] = frozenset(),
     own_place: AbstractSet[str] = frozenset(),
+    left: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -213,7 +214,8 @@ def generate_schema_yml(
     A Databricks expose's model takes its declared table as its alias, unless another node of
     the project builds that name; ``on_disk`` are the names in use in the project's folder
     (``_databricks_names``). ``own_place`` are the models whose SQL names their table itself: they
-    get no layout of a BigQuery table (``_bigquery_layout``).
+    get no layout of a BigQuery table (``_bigquery_layout``). A model in ``left`` keeps its entry
+    and does not get the declared name: only another build writes that table (``_table_writers``).
     """
     from fluid_build.iac.providers.gcp import bigquery_table_name, governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
@@ -241,7 +243,7 @@ def generate_schema_yml(
         from ._databricks_names import databricks_aliases
 
         databricks = databricks_aliases(
-            contract, emitted_models=emitted_models, on_disk=on_disk, elsewhere=elsewhere
+            contract, emitted_models=emitted_models, on_disk=on_disk, elsewhere=elsewhere, left=left
         )
 
     layouts = TableLayouts(contract, build, own_place=own_place) if adapter == "bigquery" else None
@@ -277,6 +279,7 @@ def generate_schema_yml(
         sf_table = (
             declared_snowflake_table(expose)
             if adapter == "snowflake"
+            and expose_id not in left
             and (build is None or build_writes(contract, build, expose_id))
             else None
         )
@@ -374,7 +377,12 @@ def generate_schema_yml(
             # dbt model-versions require a ``versions`` list too.
             model_def["versions"] = [{"v": version}]
         _build_declared_table(
-            model_def, expose, expose_id, governed=governed, version=version, caps=capabilities
+            model_def,
+            expose,
+            expose_id,
+            governed=governed and expose_id not in left,
+            version=version,
+            caps=capabilities,
         )
         if layout:
             _merge_model_config(model_def, layout)
@@ -390,6 +398,10 @@ def generate_schema_yml(
             snowflake_pinned.append(model_def["name"])
         if expose_id in databricks:
             _set_alias(model_def, databricks[expose_id], version=version, caps=capabilities)
+
+        if expose_id in left and version and capabilities and capabilities.latest_version_pointer:
+            # The view that dbt makes under the model's own name could be that table, too.
+            _merge_model_config(model_def, {"latest_version_pointer": {"enabled": False}})
 
         if columns:
             model_def["columns"] = columns

@@ -100,18 +100,22 @@ def databricks_aliases(
     emitted_models: Optional[AbstractSet[str]],
     on_disk: AbstractSet[str] = frozenset(),
     elsewhere: AbstractSet[str] = frozenset(),
+    left: AbstractSet[str] = frozenset(),
 ) -> Dict[str, str]:
     """The alias of each model that needs one to build its declared Databricks table, by the
     expose's id, with a warning for each model that cannot take it.
 
     ``emitted_models`` are the models of this project that forge knows (``None``: not told),
     ``on_disk`` what :func:`names_on_disk` found, and an expose in ``elsewhere`` has no model
-    here. Unity Catalog reads a name without regard to case and the module writes it in lower
-    case, so the alias is in lower case too. A versioned model always needs one."""
+    here. A model in ``left`` gets no alias, because only another build writes its table
+    (``_table_writers``): that name stays taken, so that no other model gets it. Unity Catalog
+    reads a name without regard to case and the module writes it in lower case, so the alias is
+    in lower case too. A versioned model always needs one."""
     from fluid_build.providers._sql_safety import validate_ident
 
     declared = _declared_tables(contract)
     aliases: Dict[str, str] = {}
+    withheld = {declared.pop(expose_id)[0].lower() for expose_id in left & declared.keys()}
     for expose_id, (table, own) in list(declared.items()):
         if expose_id in elsewhere:
             del declared[expose_id]
@@ -134,7 +138,7 @@ def databricks_aliases(
             )
 
     models = {name.lower() for name in emitted_models or () if name not in declared}
-    fixed = models | on_disk
+    fixed = models | on_disk | withheld
     while True:
         built = Counter(fixed)
         for expose_id, (_, own) in declared.items():

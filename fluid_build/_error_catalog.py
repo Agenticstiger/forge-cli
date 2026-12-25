@@ -2104,6 +2104,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dbt_table": (
+        [
+            "Name in builds[].outputs everything that each build writes. If a dbt model would replace "
+            + "a table that is not its own, give the model another name and delete its old file, or "
+            + "leave it when that is meant: a note stops nothing",
+        ],
+        "validate",
+    ),
     "contract_dbt_runtime_platform": (
         [
             "Set builds[].execution.runtime.platform on the dbt build the message names: "
@@ -2515,6 +2523,11 @@ _EXAMPLES: Dict[str, str] = {
         "  database: main\n  schema: sales\n  table: orders\n"
     ),
     "contract_dbt_column_type": _COLUMN,
+    "contract_dbt_table": (
+        "# builds[]\n- id: load_orders\n  engine: python\n  outputs: [raw_orders]\n"
+        "- id: orders\n  engine: dbt-snowflake\n  pattern: embedded-logic\n  outputs: [orders]\n"
+        "  properties:\n    sql: select * from sales.raw_orders\n"
+    ),
     "contract_dbt_runtime_platform": (
         "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
         "  outputs: [orders]\n  execution:\n    runtime:\n      platform: databricks\n"
