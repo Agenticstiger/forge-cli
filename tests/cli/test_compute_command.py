@@ -187,6 +187,7 @@ def test_resolve_uses_the_policys_default_environment_when_given_none(
         "environment": "dev",
         "warehouse": "DEV_BI",
         "statementTimeoutSeconds": 300,
+        "applied": False,  # the build has nothing a runner applies a class to
     }
 
 

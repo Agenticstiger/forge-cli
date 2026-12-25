@@ -848,6 +848,7 @@ def _execute_acquisition_build(
 def _execute_embedded_sql_build_snowflake(
     build: Dict[str, Any],
     contract: Dict[str, Any],
+    compute: Any = None,
 ) -> int:
     """Execute an embedded-SQL build's inline SQL on Snowflake.
 
@@ -876,16 +877,26 @@ def _execute_embedded_sql_build_snowflake(
     from fluid_build.providers.snowflake.connection import SnowflakeConnection
     from fluid_build.providers.snowflake.util.config import get_connection_params
 
+    # A policy, a plan's record or --warehouse decided what this build runs on.
+    decided: Dict[str, Any] = {}
+    if compute is not None:
+        _say_compute(compute)
+        decided["warehouse"] = compute.warehouse
+        if compute.session:
+            decided["session_params"] = compute.session_params()
+
     # ``schema=None`` is deliberate: ``get_connection_params`` defaults the
     # parameter to ``PUBLIC``, and an explicit argument outranks the
     # contract in ``resolve_snowflake_settings`` — passing the default
     # through would silently override the build's declared schema.
-    params = get_connection_params(contract=contract, schema=None)
+    params = get_connection_params(contract=contract, schema=None, **decided)
     resources = ((build.get("execution") or {}).get("runtime") or {}).get("resources") or {}
     for key in ("warehouse", "database", "schema", "role"):
         value = resources.get(key)
         if value:
             params[key] = value
+    if compute is not None:
+        params["warehouse"] = compute.warehouse
 
     _show(
         f"   target: {one_line(params.get('database') or '?')}.{one_line(params.get('schema') or '?')} "
@@ -894,6 +905,18 @@ def _execute_embedded_sql_build_snowflake(
     with SnowflakeConnection(**params) as conn:
         conn.executescript(sql)
     return 0
+
+
+def _say_compute(compute: Any, *, overridden: bool = False) -> None:
+    """What a build's run says about its warehouse, when it starts. ``overridden`` leaves out
+    what would name a warehouse the build does not run on (a dbt profile names another)."""
+    if not overridden:
+        if compute.line:
+            _show(f"   {compute.line}")
+        for warning in compute.warnings:
+            LOG.warning("compute: %s", warning)
+    for note in compute.notes:
+        LOG.warning("compute: %s", note)
 
 
 def _show(text: str) -> None:
@@ -1278,6 +1301,7 @@ def _execute_embedded_sql_build(
     *,
     env: Optional[str] = None,
     as_written: Optional[Dict[str, Any]] = None,
+    compute: Any = None,
 ) -> int:
     """Execute an embedded-SQL build on the runtime platform it declares.
 
@@ -1393,7 +1417,8 @@ def _execute_embedded_sql_build(
             return 1
         try:
             t0 = time.time()
-            rc = _execute_embedded_sql_build_snowflake(build, contract)
+            decided = {} if compute is None else {"compute": compute}
+            rc = _execute_embedded_sql_build_snowflake(build, contract, **decided)
             if rc == 0:
                 cprint(f"   ✅ Completed in {round(time.time() - t0, 2)}s on Snowflake")
             return rc
@@ -2030,6 +2055,29 @@ def run_builds_from_args(
         cprint("Mode: DRY RUN")
     cprint(f"{'=' * 80}")
 
+    # The warehouse of each Snowflake build, told before any build runs: a warehouse that
+    # cannot be told stops the run before the first build.
+    from fluid_build.compute_policy import ComputePolicyError
+    from fluid_build.compute_run import prepare_run
+
+    flag = getattr(args, "warehouse", None)
+    try:
+        computes = prepare_run(
+            contract=contract,
+            builds=builds,
+            source=args.contract,
+            plan_data=plan_data if str(args.contract).endswith(".json") else None,
+            environment=run_env,
+            flag=flag if isinstance(flag, str) else None,
+            log=LOG,
+        )
+    except (ComputePolicyError, ValueError) as exc:
+        _show(f"❌ {exc} {getattr(exc, 'remediation', '')}".rstrip())
+        LOG.error("compute_refused kind=%s", getattr(exc, "kind", type(exc).__name__))
+        if report is not None:
+            report.build_failed("compute_refused")
+        return 1
+
     # A runner that lands the file of a local Iceberg expose: its publish is planned and its
     # catalogue asked now, before any build runs, so a refusal leaves nothing written.
     landed_publishes: Dict[int, Any] = {}
@@ -2161,6 +2209,7 @@ def run_builds_from_args(
                 dry_run=args.dry_run,
                 env=run_env,
                 as_written=contract_as_written,
+                **({"compute": computes[id(build)]} if id(build) in computes else {}),
             )
         elif is_dbt_build(build):
             project_dir = resolve_dbt_project_path(contract_path, build)
@@ -2188,6 +2237,7 @@ def run_builds_from_args(
                 # / replace-and-build) append ``--full-refresh`` to dbt.
                 apply_mode=getattr(args, "mode", None),
                 contract=contract,
+                **({"compute": computes[id(build)]} if id(build) in computes else {}),
             )
         elif _spark_without_runner(build):
             result = _refuse_spark_without_runner(build_id)

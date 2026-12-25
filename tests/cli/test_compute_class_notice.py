@@ -1,8 +1,9 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``fluid plan`` and ``fluid apply`` say that a build's compute class is not applied yet, so a
-class never changes nothing in silence; ``fluid validate`` adds no note."""
+"""``fluid plan`` and ``fluid apply`` say that a build's compute class is not applied yet where
+the build's runner applies none (a script build, an acquisition build), so a class never changes
+nothing in silence; ``fluid validate`` adds no note."""
 
 from __future__ import annotations
 
@@ -18,6 +19,14 @@ from tests.cli.test_validate_compute_class import _POLICY, _contract
 pytestmark = pytest.mark.unit
 
 _NOTE = "compute class transform-small is checked by fluid validate but not applied yet"
+
+
+def _script(**resources: Any) -> Dict[str, Any]:
+    contract = _contract(**resources)
+    (build,) = contract["builds"]
+    build.update(pattern="hybrid-reference", engine="python", repository="./ingest")
+    build["properties"] = {"model": "load"}
+    return contract
 
 
 def _run(
@@ -39,7 +48,7 @@ def _run(
 
 
 def test_plan_says_the_class_is_not_applied_yet(tmp_path, monkeypatch, capsys) -> None:
-    contract = _contract(computeClass="transform-small")
+    contract = _script(computeClass="transform-small")
     code, out = _run(tmp_path, monkeypatch, capsys, contract, "plan", "--out", str(tmp_path / "p"))
     assert code == 0, out
     assert out.count(_NOTE) == 1
@@ -55,7 +64,7 @@ def test_apply_says_it_before_anything_is_planned_on_the_cloud(
     # same on a machine without it, and do not judge how the run ends.
     monkeypatch.setattr(runner, "tofu_path", lambda: "/usr/bin/tofu")
     monkeypatch.setattr(runner, "require_tofu_version", lambda: None)
-    contract = _contract(computeClass="transform-small")
+    contract = _script(computeClass="transform-small")
     _code, out = _run(
         tmp_path, monkeypatch, capsys, contract, "apply", "--mode", "dry-run", "--yes"
     )
