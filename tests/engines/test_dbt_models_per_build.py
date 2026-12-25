@@ -267,7 +267,7 @@ def test_the_command_names_it_and_leaves_it(
     printed = capsys.readouterr()
     said = "".join((printed.out + printed.err).split())
     assert "Warning:anearlierrungenerated" in said
-    assert "models/marts/returns.sql,foranexposethisprojectdoesnotwrite" in said
+    assert "models/marts/returns.sql.Thisrundidnotwriteit" in said
     assert (tmp_path / "out" / "models" / "marts" / "returns.sql").is_file()
 
 

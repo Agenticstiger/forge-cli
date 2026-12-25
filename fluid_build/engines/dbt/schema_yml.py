@@ -694,11 +694,12 @@ _GUARD_MACRO = """\
 {#- Written by forge: a model that builds the table its contract binding declares stops when a
     part of that name, as dbt fills it in, is a different object quoted and unquoted. The module
     creates the name quoted, and dbt writes it unquoted, which Snowflake reads in upper case, so
-    dbt would build another table, without the table's grants and policies. -#}
+    dbt would build another table, without the table's grants and policies. While dbt parses a
+    model, the relation has the model's own name and not the alias yet: nothing is checked then. -#}
 {% macro fluid_check_declared_relation(relation) -%}
     {%- set parts = [('database', relation.database), ('schema', relation.schema),
                      ('table', relation.identifier)] -%}
-    {%- for part, name in parts -%}
+    {%- for part, name in (parts if execute else []) -%}
         {%- if name is none or not modules.re.fullmatch('[A-Z_][A-Z0-9_$]*', name) -%}
             {{ exceptions.raise_compiler_error(
                 "The " ~ part ~ " of this model's relation, as dbt fills it in, is a different "
