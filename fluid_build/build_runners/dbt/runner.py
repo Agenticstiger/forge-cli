@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import contextvars
 import functools
 import json
 import logging
@@ -37,6 +38,7 @@ import yaml
 
 from fluid_build._console import cprint, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
+from fluid_build._gcp_project import DBT_PROJECT_ENV, PROJECT_ENV
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
     is_continuous_build,
@@ -60,6 +62,7 @@ from .profiles import (
     _load_dbt_project_config,
     _resolve_dbt_profile_name,
     _resolve_dbt_target_name,
+    bigquery_project_of_the_run,
     resolve_dbt_profiles_dir,
 )
 
@@ -99,6 +102,9 @@ DBT_ENV_EXACT_KEYS = frozenset(
         "PGSSLCERT",
         "PGSSLKEY",
         "PGSSLROOTCERT",
+        # The BigQuery project of a generated profiles.yml; GOOGLE_* and GCP_* go by prefix
+        *PROJECT_ENV,
+        DBT_PROJECT_ENV,
         # dbt in the container would otherwise load the mounted project's
         # .env, which the CLI read through credentials.protected_env
         "PYTHON_DOTENV_DISABLED",
@@ -627,6 +633,18 @@ def _env_is_user_forwarded(key: str, patterns: List[str]) -> bool:
     return False
 
 
+#: The BigQuery project of the dbt run that is being started, for dbt alone: a Python build beside
+#: it does not see it (:func:`_hand_over_project`).
+_RUN_PROJECT: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "fluid_dbt_run_project", default=None
+)
+
+
+def _run_project_env() -> Dict[str, str]:
+    project = _RUN_PROJECT.get()
+    return {DBT_PROJECT_ENV: project} if project else {}
+
+
 def _collect_dbt_container_env() -> Dict[str, str]:
     """The variables the dbt container inherits (``docker run -e NAME``).
 
@@ -652,7 +670,7 @@ def _collect_dbt_container_env() -> Dict[str, str]:
             env_vars[key] = value
     for key, value in project_exports().items():
         env_vars.setdefault(key, value)
-    return env_vars
+    return {**env_vars, **_run_project_env()}
 
 
 def _rewrite_dbt_args_for_container(
@@ -951,7 +969,7 @@ def _host_env() -> Dict[str, str]:
     switch (:mod:`fluid_build.providers._snowflake_sign_in`)."""
     from fluid_build.providers._snowflake_sign_in import child_environment
 
-    return dict(child_environment(dict(os.environ)))
+    return {**child_environment(dict(os.environ)), **_run_project_env()}
 
 
 def _build_containerized_dbt_command(
@@ -1582,6 +1600,38 @@ def _contract_of_build(contract_dir: Path, build: Dict[str, Any]) -> Optional[Di
     return found[0] if found else None
 
 
+def _hand_over_project(
+    build: Dict[str, Any],
+    profiles_dir: Path,
+    project_config: Dict[str, Any],
+    contract: Optional[Mapping[str, Any]],
+) -> None:
+    """Give dbt the BigQuery project of this run (:data:`_RUN_PROJECT`), when the profile it uses
+    asks for it.
+
+    The profiles.yml of a generated project is written once, and the contract that is applied may
+    name another project with its ``--env`` overlay. Refused where nothing tells the project: the
+    file would fall back to the one it was written with. A variable the operator set tells it."""
+    _RUN_PROJECT.set(None)
+    props = build.get("properties") or {}
+    output = _profile_output(
+        profiles_dir,
+        _resolve_dbt_profile_name(props, project_config),
+        props.get("target") or os.getenv("DBT_TARGET"),
+    )
+    read = output.get("project")
+    if not output:  # a templated target, for example
+        with contextlib.suppress(OSError, ValueError):
+            read = (profiles_dir / "profiles.yml").read_text(encoding="utf-8")
+    if contract is None or DBT_PROJECT_ENV not in str(read):
+        return
+    try:
+        _RUN_PROJECT.set(bigquery_project_of_the_run(build, contract))
+    except DbtProfileError:
+        if not os.environ.get(DBT_PROJECT_ENV):
+            raise
+
+
 def execute_dbt_build(
     build: Dict[str, Any],
     project_dir: Path,
@@ -1645,6 +1695,10 @@ def execute_dbt_build(
             run=DbtRun(
                 lambda: _dbt_runs_in_container(build), prepare=not dry_run, contract=contract
             ),
+        )
+        # dbt runs in the folder of the contract, where a relative DBT_PROFILES_DIR starts
+        _hand_over_project(
+            build, contract_dir / (profiles_dir or project_dir), project_config, contract
         )
     except (DbtProfileError, EnvTemplateError) as exc:
         # Refused before the profile is written, and before dbt starts.

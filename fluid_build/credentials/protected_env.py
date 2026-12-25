@@ -1182,7 +1182,9 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_MCP_AUTH_TOKEN",
         "FLUID_OPENLINEAGE_API_KEY",
         # targets the contract or the operator's credentials already decide
-        # (FLUID_SOURCE_*: env_var() defaults in generated dbt sources.yml)
+        # (FLUID_SOURCE_*: env_var() defaults in generated dbt sources.yml; FLUID_DBT_PROJECT:
+        # the same in its profiles.yml, and fluid apply sets it itself)
+        "FLUID_DBT_PROJECT",
         "FLUID_SOURCE_DATABASE",
         "FLUID_SOURCE_SCHEMA",
         "FLUID_ATHENA_WORKGROUP",

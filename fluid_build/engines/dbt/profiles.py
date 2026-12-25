@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import yaml
 
+from fluid_build._gcp_project import DBT_PROJECT_ENV, PROJECT_ENV, TOFU_PROJECT_ENV
 from fluid_build.util.dbt_jinja import inert
 
 from .project_yml import _sanitize_project_name
@@ -29,6 +31,8 @@ _logger = logging.getLogger(__name__)
 _ENV_VAR_JINJA_RE = re.compile(
     r"\{\{\s*env_var\(\s*'([A-Za-z_][A-Za-z0-9_]*)'\s*(?:,\s*'[^'{}%#$\\]*'\s*)?\)\s*\}\}"
 )
+#: The default of such a call.
+_ENV_VAR_DEFAULT_RE = re.compile(r",\s*'([^']*)'\s*\)")
 #: Left over once the allowed calls are taken out, any of these is Jinja the
 #: allowlist did not match: an opening one starts code, a closing one ends a
 #: call that ran on past where the pattern ended it.
@@ -69,6 +73,9 @@ def generate_profiles(
             contract, build, platform="databricks" if platform == "databricks" else None
         ),
         catalog_expr=resolve_catalog_expr(contract, build),
+        project_expr=(
+            resolve_project_expr(contract, build) if platform in ("gcp", "bigquery") else None
+        ),
     )
     if not profile:
         return None
@@ -125,6 +132,60 @@ def resolve_catalog_expr(
     creates the schema. Placeholders translate as in :func:`resolve_schema_expr`.
     """
     return _declared_expr(contract, build, ("catalog",), ("database",), platform="databricks")
+
+
+def _env_vars(names: Iterable[str]) -> List[str]:
+    """Each as dbt reads it, empty where it is not set. dbt takes a variable that is set but empty
+    as set and forge does not, so they are joined with ``or``, not nested as defaults."""
+    return [f"env_var('{name}', '')" for name in names]
+
+
+def _jinja_value(expr: str) -> str:
+    """``expr``, text with ``env_var`` calls (:func:`contract_jinja`), as one Jinja expression."""
+    parts, end = [], 0
+    for call in _ENV_VAR_JINJA_RE.finditer(expr):
+        parts += [repr(expr[end : call.start()])] if expr[end : call.start()] else []
+        parts.append(call.group(0).strip("{} "))
+        end = call.end()
+    parts += [repr(expr[end:])] if expr[end:] else []
+    return " ~ ".join(parts) if len(parts) == 1 else f"({' ~ '.join(parts)})"
+
+
+def resolve_project_expr(contract: Dict[str, Any], build: Dict[str, Any]) -> str:
+    """The BigQuery project, chosen as the dbt runner chooses it for a run without a
+    profiles.yml (``build_runners/dbt/profiles.py``, ``_bigquery_project``): the build's
+    ``resources.project``, else the one project its BigQuery tables are in, else the environment.
+
+    The contract may name another project with an ``--env`` overlay, and this file is written
+    once. So ``fluid apply`` hands dbt the project of its run, which comes first."""
+    from fluid_build.iac.providers.gcp import BIGQUERY_TABLE, BIGQUERY_VIEW, resolve_gcp_target
+    from fluid_build.util.contract import get_expose_id
+
+    exposes = [
+        expose
+        for expose in contract.get("exposes") or []
+        if isinstance(expose, dict) and isinstance(expose.get("binding"), dict)
+    ]
+    outputs = build.get("outputs") or []
+    projects = {
+        _contract_expr((expose["binding"].get("location") or {}).get("project"))
+        for expose in [e for e in exposes if get_expose_id(e) in outputs] or exposes
+        if resolve_gcp_target(expose["binding"]) in (BIGQUERY_TABLE, BIGQUERY_VIEW)
+    }
+    named = sorted(project for project in projects if project)
+    declared = _declared_expr({}, build, ("project",), ())
+    if declared:
+        choice = [_jinja_value(declared)]
+    elif len(named) == 1:
+        # OpenTofu creates a table without a project in that of its own variables.
+        choice = [
+            *(_env_vars(TOFU_PROJECT_ENV) if None in projects else ()),
+            _jinja_value(named[0]),
+        ]
+    else:
+        # The last one has no default, so that dbt names it when none is set.
+        choice = [*_env_vars((*PROJECT_ENV, "GCP_PROJECT")), "env_var('GOOGLE_CLOUD_PROJECT')"]
+    return "{{ " + " or ".join([*_env_vars((DBT_PROJECT_ENV,)), *choice]) + " }}"
 
 
 def _declared_expr(
@@ -184,6 +245,23 @@ def contract_jinja(value: Any) -> Tuple[Optional[str], Optional[str]]:
     return emitted, None
 
 
+def filled_in(value: str) -> Optional[str]:
+    """``value`` with its variables read from this environment, as dbt would read them from the
+    text :func:`contract_jinja` writes, or ``None`` when it may not be written or one is not set."""
+    emitted, _why = contract_jinja(value)
+    missing = []
+
+    def read(call: "re.Match[str]") -> str:
+        default = _ENV_VAR_DEFAULT_RE.search(call.group(0))
+        found = os.environ.get(call.group(1)) or (default.group(1) if default else "")
+        if not found:
+            missing.append(call.group(1))
+        return found
+
+    text = _ENV_VAR_JINJA_RE.sub(read, emitted) if emitted else None
+    return None if missing else text
+
+
 def _contract_expr(value: Any) -> Optional[str]:
     """``value`` as profiles.yml Jinja (:func:`contract_jinja`), or ``None`` when it may not
     go there. A refused value is not used, the caller falls back to its environment default,
@@ -201,6 +279,7 @@ def _profile_for_platform(
     output_dir: Optional[Path] = None,
     schema_expr: Optional[str] = None,
     catalog_expr: Optional[str] = None,
+    project_expr: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a profiles.yml dict for the given platform."""
     lower = platform.lower()
@@ -213,7 +292,7 @@ def _profile_for_platform(
                     "dev": {
                         "type": "bigquery",
                         "method": "oauth",
-                        "project": "{{ env_var('GCP_PROJECT') }}",
+                        "project": project_expr or resolve_project_expr({}, {}),
                         "dataset": schema_expr or "analytics_dev",
                         "threads": 4,
                         "location": "US",
@@ -221,7 +300,7 @@ def _profile_for_platform(
                     "prod": {
                         "type": "bigquery",
                         "method": "oauth",
-                        "project": "{{ env_var('GCP_PROJECT') }}",
+                        "project": project_expr or resolve_project_expr({}, {}),
                         "dataset": schema_expr or "analytics",
                         "threads": 8,
                         "location": "US",
