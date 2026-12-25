@@ -13,7 +13,11 @@ role, reader grants for it and for another role). Then ``fluid preview create`` 
 * ``fluid preview sweep --expired`` drops an expired preview, refuses the look-alike once it has
   expired too, and leaves the preview that has not;
 * ``fluid preview destroy`` drops that preview from a project with no record of it, through the
-  live guard alone.
+  live guard alone, although a tag of it carries a masking policy of another database, which stops
+  a plain ``DROP DATABASE``; the sweep does the same.
+
+A second test asks what a role without the account's APPLY privileges may vouch for: it owns every
+table, and each one that carries a policy or a tag it cannot account for is held back.
 
 ``create`` runs once, because it reads every grant its role holds, and that takes minutes for a
 role that owns a lot. What it refuses before its first change (a role with account-level APPLY
@@ -32,6 +36,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -65,7 +70,7 @@ def preview_roles(sf_connection: Any) -> Iterator[Dict[str, str]]:
     """A reviewer, another reader and a role with no access, granted to the signed-in user, on
     a warehouse of their own; dropped after."""
     stem = f"{LIVE_NAMES.snowflake}_PRV"
-    roles = {kind: f"{stem}_{kind}" for kind in ("REVIEW", "OTHER", "NOBODY")}
+    roles = {kind: f"{stem}_{kind}" for kind in ("REVIEW", "OTHER", "NOBODY", "OWNER")}
     warehouse = f"{stem}_WH"
     cur = sf_connection.cursor()
     session_warehouse = cur.execute("SELECT CURRENT_WAREHOUSE()").fetchone()[0]
@@ -189,8 +194,55 @@ def _databases(cur: Any, name: str) -> List[Dict[str, Any]]:
     ]
 
 
+@pytest.fixture
+def governance(sf_connection: Any) -> Iterator[str]:
+    """Another database, ``ACCESS`` in it with a mask and a tag that carries it; dropped after,
+    once the mask is off every tag."""
+    name = f"{LIVE_NAMES.snowflake}_PRV_GOV"
+    cur = sf_connection.cursor()
+    try:
+        cur.execute(f"CREATE TRANSIENT DATABASE {_q(name)} DATA_RETENTION_TIME_IN_DAYS = 0")
+        cur.execute(f"CREATE SCHEMA {_q(name)}.ACCESS")
+        cur.execute(
+            f"CREATE MASKING POLICY {_q(name)}.ACCESS.M_BY_TAG AS (V VARCHAR) RETURNS VARCHAR -> 'x'"
+        )
+        cur.execute(f"CREATE TAG {_q(name)}.ACCESS.LEVEL")
+        cur.execute(
+            f"ALTER TAG {_q(name)}.ACCESS.LEVEL SET MASKING POLICY {_q(name)}.ACCESS.M_BY_TAG"
+        )
+        yield name
+    finally:
+        with contextlib.suppress(Exception):
+            cur.execute(f"DROP DATABASE IF EXISTS {_q(name)}")
+
+
+def _drop(cur: Any, name: str, gov: str) -> None:
+    """Teardown: drop ``name``, the masks of ``gov`` off its tags first."""
+    with contextlib.suppress(Exception):
+        cur.execute(f"SHOW TAGS IN DATABASE {_q(name)}")
+        cols = [d[0] for d in cur.description]
+        for row in [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]:
+            if row["database_name"] != name:
+                continue
+            tag = f"{_q(name)}.{_q(row['schema_name'])}.{_q(row['name'])}"
+            with contextlib.suppress(Exception):
+                cur.execute(f"ALTER TAG {tag} UNSET MASKING POLICY {_q(gov)}.ACCESS.M_BY_TAG")
+    if "__PR_" in name:
+        with contextlib.suppress(Exception):
+            cur.execute(f"DROP DATABASE IF EXISTS {_q(name)}")
+
+
+def _refused_drop(cur: Any, name: str) -> int:
+    """The number of Snowflake's error for a plain drop of ``name``."""
+    import snowflake.connector
+
+    with pytest.raises(snowflake.connector.errors.ProgrammingError) as refused:
+        cur.execute(f"DROP DATABASE {_q(name)}")
+    return int(refused.value.errno)
+
+
 def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
-    sf_connection, live_db, preview_roles, tmp_path: Path
+    sf_connection, live_db, preview_roles, governance, tmp_path: Path
 ) -> None:
     roles, warehouse = preview_roles, preview_roles["WAREHOUSE"]
     contract = _contract(live_db, roles["REVIEW"], roles["OTHER"])
@@ -211,6 +263,11 @@ def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
         for tag in _TAGS:
             allowed = " ALLOWED_VALUES 'true'" if tag == "FLUID_PREVIEW" else ""
             cur.execute(f"CREATE TAG IF NOT EXISTS {home}.{_q(tag)}{allowed}")
+        # A tag of the product that carries a mask of another database: the copy keeps both.
+        mask = f"{_q(governance)}.ACCESS.M_BY_TAG"
+        cur.execute(f"CREATE TAG {home}.LEVEL")
+        cur.execute(f"ALTER TAG {home}.LEVEL SET MASKING POLICY {mask}")
+        cur.execute(f"CREATE TABLE {home}.SHELVES (CODE VARCHAR WITH TAG ({home}.LEVEL = 'high'))")
         made = _fluid(
             tmp_path,
             "preview",
@@ -270,6 +327,9 @@ def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
             f"{home}.FLUID_PREVIEW = 'true', {home}.FLUID_PREVIEW_PR = '8', "
             f"{home}.FLUID_PREVIEW_SOURCE = '{live_db}', {home}.FLUID_PREVIEW_EXPIRES_AT = '{past}')"
         )
+        cur.execute(f"CREATE TAG {_q(expired)}.PUBLIC.LEVEL")
+        cur.execute(f"ALTER TAG {_q(expired)}.PUBLIC.LEVEL SET MASKING POLICY {mask}")
+        assert _refused_drop(cur, expired) == 391847
         cur.execute(
             f"ALTER DATABASE {_q(look_alike)} SET TAG {home}.FLUID_PREVIEW_EXPIRES_AT = '{past}'"
         )
@@ -286,10 +346,155 @@ def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
 
         # As a CI job on a closed pull request does, from a checkout with no record: destroy
         # finds the preview through the contract and the live guard alone.
+        assert _refused_drop(cur, preview) == 391847
         shutil.rmtree(tmp_path / ".fluid" / "previews")
         _fluid(tmp_path, "preview", "destroy", "contract.fluid.yaml", "--pr", "7")
         assert _databases(cur, preview) == []
+        hangs = cur.execute(
+            f"SELECT POLICY_NAME FROM TABLE({_q(live_db)}.INFORMATION_SCHEMA.POLICY_REFERENCES("
+            f"REF_ENTITY_NAME => '{home}.LEVEL', REF_ENTITY_DOMAIN => 'tag'))"
+        ).fetchall()
+        assert hangs == [("M_BY_TAG",)], "the source's own tag lost its mask"
     finally:
-        for name in (preview, look_alike, expired):
+        for name in (preview, look_alike, expired, live_db):
+            _drop(cur, name, governance)
+
+
+class _Connection:
+    """The one method of forge's connection a preview session uses, over the connector's own."""
+
+    def __init__(self, conn: Any):
+        self._conn = conn
+
+    def execute(self, sql: str) -> List[Any]:
+        return self._conn.cursor().execute(sql).fetchall()
+
+
+#: The tables of the second test: what each carries, and whether its owner can vouch for it.
+_VOUCHED = {
+    "NOTHING": True,
+    "OF_THE_PRODUCT": True,
+    "MASKED": False,
+    "FILTERED": False,
+    "OWN_TAG": False,
+    "FAR_TAG": False,
+    "FAR_NAMESAKE": False,
+}
+
+
+def test_live_an_owner_vouches_only_for_what_it_can_account_for(
+    sf_connection, live_db, preview_roles, governance
+) -> None:
+    from fluid_build import preview_env as pe
+    from fluid_build.cli.preview import _SnowflakeSession
+    from fluid_build.providers.snowflake import preview as sp
+
+    owner, warehouse = preview_roles["OWNER"], preview_roles["WAREHOUSE"]
+    preview = f"{live_db}__PR_7"
+    cur = sf_connection.cursor()
+    me = cur.execute("SELECT CURRENT_ROLE()").fetchone()[0]
+    home, gov = f"{_q(live_db)}.{_SCHEMA}", f"{_q(governance)}.ACCESS"
+
+    def run(*statements: str) -> None:
+        for statement in statements:
+            cur.execute(statement)
+
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    record = pe.PreviewRecord(
+        pr=7,
+        from_env=None,
+        contract_id="library.loans.preview",
+        created_at=now,
+        expires_at=now + timedelta(hours=1),
+        at=None,
+        role=owner,
+        reviewer_roles=(),
+        tag_home=(live_db, _SCHEMA),
+        databases=(pe.PreviewDatabase(live_db, preview, (_SCHEMA,)),),
+        privacy="pending",
+    )
+
+    def parity(role: str) -> "sp.Parity":
+        """What create reads of the two databases, as ``role`` alone."""
+        import snowflake.connector
+
+        conn = snowflake.connector.connect(**connect_kwargs(os.environ))
+        try:
+            session = _SnowflakeSession(_Connection(conn))
+            session.execute(f"USE ROLE {_q(role)}")
+            session.execute(f"USE WAREHOUSE {_q(warehouse)}")
+            sp.begin(session)
+            running = sp.role_closure(session, role)
+            check = sp._TagCheck.of(running, record)
+            assert check.own is not None, f"{role} holds the account's APPLY privileges"
+            return sp.parity_of(session, live_db, preview, (_SCHEMA,), running, check)
+        finally:
+            conn.close()
+
+    try:
+        run(
+            f"GRANT ROLE {_q(owner)} TO ROLE {_q(me)}",
+            f"CREATE TRANSIENT DATABASE IF NOT EXISTS {_q(live_db)} DATA_RETENTION_TIME_IN_DAYS = 0",
+            f"CREATE SCHEMA {home}",
+            f"CREATE ROW ACCESS POLICY {gov}.R AS (V VARCHAR) RETURNS BOOLEAN -> TRUE",
+            f"CREATE TAG {gov}.FLUID_PRODUCT_ID",
+            f"CREATE TAG {home}.FLUID_PRODUCT_ID",
+            f"CREATE TAG {home}.LEVEL",
+            *(f"CREATE TABLE {home}.{table} (A VARCHAR)" for table in _VOUCHED),
+            f"CREATE VIEW {home}.OVER_NOTHING AS SELECT A FROM {home}.NOTHING",
+            f"ALTER TABLE {home}.MASKED MODIFY COLUMN A SET MASKING POLICY {gov}.M_BY_TAG",
+            f"ALTER TABLE {home}.FILTERED ADD ROW ACCESS POLICY {gov}.R ON (A)",
+            f"ALTER TABLE {home}.OF_THE_PRODUCT SET TAG {home}.FLUID_PRODUCT_ID = 'loans'",
+            f"ALTER TABLE {home}.OWN_TAG MODIFY COLUMN A SET TAG {home}.LEVEL = 'high'",
+            f"ALTER TABLE {home}.FAR_TAG MODIFY COLUMN A SET TAG {gov}.LEVEL = 'high'",
+            f"ALTER TABLE {home}.FAR_NAMESAKE SET TAG {gov}.FLUID_PRODUCT_ID = 'loans'",
+            f"CREATE TRANSIENT DATABASE {_q(preview)} DATA_RETENTION_TIME_IN_DAYS = 0",
+            f"CREATE SCHEMA {_q(preview)}.{_SCHEMA} CLONE {home}",
+        )
+        for database in (live_db, preview):
+            schema = f"{_q(database)}.{_SCHEMA}"
+            run(
+                f"GRANT OWNERSHIP ON ALL TABLES IN SCHEMA {schema} TO ROLE {_q(owner)}",
+                f"GRANT OWNERSHIP ON ALL VIEWS IN SCHEMA {schema} TO ROLE {_q(owner)}",
+                f"GRANT OWNERSHIP ON SCHEMA {schema} TO ROLE {_q(owner)}",
+                f"GRANT OWNERSHIP ON DATABASE {_q(database)} TO ROLE {_q(owner)}",
+            )
+        held = {(_SCHEMA, table) for table, passes in _VOUCHED.items() if not passes}
+
+        def far(verb: str) -> None:
+            to = "TO" if verb == "GRANT" else "FROM"
+            run(
+                f"{verb} USAGE ON DATABASE {_q(governance)} {to} ROLE {_q(owner)}",
+                f"{verb} USAGE ON SCHEMA {gov} {to} ROLE {_q(owner)}",
+            )
+
+        # With and without USAGE where the policies are: a tag shows its name, or does not.
+        for verb in ("GRANT", "REVOKE"):
+            far(verb)
+            seen = parity(owner)
+            print(verb, dict(seen.failing), dict(seen.schemas), seen.database)
+            assert set(seen.failing) == held, (verb, seen.failing)
+            assert not seen.schemas and seen.database is None, (verb, seen)
+
+        run(
+            *(
+                f"ALTER SCHEMA {_q(d)}.{_SCHEMA} SET TAG {gov}.LEVEL = 'high'"
+                for d in (live_db, preview)
+            )
+        )
+        for verb in ("GRANT", "REVOKE"):
+            far(verb)
+            seen = parity(owner)
+            print(verb, "schema", dict(seen.schemas))
+            assert set(seen.schemas) == {_SCHEMA}, (verb, seen)
+        run(f"ALTER DATABASE {_q(live_db)} SET TAG {gov}.LEVEL = 'high'")
+        for verb in ("GRANT", "REVOKE"):
+            far(verb)
+            seen = parity(owner)
+            print(verb, "database", seen.database)
+            assert seen.database is not None, (verb, seen)
+    finally:
+        # The tags of ``governance`` go with it; its own drop needs no reference to be left.
+        for name in (preview, live_db):
             with contextlib.suppress(Exception):
                 cur.execute(f"DROP DATABASE IF EXISTS {_q(name)}")

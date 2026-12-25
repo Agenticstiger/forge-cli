@@ -183,8 +183,7 @@ def _read(text: str) -> Optional[_Text]:
 
 def _unknown_call(text: _Text) -> Optional[str]:
     """The first name called in ``text`` that is not a Snowflake function forge knows."""
-    from sqlglot import exp
-    from sqlglot.tokens import TokenType
+    from sqlglot import TokenType, exp
 
     for node in text.query.find_all(exp.Anonymous):
         if node.name.upper() not in _FUNCTIONS:
@@ -216,7 +215,7 @@ def _unknown_call(text: _Text) -> Optional[str]:
 
 def _word_of(text: _Text, words: "frozenset[str]") -> Optional[str]:
     """The first of ``words`` in ``text``, called or not, outside a string."""
-    from sqlglot.tokens import TokenType
+    from sqlglot import TokenType
 
     for token in text.tokens:
         if token.token_type is not TokenType.STRING and str(token.text).upper() in words:
@@ -322,7 +321,7 @@ def query_of_view(text: str) -> Optional[str]:
     for a text that is not one: it is empty for a role that may not see it."""
     try:
         import sqlglot
-        from sqlglot.tokens import TokenType
+        from sqlglot import TokenType
 
         tokens = sqlglot.tokenize(text, read="snowflake")
     except Exception:  # noqa: BLE001 - a text nobody can cut into words is not read either
@@ -359,3 +358,32 @@ def why_view_held_back(text: str) -> Optional[str]:
     if any(t.db.upper() == "INFORMATION_SCHEMA" for t in read.query.find_all(exp.Table)):
         return "reads INFORMATION_SCHEMA, whose answer can differ in the preview"
     return None
+
+
+#: What GET_DDL writes in place of a policy or a tag the role may not see: ``#UNKNOWN_POLICY``,
+#: ``#UNKNOWN_TAG='#UNKNOWN_VALUE'``
+#: (https://docs.snowflake.com/en/sql-reference/functions/get_ddl#usage-notes), in lower case
+#: where it was measured. Any other word that starts like them counts too.
+_HIDDEN = "#unknown_"
+
+
+def why_hidden(ddl: str) -> Optional[str]:
+    """Why the ``GET_DDL`` of a table or view leaves its policies open, or ``None``."""
+    if not ddl.strip():
+        return "its definition, or that of its source, cannot be read by the running role"
+    if _HIDDEN in ddl.lower():
+        return "it or its source carries a policy or a tag the running role may not see"
+    return None
+
+
+def container_hides(ddl: str, kind: str) -> bool:
+    """Whether the ``GET_DDL`` of a schema or database (``kind``) hides a tag set on it, or says
+    nothing. It holds every object inside as well, so only the statements that make or alter the
+    container itself count."""
+    statements = re.finditer(
+        rf"\b(?:alter|create(?:\s+or\s+replace)?(?:\s+transient)?)\s+{kind}\b"
+        r"(?:(?!^\s*create\b).)*",  # up to the next statement that makes something
+        ddl,
+        re.IGNORECASE | re.DOTALL | re.MULTILINE,
+    )
+    return not ddl.strip() or any(_HIDDEN in s.group().lower() for s in statements)

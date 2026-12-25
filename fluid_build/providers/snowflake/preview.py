@@ -10,23 +10,24 @@ creates it, then a zero-copy clone of each schema the contract binds
 database roles out: the new database and schemas carry only their owner's grants, so no role
 but the running one can read the preview from the moment it exists.
 
-The clone copies the grants on tables, views and other objects to the roles that hold them
-on the source. The privacy step revokes every privilege on the preview's tables and views
-from every role, every grant on the preview database and its schemas, and every grant any
-reviewer role (or a role it holds, a database role it holds, or PUBLIC) holds on any preview
-object. It then reads all three again and stops unless none is left and the running role sees
-the ownership of everything. A grant some other role keeps on a function or a stage of the
-copy stays, and opens nothing: no role but the owner and the reviewers holds USAGE on the
-preview. A reviewer role (``--reviewer-role``) then gets USAGE on the database and its schemas
-and SELECT on the objects whose source it can already read, when the copy carries the policies
-of its source, no policy or view of it may answer differently there (:mod:`.preview_policies`),
-and the running role owns both. A
-column restriction masks or filters only the roles it names, so SELECT on an object whose source
-a role cannot read would show it the clear values. Once create has made
-its first change, any failure revokes again what the preview carries, USAGE on its databases
-and schemas first, reads it back, and leaves a record that says the privacy step failed. The
-error says that only the running role can read the preview when that read finds no grant, and
-otherwise which preview a role may still read.
+The clone copies the grants on tables, views and other objects to the roles that hold them on
+the source. The privacy step revokes every privilege on the preview's tables and views from
+every role, every grant on the preview database and its schemas, and every grant any reviewer
+role (or a role it holds, a database role it holds, or PUBLIC) holds on any preview object. It
+then reads all three again and stops unless none is left and the running role sees the
+ownership of everything. A grant some other role keeps on a function or a stage of the copy
+stays. It opens nothing by itself: no role but the owner and the reviewers holds USAGE on the
+preview. A user who holds that role and a reviewer role can use the object there. A reviewer
+role (``--reviewer-role``) then gets USAGE on the database and its schemas and SELECT on the
+objects whose source it can already read, when the copy carries the policies of its source, no
+policy or view of it may answer differently there (:mod:`.preview_policies`), the running role
+owns both, and nothing says that it does not see every policy (:func:`parity_of`). A column
+restriction masks or filters only the roles it names, so SELECT on an object whose source a
+role cannot read would show it the clear values. Once create has made its first change, any
+failure revokes again what the preview carries, USAGE on its databases and schemas first,
+reads it back, and leaves a record that says the privacy step failed. The error says that only
+the running role can read the preview when that read finds no grant, and otherwise which
+preview a role may still read.
 
 Masking and row access policies, and the tags forge sets, are cloned with their schema and
 stay enforced; a policy in another database stays a reference to the original. Tasks are
@@ -41,7 +42,10 @@ A preview database is dropped only when all four parts of the guard hold, read l
 before the ``DROP``: its ``FLUID_PREVIEW`` tag (in the product's tag home) is ``true`` and its
 ``FLUID_PREVIEW_PR`` and ``FLUID_PREVIEW_SOURCE`` tags name it; its name is
 ``<SOURCE>__PR_<number>`` for a source of this contract; it is TRANSIENT; and it is no source
-database. ``DROP DATABASE`` of such a database is the only drop this module issues.
+database. ``DROP DATABASE`` of such a database is the only drop this module issues. When a tag of
+the preview carries a masking policy of another database, Snowflake refuses that drop: every grant
+on the preview database goes first, then the policy comes off the preview's own tag, and the guard is read
+again (:func:`_free_tags`).
 """
 
 from __future__ import annotations
@@ -71,6 +75,8 @@ from typing import (
 from fluid_build import preview_env as pe
 from fluid_build.providers._sql_safety import quote_string_literal
 
+from .preview_policies import container_hides
+
 PREVIEW_TAG = "FLUID_PREVIEW"
 PR_TAG = "FLUID_PREVIEW_PR"
 SOURCE_TAG = "FLUID_PREVIEW_SOURCE"
@@ -80,9 +86,11 @@ PREVIEW_TAGS = (PREVIEW_TAG, PR_TAG, SOURCE_TAG, EXPIRES_TAG)
 #: Roles a preview is never made by, held directly or through the role hierarchy.
 REFUSED_ROLES = ("ACCOUNTADMIN", "ORGADMIN", "SECURITYADMIN")
 
+#: Account privileges that show a role every masking and row access policy.
+POLICY_PRIVILEGES = ("APPLY MASKING POLICY", "APPLY ROW ACCESS POLICY")
 #: Account privileges that let a role unset a policy, or a tag a tag-based policy hangs on, on a
 #: table it cannot read: refused unless ``--allow-governance-role``.
-GOVERNANCE_PRIVILEGES = ("APPLY MASKING POLICY", "APPLY ROW ACCESS POLICY", "APPLY TAG")
+GOVERNANCE_PRIVILEGES = (*POLICY_PRIVILEGES, "APPLY TAG")
 
 #: The most roles the role-hierarchy walk visits before it stops (and fails closed).
 _MAX_ROLES = 500
@@ -535,6 +543,8 @@ _KINDS = {
 #: The kinds a reviewer may be given SELECT on.
 _READABLE = ("TABLE", "VIEW", "MATERIALIZED VIEW")
 _VIEWS = ("VIEW", "MATERIALIZED VIEW")
+#: What GET_DDL calls a kind it does not call TABLE.
+_DEFINED_AS = {"VIEW": "VIEW", "MATERIALIZED VIEW": "VIEW", "EVENT TABLE": "EVENT_TABLE"}
 
 
 @dataclass(frozen=True)
@@ -772,20 +782,122 @@ def _policies(
     return out
 
 
+#: A tag: its database, schema and name, as Snowflake keeps them.
+TagName = Tuple[str, str, str]
+
+
+def _tag_name(row: Mapping[str, Any]) -> TagName:
+    database, schema, name = (
+        str(row.get(k) or "") for k in ("tag_database", "tag_schema", "tag_name")
+    )
+    return database, schema, name
+
+
 def _container_tags(
     session: Session, database: str, name: str, domain: str
-) -> Set[Tuple[str, str]]:
+) -> Set[Tuple[TagName, str]]:
     """``(tag, value)`` set on database or schema ``name`` itself (forge's preview tags left out)."""
     rows = session.query(
-        "SELECT TAG_NAME, TAG_VALUE, LEVEL FROM TABLE("
+        "SELECT TAG_DATABASE, TAG_SCHEMA, TAG_NAME, TAG_VALUE, LEVEL FROM TABLE("
         f"{q(database)}.INFORMATION_SCHEMA.TAG_REFERENCES({lit(name)}, {lit(domain)}))"
     )
     return {
-        (str(r.get("tag_name") or ""), str(r.get("tag_value") or ""))
+        (_tag_name(r), str(r.get("tag_value") or ""))
         for r in rows
         if str(r.get("level") or "").upper() == domain.upper()
         and str(r.get("tag_name")) not in PREVIEW_TAGS
     }
+
+
+def _object_tags(session: Session, database: str, schema: str, name: str) -> Set[TagName]:
+    """The tags on a table or view and on its columns, inherited ones included."""
+    full, functions = lit(_fqn(database, schema, name)), f"{q(database)}.INFORMATION_SCHEMA"
+    rows = session.query(
+        " UNION ".join(
+            f"SELECT TAG_DATABASE, TAG_SCHEMA, TAG_NAME FROM TABLE({functions}.{read}({full}, 'table'))"
+            for read in ("TAG_REFERENCES", "TAG_REFERENCES_ALL_COLUMNS")
+        )
+    )
+    return {_tag_name(r) for r in rows}
+
+
+def _ddl(session: Session, kind: str, *name: str) -> str:
+    """The definition of an object as the running role sees it; empty when it cannot be read."""
+    try:
+        rows = session.query(f"SELECT GET_DDL({lit(kind)}, {lit(_fqn(*name))}) AS DDL")
+    except Exception:  # noqa: BLE001 - no definition holds SELECT back, whatever the cause
+        return ""
+    return str(rows[0].get("ddl") or "") if rows else ""
+
+
+def _held_on_account(running: RoleClosure) -> Set[str]:
+    return {
+        str(g.get("privilege") or "").upper()
+        for g in running.grants
+        if str(g.get("granted_on") or "").upper() == "ACCOUNT"
+    }
+
+
+def _sees_every_policy(running: RoleClosure) -> bool:
+    """Whether POLICY_REFERENCES leaves nothing out for the running role: it lists every masking
+    policy to a role with APPLY MASKING POLICY on the account, those that hang on a tag included,
+    and every row access policy to one with APPLY ROW ACCESS POLICY."""
+    return _held_on_account(running).issuperset(POLICY_PRIVILEGES)
+
+
+@dataclass(frozen=True)
+class _TagCheck:
+    """Which tags of a source and its copy the running role can account for.
+
+    A masking policy that hangs on a tag shows itself to no role without the account's APPLY
+    privileges: not in POLICY_REFERENCES, nor in the definition of the table or the tag. Such a
+    role vouches only for the tags forge sets to say whose an object is, in the product's tag home
+    or, on the copy, in the clone of it. ``own`` is ``None`` for a role that sees every policy."""
+
+    own: Optional[Mapping[str, FrozenSet[TagName]]]  #: by database, each source and each preview
+
+    @classmethod
+    def of(cls, running: RoleClosure, record: pe.PreviewRecord) -> "_TagCheck":
+        from fluid_build.iac.providers.snowflake_tags import attribution_tag_names
+
+        if _sees_every_policy(running):
+            return cls(None)
+        names = {*attribution_tag_names(), *PREVIEW_TAGS}
+        database, schema = record.tag_home
+        here = frozenset((database, schema, n) for n in names)
+        cloned = frozenset(
+            (d.preview, schema, n)
+            for d in record.databases
+            if d.source == database and schema in d.schemas
+            for n in names
+        )
+        return cls(
+            {
+                **{d.source: here for d in record.databases},
+                **{d.preview: here | cloned for d in record.databases},
+            }
+        )
+
+    def why(self, database: str, tags: Iterable[TagName]) -> Optional[str]:
+        """Why ``tags``, found on something of ``database``, leave its policies open, or ``None``."""
+        others = sorted(set(tags) - self.own[database]) if self.own is not None else []
+        if not others:
+            return None
+        return (
+            f"it or its source carries the tag {'.'.join(others[0])}, and the running role cannot "
+            "tell whether a masking policy hangs on it"
+        )
+
+    def why_object(self, session: Session, database: str, schema: str, name: str) -> Optional[str]:
+        """:meth:`why` for a table or view of ``database``; ``None`` without a read when the
+        running role sees every policy."""
+        if self.own is None:
+            return None
+        try:
+            tags = _object_tags(session, database, schema, name)
+        except Exception:  # noqa: BLE001 - tags nobody read are not vouched for
+            return "its tags, or those of its source, cannot be read by the running role"
+        return self.why(database, tags)
 
 
 @dataclass(frozen=True)
@@ -794,14 +906,14 @@ class Parity:
     every cloned schema, whatever a reviewer can read."""
 
     failing: Mapping[Tuple[str, str], str]  #: (schema, name) of each object held back: why
-    tag_drift: FrozenSet[str]
-    database_tags: bool
+    schemas: Mapping[str, str]  #: each schema held back as a whole: why
+    database: Optional[str]  #: why every object is held back, if it is
 
     @property
     def views_blocked(self) -> bool:
         """A view of the preview gets SELECT only when every copy matches: each object's
         policies, each schema's tags, and a source database that carries no tags of its own."""
-        return bool(self.failing) or bool(self.tag_drift) or self.database_tags
+        return bool(self.failing) or bool(self.schemas) or self.database is not None
 
 
 def _not_owned(
@@ -844,8 +956,44 @@ def _why_policies_differ(
     return None
 
 
+def _why_database_open(session: Session, database: str) -> Optional[str]:
+    """Why nothing of the source ``database`` is given: it carries a tag, seen or hidden, that a
+    clone of its schemas does not inherit."""
+    if _container_tags(session, database, database, "database"):
+        return "the source database carries tags of its own"
+    if container_hides(_ddl(session, "DATABASE", database), "DATABASE"):
+        return "the running role cannot tell whether the source database carries tags of its own"
+    return None
+
+
+def _why_schema_open(
+    session: Session, database: str, preview: str, schema: str, check: _TagCheck
+) -> Optional[str]:
+    """Why nothing of ``schema`` is given: its tags differ from its source's, or are not all
+    accounted for."""
+    now, then = (
+        _container_tags(session, d, f"{d}.{schema}", "schema") for d in (database, preview)
+    )
+    if {(tag[2], value) for tag, value in now} != {(tag[2], value) for tag, value in then}:
+        return "the tags of its schema differ from the source's"
+    if any(
+        container_hides(_ddl(session, "SCHEMA", d, schema), "SCHEMA") for d in (database, preview)
+    ):
+        return "its schema, or that of its source, may carry a tag the running role may not see"
+    for side, tags in ((database, now), (preview, then)):
+        reason = check.why(side, (tag for tag, _value in tags))
+        if reason is not None:
+            return f"in its schema, {reason}"
+    return None
+
+
 def parity_of(
-    session: Session, database: str, preview: str, schemas: Sequence[str], running: RoleClosure
+    session: Session,
+    database: str,
+    preview: str,
+    schemas: Sequence[str],
+    running: RoleClosure,
+    check: _TagCheck,
 ) -> Parity:
     """The :class:`Parity` of ``preview`` against ``database``. A copy matches when
 
@@ -856,16 +1004,19 @@ def parity_of(
       removed on the source since the clone does not match;
     * none of them may answer differently there (:mod:`.preview_policies`), for example from a
       mapping table that is as old as the clone;
-    * a view has the text its source has now, and does not ask who is reading."""
-    from .preview_policies import query_of_view, why_view_held_back
+    * a view has the text its source has now, and does not ask who is reading.
 
-    database_tags = bool(_container_tags(session, database, database, "database"))
-    drift = frozenset(
-        s
+    POLICY_REFERENCES lists only the policies the running role may see and does not say that it
+    leaves one out. So an object also matches only when the definition of neither side hides a
+    policy or a tag (``GET_DDL``) and, for a role that does not see every policy, neither side
+    carries a tag but forge's own (:class:`_TagCheck`)."""
+    from .preview_policies import query_of_view, why_hidden, why_view_held_back
+
+    held_schemas = {
+        s: reason
         for s in schemas
-        if _container_tags(session, database, f"{database}.{s}", "schema")
-        != _container_tags(session, preview, f"{preview}.{s}", "schema")
-    )
+        if (reason := _why_schema_open(session, database, preview, s, check)) is not None
+    }
     objects = _objects(session, preview, schemas)
     not_ours = [_not_owned(session, d, schemas, running) for d in (database, preview)]
     texts = {
@@ -876,6 +1027,11 @@ def parity_of(
     def why(schema: str, name: str, kind: str) -> Optional[str]:
         if any(check(schema, name) for check in not_ours):
             return "create cannot confirm its policies: the running role does not own it and its source"
+        for side in (database, preview):
+            text = _ddl(session, _DEFINED_AS.get(kind, "TABLE"), side, schema, name)
+            reason = why_hidden(text) or check.why_object(session, side, schema, name)
+            if reason is not None:
+                return reason
         reason = _why_policies_differ(session, database, preview, schema, name, kind)
         if reason is not None or kind not in _VIEWS:
             return reason
@@ -886,7 +1042,7 @@ def parity_of(
         return None if reason is None else f"its text {reason}"
 
     failing = {(s, n): reason for s, n, k in objects if (reason := why(s, n, k)) is not None}
-    return Parity(failing, drift, database_tags)
+    return Parity(failing, held_schemas, _why_database_open(session, database))
 
 
 def reviewer_grants(
@@ -920,15 +1076,15 @@ def reviewer_grants(
     if not held(f"DATABASE {q(database)}", ("USAGE", "OWNERSHIP")):
         return out, held_back
     reachable = [s for s in schemas if held(f"SCHEMA {_fqn(database, s)}", ("USAGE", "OWNERSHIP"))]
-    if parity.database_tags:
+    if parity.database is not None:
         held_back.extend(
-            f"{preview}.{s}.{n} (the source database carries tags of its own)"
+            f"{preview}.{s}.{n} ({parity.database})"
             for s, n, _k in _objects(session, preview, reachable)
         )
         return out, sorted(set(held_back))
-    for schema in [s for s in reachable if s in parity.tag_drift]:
+    for schema in [s for s in reachable if s in parity.schemas]:
         held_back.extend(
-            f"{preview}.{s}.{n} (the tags of its schema differ from the source's)"
+            f"{preview}.{s}.{n} ({parity.schemas[schema]})"
             for s, n, _k in _objects(session, preview, [schema])
             if s == schema
         )
@@ -1143,6 +1299,49 @@ def left_behind_refusal(names: Sequence[str], pr: int) -> PreviewRefusal:
     )
 
 
+def _policies_on_tag(session: Session, tag: TagName) -> Set[TagName]:
+    """The masking policies that hang on ``tag``, as far as the running role may see them."""
+    try:
+        rows = session.query(
+            "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_NAME, POLICY_KIND "
+            f"FROM TABLE({q(tag[0])}.INFORMATION_SCHEMA.POLICY_REFERENCES("
+            f"REF_ENTITY_NAME => {lit(_fqn(*tag))}, REF_ENTITY_DOMAIN => 'tag'))"
+        )
+    except Exception:  # noqa: BLE001 - a policy that is not seen
+        return set()
+    return {
+        (str(r.get("policy_db")), str(r.get("policy_schema")), str(r.get("policy_name")))
+        for r in rows
+        if str(r.get("policy_kind") or "").upper() == "MASKING_POLICY" and r.get("policy_name")
+    }
+
+
+def _check_can_drop(session: Session, target: Target, running: RoleClosure) -> None:
+    """Refuse a preview that nobody could drop, as far as the running role can see it coming. A
+    cloned tag keeps its masking policy; one from outside the tag's own schema is not cloned with
+    it, and Snowflake drops no database whose tag carries a policy of another. The policy comes
+    off the copy's tag first (:func:`_free_tags`), which takes a role that owns the tag and holds
+    APPLY MASKING POLICY on the account."""
+    may_unset = "APPLY MASKING POLICY" in _held_on_account(running)
+    for source in target.schemas:
+        for row in session.query(f"SHOW TAGS IN SCHEMA {_fqn(source.database, source.schema)}"):
+            tag = (source.database, source.schema, str(row.get("name")))
+            far = sorted(p for p in _policies_on_tag(session, tag) if p[:2] != tag[:2])
+            if far and not (may_unset and _plain(row.get("owner")) in running.roles):
+                raise PreviewRefusal(
+                    "preview_could_not_be_dropped",
+                    f"The tag {'.'.join(tag)} carries the masking policy {'.'.join(far[0])}, which "
+                    "is not in the tag's schema. The preview's copy of the tag would carry it too, "
+                    "and Snowflake would then refuse to drop the preview.",
+                    [
+                        "Run as a role that owns the tag and holds APPLY MASKING POLICY on the "
+                        "account, with --allow-governance-role: destroy can then take the policy "
+                        "off the preview's copy of the tag.",
+                        "Or keep that tag in a schema the product does not bind.",
+                    ],
+                )
+
+
 def _reviewer_closures(session: Session, names: Sequence[str]) -> Tuple[RoleClosure, ...]:
     out: List[RoleClosure] = []
     for name in names:
@@ -1206,6 +1405,8 @@ def _check_before_change(
     _check_sources(session, target)
     _check_tags(session, target.tag_home)
     existing = _check_existing(session, target, options, previews)
+    if len(existing) < len(previews):
+        _check_can_drop(session, target, closure)
     present = {
         p: {_plain(r.get("name")) for r in session.query(f"SHOW SCHEMAS IN DATABASE {q(p)}")}
         for p in existing
@@ -1309,8 +1510,9 @@ def _grant_reviewers(
     granted: List[Tuple[str, str, str]] = []
     held_back: Dict[str, List[str]] = {}
     planned: Set[Tuple[str, str, str]] = set()
+    check = _TagCheck.of(running, record) if reviewers else _TagCheck(None)
     parities = {
-        d.preview: parity_of(session, d.source, d.preview, d.schemas, running)
+        d.preview: parity_of(session, d.source, d.preview, d.schemas, running, check)
         for d in record.databases
         if reviewers
     }
@@ -1526,10 +1728,17 @@ def held_back_line(record: pe.PreviewRecord) -> List[str]:
     if not held:
         return []
     more = f"; and {len(held) - 5} more" if len(held) > 5 else ""
+    way_out = (
+        f". Where the running role is the reason, run create as a role that also holds "
+        f"{' and '.join(POLICY_PRIVILEGES)} on the account and may use the schemas of the policies "
+        "and tags, with --allow-governance-role, or let reviewers read the source"
+        if any("the running role" in reason for reason in held)
+        else ""
+    )
     return [
         "No SELECT on objects of the preview that create cannot confirm to match their source, "
         "nor on the views of such a preview: "
-        f"{'; '.join(held[:5])}{more}"
+        f"{'; '.join(held[:5])}{more}{way_out}"
     ]
 
 
@@ -1660,19 +1869,104 @@ def guard_failures(
     return failed
 
 
+#: Snowflake's error for a drop of a database whose tag carries a policy of another database.
+_TAG_IN_USE = "391847"
+
+
+def _drop_blocked(preview: str, why: str, then: str) -> PreviewRefusal:
+    named = re.search(r"\bTag '([^']+)'", why)
+    shown = f"its tag {named.group(1)}" if named else "one of its tags"
+    return PreviewRefusal(
+        "preview_drop_blocked",
+        f"{preview} was not dropped: a masking policy of another database hangs on {shown}"
+        + then.replace("<tag>", named.group(1) if named else f"<tag of {preview}>"),
+    )
+
+
+def _run_as_owner(statements: str) -> str:
+    """What follows the tag's name when the running role cannot take the policy off."""
+    return (
+        ", and the running role cannot take it off. No role but the owner can read the preview now. "
+        "As a role that owns the tag and holds APPLY MASKING POLICY on the account, run: "
+        f"{statements}; then drop the preview again"
+    )
+
+
+_UNSET_BY_HAND = "ALTER TAG <tag> UNSET MASKING POLICY <policy>"
+
+
+def _free_tags(session: Session, preview: str, why: str) -> None:
+    """Take the masking policies of other databases off the tags of ``preview`` itself, so that it
+    can be dropped (``why`` is Snowflake's refusal). Every grant on the database goes first and is
+    read back: without the policy its tables show clear values, and no role but the owner reads
+    anything there without USAGE. A grant that stays, or a read that does not show who owns the
+    database and so may leave one out, keeps the policy on."""
+    on = ("DATABASE", q(preview))
+    left: List[str] = []
+    for grant in _shown_grants(session, *on)[0]:
+        try:
+            session.execute(grant.revoke())
+        except Exception:  # noqa: BLE001 - it counts as one that stays
+            left.append(grant.revoke())
+    still, unseen = _shown_grants(session, *on)
+    left += [grant.revoke() for grant in still]
+    if left or unseen:
+        why_on = f"run {left[0]} first" if left else "run as the role that owns the preview"
+        raise _drop_blocked(
+            preview, why, f". It stays on, because a role may still read the preview: {why_on}"
+        )
+    tags = [
+        (preview, str(r.get("schema_name")), str(r.get("name")))
+        for r in session.query(f"SHOW TAGS IN DATABASE {q(preview)}")
+        if str(r.get("database_name")) == preview
+    ]
+    unset = [
+        f"ALTER TAG {_fqn(*tag)} UNSET MASKING POLICY {_fqn(*policy)}"
+        for tag in sorted(tags)
+        for policy in sorted(_policies_on_tag(session, tag))
+        if policy[0] != preview
+    ]
+    refused = []
+    for statement in unset:
+        try:
+            session.execute(statement)
+        except Exception:  # noqa: BLE001 - told below, with the statement
+            refused.append(statement)
+    if refused or not unset:
+        raise _drop_blocked(preview, why, _run_as_owner("; ".join(refused) or _UNSET_BY_HAND))
+
+
 def drop_preview(
     session: Session, target: Target, database: str, *, known_sources: Set[str]
 ) -> str:
-    """Check the guard, live, and drop ``database``. Returns the statement run."""
-    failed = guard_failures(session, target, database, known_sources=known_sources)
-    if failed:
-        raise PreviewRefusal(
-            "preview_guard_refused",
-            f"Refusing to drop {database}: {'; '.join(failed)}. fluid preview drops only the "
-            "previews it made.",
-        )
+    """Check the guard, live, and drop ``database``. Returns the statement run. A drop that a
+    policy on one of its tags stops is tried once more after :func:`_free_tags`, behind the guard
+    again."""
     statement = f"DROP DATABASE {q(database)}"
-    session.execute(statement)
+
+    def drop() -> Optional[str]:
+        """``None``, or Snowflake's refusal when a tag of the database stops the drop."""
+        failed = guard_failures(session, target, database, known_sources=known_sources)
+        if failed:
+            raise PreviewRefusal(
+                "preview_guard_refused",
+                f"Refusing to drop {database}: {'; '.join(failed)}. fluid preview drops only the "
+                "previews it made.",
+            )
+        try:
+            session.execute(statement)
+        except Exception as exc:  # noqa: BLE001 - every other error goes on as it is
+            if _TAG_IN_USE not in str(exc):
+                raise
+            return str(exc)
+        return None
+
+    why = drop()
+    if why is not None:
+        _free_tags(session, database, why)
+        why = drop()
+        if why is not None:  # another one, which the running role does not see
+            raise _drop_blocked(database, why, _run_as_owner(_UNSET_BY_HAND))
     return statement
 
 

@@ -240,6 +240,8 @@ class Snowflake:
         self.bodies: Dict[str, str] = {}
         self.container_tags: Dict[str, Rows] = {}
         self.views: Dict[str, str] = {}  # the query of a view, by its full name
+        self.definitions: Dict[str, Answer] = {}  # what GET_DDL gives, by full name
+        self.tags: Dict[str, Rows] = {}  # the tags of a table or view, by its full name
 
     def execute(self, sql: str) -> None:
         if sql.startswith("CREATE TRANSIENT DATABASE"):
@@ -344,7 +346,27 @@ class Snowflake:
 
         def tag_refs(sql: str) -> Rows:
             name = re.search(r"TAG_REFERENCES\('([^']+)'", sql).group(1)  # type: ignore[union-attr]
-            return copy.deepcopy(self.container_tags.get(name, []))
+            if not name.startswith('"'):
+                return copy.deepcopy(self.container_tags.get(name, []))
+            # Of a table or view: one function answers for the object, the other for its columns.
+            asked = {
+                level
+                for function, level in (("REFERENCES", "TABLE"), ("ALL_COLUMNS", "COLUMN"))
+                if f"{function}('" in sql
+            }
+            return [
+                dict(r)
+                for r in self.tags.get(name.replace('"', ""), [])
+                if ("COLUMN" if r["level"] == "COLUMN" else "TABLE") in asked
+            ]
+
+        def definition(sql: str) -> Rows:
+            kind, name = re.search(r"GET_DDL\('(\w+)', '([^']+)'\)", sql).groups()  # type: ignore[union-attr]
+            plain = name.replace('"', "")
+            answer = self.definitions.get(plain, [{"ddl": f"create or replace {kind} {plain};"}])
+            if isinstance(answer, Exception):
+                raise answer
+            return copy.deepcopy(answer)  # type: ignore[arg-type]
 
         return self.extra + [
             (r"SELECT CURRENT_ROLE", [{"role": "DEPLOY"}]),
@@ -362,6 +384,7 @@ class Snowflake:
             (r"POLICY_REFERENCES", policies),
             (r"^DESCRIBE ", describe),
             (r"TAG_REFERENCES\(", tag_refs),
+            (r"GET_DDL\(", definition),
             (r"SHOW (MASKING|ROW ACCESS) POLICIES", []),
             (r"SHOW EXTERNAL FUNCTIONS", []),
             (r"SHOW USER (FUNCTIONS|PROCEDURES)", []),
@@ -849,8 +872,11 @@ class TestReviewersHoldBack:
 
     def test_matching_schema_tags_are_granted(self) -> None:
         account = self._account()
-        tag = [{"tag_name": "SENSITIVITY", "tag_value": "high", "level": "SCHEMA"}]
-        account.container_tags = {"LIBRARY.LENDING": tag, f"{P}.LENDING": tag}
+        tag = {"tag_name": "FLUID_PRODUCT_ID", "tag_value": "library.loans", "level": "SCHEMA"}
+        account.container_tags = {
+            f"{database}.LENDING": [{**tag, "tag_database": database, "tag_schema": "LENDING"}]
+            for database in ("LIBRARY", P)
+        }
         assert len(self._selects(account)) == 1
 
     def test_the_policy_lookup_names_the_object_quoted(self) -> None:

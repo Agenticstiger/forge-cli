@@ -9,28 +9,38 @@
   source and no more: masks and row filters are cloned and stay enforced. `create` holds back
   SELECT on an object where it cannot confirm that the copy matches the source as it is now: the
   role that runs `create` must own both, their policies and, for a view, their text must be equal,
-  and no policy or view may be one that can answer differently in the preview with the same text.
-  Such a one is a policy that names a table without its database (in the preview that is the copy,
-  as old as the preview), a view that also asks who is reading (`CURRENT_ROLE`), and either of them
-  when it asks for a tag, the current database or a database role, calls a function forge does not
-  know as one of Snowflake's, or cannot be read. While one object is held back, no view of the
-  preview gets SELECT. `create` and `list` name each object held back, with the reason. To let
-  reviewers read a table or a view of that kind, write the database of every table in the policy or
-  the view on the source (`LIBRARY.ACCESS.MEMBERS`, not `ACCESS.MEMBERS`), then run `destroy` and
-  `create`: `--reuse` keeps the copies it has. A `create` that fails after its first change revokes
-  again what the preview carries, USAGE on its database and schemas first, and reads it back. Its
-  error then says that only the running role can read the preview or, when a grant is left or
-  cannot be checked, names the preview that a role given access before may still read and says to
-  run `destroy`. The record, `.fluid/previews/<product>/pr-<n>.json`, says that the privacy step
-  failed. `create` refuses a contract that no longer binds a database or schema of the pull
-  request's earlier preview: run `destroy` first. `destroy` and `sweep --expired` drop a database
-  only when the guard holds, read live: the preview tags in the product's tag home, the
-  `<SOURCE>__PR_<n>` name, TRANSIENT, and not a source database. `create` refuses ACCOUNTADMIN,
-  ORGADMIN and SECURITYADMIN, and, unless `--allow-governance-role`, a role with account-level
-  APPLY MASKING POLICY, APPLY ROW ACCESS POLICY or APPLY TAG. It writes nothing outside the
-  preview: when the four preview tags are missing from the product's tag home, it refuses and
-  prints the `CREATE TAG` statements to run once. Plans, applies and builds against a preview are
-  not part of this release.
+  no policy or view may be one that can answer differently in the preview with the same text, and
+  `create` must be able to account for every policy and tag on both. It cannot where Snowflake
+  shows that role a placeholder in place of a policy's or a tag's name or, unless the role holds
+  APPLY MASKING POLICY and APPLY ROW ACCESS POLICY on the account, where an object, its columns,
+  its schema or its database carries a tag other than those `apply` and `create` set in the
+  product's tag home to say whose the object is (`FLUID_PRODUCT_ID`, `FLUID_OWNER_TEAM` and the
+  like). `FLUID_CLASSIFICATION`, `FLUID_SENSITIVITY`, `FLUID_TAGS` and the tags made from labels
+  are not among those. A policy or view that can answer differently is a policy that names a table
+  without its database (in the preview that is the copy, as old as the preview), a view that also
+  asks who is reading (`CURRENT_ROLE`), and either of them when it asks for a tag, the current
+  database or a database role, calls a function forge does not know as one of Snowflake's, or
+  cannot be read. While one object is held back, no view of the preview gets SELECT. `create` and
+  `list` name each object held back, with the reason. To let reviewers read one held back for the
+  text of a policy or view, write the database of every table there on the source
+  (`LIBRARY.ACCESS.MEMBERS`, not `ACCESS.MEMBERS`), then run `destroy` and `create`: `--reuse`
+  keeps the copies it has. A `create` that fails after its first change revokes again what the
+  preview carries, USAGE on its database and schemas first, and reads it back. Its error then says
+  that only the running role can read the preview or, when a grant is left or cannot be checked,
+  names the preview that a role given access before may still read and says to run `destroy`. The
+  record, `.fluid/previews/<product>/pr-<n>.json`, says that the privacy step failed. `create`
+  refuses a contract that no longer binds a database or schema of the pull request's earlier
+  preview: run `destroy` first. `destroy` and `sweep --expired` drop a database only when the guard
+  holds, read live: the preview tags in the product's tag home, the `<SOURCE>__PR_<n>` name,
+  TRANSIENT, and not a source database. Snowflake refuses to drop a database whose tag carries a
+  masking policy of another database. Both commands then revoke every grant on the preview
+  database, take the policy off the preview's own tag and drop it, or name the tag and the
+  statement to run when the role may not. `create` refuses to make a preview when it can see that
+  this role could not drop it. `create` refuses ACCOUNTADMIN, ORGADMIN and SECURITYADMIN, and,
+  unless `--allow-governance-role`, a role with account-level APPLY MASKING POLICY, APPLY ROW
+  ACCESS POLICY or APPLY TAG. It writes nothing outside the preview: when the four preview tags are
+  missing from the product's tag home, it refuses and prints the `CREATE TAG` statements to run
+  once. Plans, applies and builds against a preview are not part of this release.
 
 ### Upgrade notes
 
@@ -56,8 +66,11 @@
   (or writes) the source. `create` lists the views that do. Tasks are cloned suspended.
 - A semantic view is cloned with its schema and still reads the source's tables, so a change made
   in the preview does not show in it: `create` and `list` name it. Reviewers get no SELECT on it.
-  A grant another role holds on it stays on the copy and opens nothing without USAGE on the
-  preview.
+  A grant another role holds on it stays on the copy (next point).
+- `create` revokes every grant on the preview's database, schemas, tables and views, and what a
+  reviewer role holds on anything else in it. A grant another role holds on a function, a
+  procedure, a stage or a semantic view stays. It opens nothing without USAGE on the preview, but
+  a user who holds that role and a reviewer role can use the object in the preview.
 - The preview's copies of masking and row access policies are owned by the role that owns
   them in the source. When that is the running role, `create` warns: that role could change
   them in the preview.
@@ -74,3 +87,9 @@
 - A reviewer gets no SELECT in a schema whose tags differ from its source's, nor at all when the
   source database carries tags of its own: a tag-based policy that hangs on them would not apply
   in the preview.
+- Snowflake does not tell a role without the account's APPLY privileges that a masking policy hangs
+  on a tag. Do not hang one on a tag that only says whose an object is (`FLUID_PRODUCT_ID` and the
+  like): `create` does not see it when that role runs it.
+- To let reviewers read an object that carries a governance tag, run `create` as a role that owns
+  the product's objects and also holds APPLY MASKING POLICY and APPLY ROW ACCESS POLICY on the
+  account, with `--allow-governance-role`, or let them read the source.
