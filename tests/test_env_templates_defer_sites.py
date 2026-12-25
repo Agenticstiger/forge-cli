@@ -47,6 +47,10 @@ MODE_USERS = {
         "where the apply's variables are not set, so an unset one stays as written"
     ),
     "_contract_loader.py": "defines the deferring resolver the callers above use",
+    "build_runners/_embedded_sql_io.py": (
+        "an inline-SQL build judges where an output's path leads before it runs; an unset "
+        "variable leads nowhere yet, and the build renders the path strictly before it writes"
+    ),
     "cli/_verify_snowflake_platform.py": (
         "fluid verify reads which data metric functions fluid apply attached, and may run "
         "without a variable apply had: a rule that names one it does not have is skipped with "

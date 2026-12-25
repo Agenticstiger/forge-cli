@@ -26,7 +26,11 @@ import pytest
 
 from fluid_build.cli import build_parser
 from fluid_build.cli._common import CLIError
-from fluid_build.forge.core.plan_digest import compute_plan_digest, inject_digests
+from fluid_build.forge.core.plan_digest import (
+    compute_content_digest,
+    compute_plan_digest,
+    inject_digests,
+)
 
 LOG = logging.getLogger("test.plan_dbt_project_binding")
 
@@ -218,6 +222,7 @@ class TestApplyChecksTheCheckout:
     def test_a_record_for_a_build_the_contract_lacks_is_refused(self, ws: Path) -> None:
         plan = _plan()
         plan["dbtProjects"]["ghost"] = dict(plan["dbtProjects"]["transform"])
+        plan["contentDigest"] = compute_content_digest(plan)
         plan["planDigest"] = compute_plan_digest(plan)
         Path("runtime/plan.json").write_text(json.dumps(plan), encoding="utf-8")
         exc = _refused("apply_plan_digest_dbt_project_changed")

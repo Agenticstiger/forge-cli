@@ -181,6 +181,8 @@ class VerifyResult:
     product_id: str
     build_id: str
     checks: List[VerifyCheck] = field(default_factory=list)
+    #: Said beside the checks, and counted by nothing.
+    notes: List[str] = field(default_factory=list)
 
     @property
     def all_passed(self) -> bool:
@@ -192,6 +194,7 @@ class VerifyResult:
             "build_id": self.build_id,
             "all_passed": self.all_passed,
             "checks": [asdict(c) for c in self.checks],
+            "notes": list(self.notes),
         }
 
 
@@ -217,6 +220,9 @@ def verify_acquisition(contract: Dict[str, Any], workdir: Path) -> List[VerifyRe
     * ``no_unexpected_dlq_overflow`` — DLQ count <= configured ``maxRecordsBeforeAbort``
     * ``cost_within_budget`` — last run's cost facets within
       ``properties.cost.budget.monthly`` (when present)
+
+    What a PII scan said is a note, not a check (:func:`_pii_scan_notes`): it reads a sample
+    and goes by patterns, so it decides no exit code and no report.
     """
     results: List[VerifyResult] = []
     product_id = contract.get("id", "")
@@ -285,8 +291,48 @@ def verify_acquisition(contract: Dict[str, Any], workdir: Path) -> List[VerifyRe
                 )
             )
 
+        result.notes.extend(_pii_scan_notes(build, record))
+
         results.append(result)
     return results
+
+
+#: The ids of ``properties.preLand`` that scan the landed rows for PII.
+_PII_SCANS = frozenset({"dlp_scan", "tokenize_pii", "tokenize"})
+
+
+def _pii_scan_notes(build: Dict[str, Any], record: Dict[str, Any]) -> List[str]:
+    """What the PII scan of a build that names one said, from the facets of its run record."""
+    named = (build.get("properties") or {}).get("preLand") or []
+    if not isinstance(named, list) or not _PII_SCANS & {str(h).strip().lower() for h in named}:
+        return []
+    kept = record.get("facets")
+    facets = kept if isinstance(kept, dict) else {}
+
+    def held(name: str) -> Dict[str, Any]:
+        value = facets.get(name)
+        return value if isinstance(value, dict) else {}
+
+    notes: List[str] = []
+    for stream, columns in sorted(held("pii_findings").items()):
+        shown = ", ".join(map(str, columns)) if isinstance(columns, list) else str(columns)
+        notes.append(
+            f"PII scan: {stream}: {shown} look like PII, by pattern, in a sample of the landed "
+            "rows. The scan changes no value; policy.privacy.masking masks a column"
+        )
+    for stream, why in sorted(held("pii_scan_failures").items()):
+        error = why.get("error") if isinstance(why, dict) else None
+        where = "every stream" if stream == "*" else stream
+        notes.append(f"PII scan: {where} was not scanned ({error or 'error'})")
+    scanned = facets.get("pii_scanned_streams")
+    if not notes:
+        streams = ", ".join(map(str, scanned)) if isinstance(scanned, list) else ""
+        notes.append(
+            f"PII scan: nothing found in a sample of {streams}"
+            if streams
+            else "PII scan: the last run records no scan"
+        )
+    return notes
 
 
 # ── Stage: publish ───────────────────────────────────────────────────────

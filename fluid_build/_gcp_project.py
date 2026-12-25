@@ -25,6 +25,10 @@ TOFU_PROJECT_ENV = (
 #: the project that OpenTofu, which does not know it, creates things in.
 PROJECT_ENV = (*TOFU_PROJECT_ENV, "FLUID_PROJECT")
 
+#: The project of one dbt run. The ``profiles.yml`` of a generated project reads it before the
+#: project it was written with, and ``fluid apply`` sets it from the contract that it applies.
+DBT_PROJECT_ENV = "FLUID_DBT_PROJECT"
+
 
 def project_from_env() -> Optional[str]:
     """The first of :data:`PROJECT_ENV` that is set and not empty."""

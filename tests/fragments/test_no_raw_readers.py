@@ -25,11 +25,9 @@ looks at every file read. Two more shapes of raw read are caught by name:
   these read a plan, a policy file, a run record, a tool's own project file;
 * ``ACCEPTED``: the long tail the catalog accepts for now (status, stats, the
   welcome scan, viz workspace, the copilot tools, workspace discovery) and the
-  authoring paths that rewrite a contract in place, each a P3 finding;
-* ``BUG``: a command the catalog names reads the raw root. Each has a
-  ``xfail(strict=True)`` test that fails when the site routes through the
-  loader, and, where the effect is visible without a model or a cloud, a test
-  that shows it.
+  authoring paths that rewrite a contract in place, each a P3 finding.
+
+Sites that were fixed have tests below that keep them on the loader.
 
 A NEW reader that is in no class fails ``test_g20_no_unlisted_module_reads_a_contract_itself``:
 route it through ``fluid_build.loader`` (``load_contract``, ``load_with_overlay``,
@@ -41,7 +39,9 @@ from __future__ import annotations
 import argparse
 import ast
 import functools
+import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
@@ -336,7 +336,6 @@ def scan() -> Dict[Site, str]:
 LOADER = "loader"
 NOT_A_CONTRACT = "not a contract"
 ACCEPTED = "accepted long tail"
-BUG = "bug"
 
 
 def _site(path: str, *functions: str) -> List[Site]:
@@ -414,6 +413,7 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         *_site("cli/_apply_same_objects.py", "follow"),
         *_site("cli/_apply_table_adoption.py", "write_import_blocks"),
         *_site("cli/_apply_table_hold.py", "hold_still"),
+        *_site("cli/_apply_table_layout.py", "follow"),
     ),
     **_register(
         NOT_A_CONTRACT,
@@ -422,6 +422,12 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         *_site("cli/_verify_athena.py", "_run_records"),
         *_site("cli/_verify_masking.py", "_read_record"),
         *_site("cli/_verify_reconcile.py", "load_dbt_schema_models"),
+    ),
+    **_register(
+        NOT_A_CONTRACT,
+        "the record `fluid preview create` writes under .fluid/previews: names of databases, "
+        "schemas and roles, in JSON",
+        *_site("preview_env.py", "load_record", "list_records"),
     ),
     **_register(
         NOT_A_CONTRACT,
@@ -444,6 +450,11 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         # fluid ship reads the ports (--require-artifacts) and the id and
         # fluidVersion (--release-dir) of the contract stage 1 bundled.
         *_site("cli/_ship_stages.py", "bundled_contract"),
+    ),
+    **_register(
+        NOT_A_CONTRACT,
+        "diff --last-applied: the plan.json an apply ran; a contract given instead is composed",
+        *_site("cli/diff.py", "_load_last_applied"),
     ),
     # ── the long tail the catalog accepts (SPEC_GAP, P3) ──
     **_register(
@@ -503,52 +514,6 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         ACCEPTED,
         "a helper no command in fluid_build calls (the tests do)",
         *_site("util/io.py", "load_contract"),
-    ),
-    # ── a command the catalog names reads the raw root ──
-    **_register(
-        BUG,
-        "apply's replay marker: the downstream product list comes from the raw `consumes[]`",
-        *_site("build_runners/_replay.py", "find_downstream_products"),
-    ),
-    **_register(
-        BUG,
-        "apply's dbt run record: the product id is matched on the raw `builds[]`",
-        *_site("build_runners/dbt/runner.py", "_resolve_product_id_from_dir"),
-    ),
-    **_register(
-        BUG,
-        "bundle: a second, raw parse of the root only to choose an info message",
-        *_site("cli/bundle.py", "run"),
-    ),
-    **_register(
-        BUG,
-        "diff --last-applied: a contract given as the baseline is read raw",
-        *_site("cli/diff.py", "_load_last_applied"),
-    ),
-    **_register(
-        BUG,
-        "validate: the packaging overlay check compares the RAW base with the RAW overlay",
-        *_site("cli/validate.py", "_run_contract_rules"),
-    ),
-    **_register(
-        BUG,
-        "generate artifacts: reads the root raw before it composes (and again as a probe)",
-        *_site("forge/core/artifact_fanout.py", "_load_contract", "_load_schedule_contract"),
-    ),
-    **_register(
-        BUG,
-        "validate's composition rule: an upstream's productType is read from its RAW metadata",
-        *_site("forge/product_types.py", "_build_product_type_index"),
-    ),
-    **_register(
-        BUG,
-        "apply's embedded-SQL build indexes the workspace's contracts by their RAW root `id`",
-        *_site("util/upstream_discovery.py", "index_contract_paths"),
-    ),
-    **_register(
-        BUG,
-        "plan/apply from a bundle: the recorded source contract's id is read raw, with its raw overlay",
-        *_site("forge/core/bundle.py", "_declared_contract_id", "_effective_contract_id"),
     ),
 }
 
@@ -631,35 +596,23 @@ def test_g20_docs_build_and_the_mcp_dispatcher_route_through_the_loader() -> Non
     assert Site("fluid_build/cli/mcp/dispatch.py", "_call_tool") not in sites
 
 
-# ── the bugs ───────────────────────────────────────────────────────────────
+# ── fixed readers ──────────────────────────────────────────────────────────
 
-#: The open bugs among the static cases below.
-_STILL_RAW = pytest.mark.xfail(
-    strict=True,
-    reason="BUG G20-raw-read-in-a-named-command: bundle, generate artifacts and the bundle "
-    "source check each parse the contract root themselves",
-)
-
-
-def _site_case(path: str, function: str, *, raw: bool = False) -> Any:
-    return pytest.param(path, function, id=f"{path}::{function}", marks=_STILL_RAW if raw else ())
-
-
-#: Sites the scan must not find. A ``raw=True`` row is an open bug (strict xfail): its raw read
-#: has no effect a test can show without a model or a cloud (a hint, a probe whose result is
-#: dropped). A plain row guards a fixed site against coming back.
-_STATIC_BUGS = [
-    _site_case("cli/bundle.py", "run", raw=True),
-    _site_case("cli/validate.py", "_contract_version"),
-    _site_case("forge/core/artifact_fanout.py", "_load_contract", raw=True),
-    _site_case("forge/core/artifact_fanout.py", "_load_schedule_contract", raw=True),
-    _site_case("forge/core/bundle.py", "_declared_contract_id", raw=True),
-    _site_case("forge/core/bundle.py", "_effective_contract_id", raw=True),
-    _site_case("util/upstream_discovery.py", "index_contract_paths", raw=True),
+#: Sites the scan must not find: each was a raw reader, and is guarded against coming back.
+_FIXED_SITES = [
+    ("cli/bundle.py", "run"),
+    ("cli/validate.py", "_contract_version"),
+    ("cli/validate.py", "_run_contract_rules"),
+    ("build_runners/dbt/runner.py", "_resolve_product_id_from_dir"),
+    ("forge/core/artifact_fanout.py", "_load_contract"),
+    ("forge/core/artifact_fanout.py", "_load_schedule_contract"),
+    ("forge/core/bundle.py", "_declared_contract_id"),
+    ("forge/core/bundle.py", "_effective_contract_id"),
+    ("util/upstream_discovery.py", "index_contract_paths"),
 ]
 
 
-@pytest.mark.parametrize("path, function", _STATIC_BUGS)
+@pytest.mark.parametrize("path, function", _FIXED_SITES, ids=[f"{p}::{f}" for p, f in _FIXED_SITES])
 def test_g20_a_named_command_does_not_parse_the_contract_itself(path: str, function: str) -> None:
     assert Site(f"fluid_build/{path}", function) not in scan()
 
@@ -719,21 +672,15 @@ def _cli(argv: List[Any], capsys: pytest.CaptureFixture) -> Tuple[int, str]:
 _PACKAGING_WARNING = (
     "the overlay flips mode 'shared' → 'isolated' but inherits the base `containers`"
 )
-_PACKAGING_BUG = pytest.mark.xfail(
-    strict=True,
-    reason="BUG G20-validate-packaging-overlay-check: validate compares the RAW base with the RAW "
-    "overlay (load_contract(resolve_refs=False), load_overlay_document), so a packaging block kept "
-    "in a fragment never warns, and `--strict` passes",
-)
 
 
 @pytest.mark.parametrize(
     "split_base, split_overlay",
     [
         pytest.param(False, False, id="flat"),
-        pytest.param(True, False, id="base-in-a-fragment", marks=_PACKAGING_BUG),
-        pytest.param(False, True, id="overlay-in-a-fragment", marks=_PACKAGING_BUG),
-        pytest.param(True, True, id="both-in-fragments", marks=_PACKAGING_BUG),
+        pytest.param(True, False, id="base-in-a-fragment"),
+        pytest.param(False, True, id="overlay-in-a-fragment"),
+        pytest.param(True, True, id="both-in-fragments"),
     ],
 )
 def test_g20_validate_warns_of_the_packaging_flip_however_the_contract_is_split(
@@ -880,17 +827,7 @@ def _two_contracts_in_one_directory(root: Path, *, builds_in_a_fragment: bool) -
     "in_a_fragment",
     [
         pytest.param(False, id="builds-inline"),
-        pytest.param(
-            True,
-            id="builds-in-a-fragment",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="BUG G20-dbt-run-record-raw-builds: apply's dbt runner keys a run record "
-                "by the product whose RAW builds[] holds the build id, and falls back to the "
-                "first contract in the directory when it finds none, so a build kept in a "
-                "fragment is recorded under another product",
-            ),
-        ),
+        pytest.param(True, id="builds-in-a-fragment"),
     ],
 )
 def test_g20_the_dbt_run_record_is_keyed_by_the_product_that_owns_the_build(
@@ -910,16 +847,7 @@ def test_g20_the_dbt_run_record_is_keyed_by_the_product_that_owns_the_build(
     "in_a_fragment",
     [
         pytest.param(False, id="contract-inline"),
-        pytest.param(
-            True,
-            id="contract-in-fragments",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="BUG G20-diff-last-applied-raw-contract: `fluid diff --last-applied` reads "
-                "a contract it is given raw, so exposes kept in fragments are `$ref` nodes the "
-                "three-way comparison cannot match",
-            ),
-        ),
+        pytest.param(True, id="contract-in-fragments"),
     ],
 )
 def test_g20_diff_last_applied_reads_a_contract_it_is_given_whole(
@@ -950,6 +878,281 @@ def test_g20_diff_last_applied_reads_a_contract_it_is_given_whole(
 
     assert applied is not None
     assert [e.get("exposeId") for e in applied["exposes"]] == ["out"]
+
+
+def test_g20_diff_last_applied_names_a_ref_that_does_not_resolve(tmp_path: Path) -> None:
+    from fluid_build.cli import diff as diff_cmd
+    from fluid_build.cli._common import CLIError
+
+    document = {"id": "refs.diff", "exposes": [{"$ref": "./missing.yaml"}]}
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump(document, sort_keys=False))
+    args = argparse.Namespace(last_applied=str(path))
+
+    with pytest.raises(CLIError) as raised:
+        diff_cmd._load_last_applied(args, logging.getLogger("test.g20.diff"))
+
+    assert raised.value.event == "diff_last_applied_invalid"
+    detail = raised.value.context["detail"]
+    assert "./missing.yaml" in detail
+    assert "contract.fluid.yaml" in detail
+    assert "/exposes/0" in detail
+
+
+def test_g20_diff_last_applied_reads_a_plan_as_written(tmp_path: Path) -> None:
+    from fluid_build.cli import diff as diff_cmd
+
+    contract = {"id": "refs.diff", "exposes": [{"exposeId": "out"}]}
+    path = _write(tmp_path / "plan.json", json.dumps({"contract": contract}))
+    args = argparse.Namespace(last_applied=str(path))
+
+    applied = diff_cmd._load_last_applied(args, logging.getLogger("test.g20.diff"))
+
+    assert applied == contract
+
+
+# the bundle source check: an id that comes from a fragment ----------------------------------
+
+
+def test_g20_the_bundle_source_check_finds_an_id_kept_in_a_fragment(tmp_path: Path) -> None:
+    from fluid_build.forge.core.bundle import _effective_contract_id
+
+    _write(tmp_path / "id.txt", "refs.base")
+    _write(tmp_path / "overlays" / "prod-id.txt", "refs.prod")
+    _write(tmp_path / "overlays" / "prod.yaml", yaml.safe_dump({"id": {"$ref": "./prod-id.txt"}}))
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": {"$ref": "./id.txt"}}))
+
+    base = _effective_contract_id(path, None)
+    prod = _effective_contract_id(path, "prod")
+
+    assert base == "refs.base"
+    assert prod == "refs.prod"
+
+
+def test_g20_a_broken_ref_elsewhere_in_the_overlay_costs_the_bundle_no_id(tmp_path: Path) -> None:
+    from fluid_build.forge.core.bundle import _effective_contract_id
+
+    overlay = {"exposes": [{"$ref": "./missing.yaml"}]}
+    _write(tmp_path / "overlays" / "prod.yaml", yaml.safe_dump(overlay))
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.base"}))
+
+    prod = _effective_contract_id(path, "prod")
+
+    assert prod == "refs.base"
+
+
+@pytest.mark.parametrize(
+    "text, said",
+    [
+        ("", "did not parse as a mapping: it is empty"),
+        ("- a list\n", "did not parse as a mapping"),
+        ("id: x\nday: 2025-02-30\n", "did not parse: "),
+        ("id: x\nid: y\n", "did not parse: "),
+        ("id: {$ref: ./missing.yaml}\n", "could not be composed: "),
+    ],
+    ids=["empty", "a list", "no such date", "a key twice", "a broken ref"],
+)
+def test_g20_generate_artifacts_says_what_is_wrong_with_the_file(
+    tmp_path: Path, text: str, said: str
+) -> None:
+    from fluid_build.forge.core.artifact_fanout import FanoutError, _load_contract
+
+    path = _write(tmp_path / "contract.fluid.yaml", text)
+
+    with pytest.raises(FanoutError) as raised:
+        _load_contract(path)
+
+    assert said in str(raised.value)
+
+
+# the upstream index ---------------------------------------------------------------------
+
+
+def test_g20_the_upstream_index_composes_an_id_and_skips_what_it_cannot(tmp_path: Path) -> None:
+    from fluid_build.util.safe_yaml import MAX_YAML_BYTES
+    from fluid_build.util.upstream_discovery import index_contract_paths
+
+    _write(tmp_path / "split" / "id.txt", "up.split")
+    split = _write(
+        tmp_path / "split" / "contract.fluid.yaml", yaml.safe_dump({"id": {"$ref": "./id.txt"}})
+    )
+    broken = _write(
+        tmp_path / "broken" / "contract.fluid.yaml",
+        yaml.safe_dump({"id": {"$ref": "./missing.txt"}}),
+    )
+    big = _write(
+        tmp_path / "big" / "contract.fluid.yaml", "id: up.big\n#" + "x" * MAX_YAML_BYTES + "\n"
+    )
+
+    index, skipped = index_contract_paths([tmp_path])
+
+    assert index == {"up.split": [split]}
+    reasons = dict(skipped)
+    assert set(reasons) == {broken, big}
+    assert "./missing.txt" in reasons[broken]
+    assert "cap" in reasons[big]
+
+
+# generate ci: an overlay that does not compose ------------------------------------------
+
+
+def test_g20_generate_ci_refuses_an_overlay_with_a_broken_ref_and_writes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.ci"}))
+    _write(tmp_path / "overlays" / "prod.yaml", yaml.safe_dump({"x": {"$ref": "./missing.yaml"}}))
+
+    rc, text = _cli(["generate", "ci", path.name, "--system", "jenkins"], capsys)
+
+    assert rc != 0, text
+    assert "missing.yaml" in "".join(text.split())
+    assert not (tmp_path / "Jenkinsfile").exists()
+
+
+def test_g20_generate_ci_looks_at_every_overlay_and_passes_over_an_unreadable_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.ci"}))
+    _write(tmp_path / "overlays" / "dev.yaml", "just: [not, yaml\n")
+
+    rc, text = _cli(["generate", "ci", path.name, "--system", "jenkins"], capsys)
+
+    assert rc == 0, text
+    (tmp_path / "Jenkinsfile").unlink()
+    _write(tmp_path / "overlays" / "prod.yaml", yaml.safe_dump({"x": {"$ref": "./missing.yaml"}}))
+
+    rc, text = _cli(["generate", "ci", path.name, "--system", "jenkins"], capsys)
+
+    assert rc != 0, text
+    assert not (tmp_path / "Jenkinsfile").exists()
+
+
+def test_g20_ship_goes_on_when_an_overlay_it_does_not_use_has_a_broken_ref(tmp_path: Path) -> None:
+    from fluid_build.cli.generate_ci import _contract_cloud_auth, _single_build_id
+
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.ci"}))
+    _write(tmp_path / "overlays" / "prod.yaml", yaml.safe_dump({"x": {"$ref": "./missing.yaml"}}))
+
+    build_id = _single_build_id(str(path))
+    clouds = _contract_cloud_auth(str(path))
+
+    assert (build_id, clouds) == ("", ())
+
+
+def test_g20_ship_explains_a_release_beside_a_broken_overlay_of_another_env(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    path = _packaging_product(tmp_path, split_base=False, split_overlay=False)
+    _write(tmp_path / "overlays" / "dev.yaml", yaml.safe_dump({"name": "Dev"}))
+    broken = {"name": {"$ref": "./missing.yaml"}}
+    _write(tmp_path / "overlays" / "prod.yaml", yaml.safe_dump(broken))
+    ship = ["ship", path.name, "--env", "dev", "--apply-mode", "amend-and-build", "--explain"]
+
+    rc, text = _cli(ship, capsys)
+
+    assert rc == 0, text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right most accounts lack")
+def test_g20_generate_ci_passes_over_an_overlay_that_leads_outside(
+    tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = _write(tmp_path / "shared" / "dev.yaml", yaml.safe_dump({"name": "Dev"}))
+    path = _write(tmp_path / "p" / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.ci"}))
+    (path.parent / "overlays").mkdir()
+    (path.parent / "overlays" / "dev.yaml").symlink_to(outside)
+    monkeypatch.chdir(path.parent)
+
+    rc, text = _cli(["generate", "ci", path.name, "--system", "jenkins"], capsys)
+
+    assert rc == 0, text
+    assert (path.parent / "Jenkinsfile").exists()
+
+
+def test_g20_generate_ci_passes_over_an_overlay_with_a_reserved_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loader refuses ``pr-<number>``, a preview's name; the pipeline does not deploy it."""
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.ci"}))
+    _write(tmp_path / "overlays" / "pr-5.yaml", yaml.safe_dump({"name": "Preview"}))
+    monkeypatch.chdir(tmp_path)
+
+    rc, text = _cli(["generate", "ci", path.name, "--system", "jenkins"], capsys)
+
+    assert rc == 0, text
+    assert (tmp_path / "Jenkinsfile").exists()
+
+
+def test_g20_a_reserved_environment_is_refused_where_a_bundle_names_its_contract(
+    tmp_path: Path,
+) -> None:
+    from fluid_build._contract_loader import CLIError
+    from fluid_build.forge.core.bundle import _effective_contract_id
+
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump({"id": "refs.bundle"}))
+
+    with pytest.raises(CLIError) as refused:
+        _effective_contract_id(path, "pr-5")
+
+    assert refused.value.event == "contract_env_reserved"
+
+
+def test_g20_product_add_stops_when_it_cannot_tell(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    document = {"id": "refs.add", "exposes": [{"$ref": "./missing.yaml"}]}
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump(document))
+    before = path.read_bytes()
+
+    rc, text = _cli(["product-add", path.name, "exposure", "--id", "out"], capsys)
+
+    assert rc != 0, text
+    assert "missing.yaml" in "".join(text.split())
+    assert path.read_bytes() == before
+
+
+def test_g20_the_dbt_run_record_stays_with_a_build_written_in_the_contract(tmp_path: Path) -> None:
+    """Its ``#/`` pointer resolves with an overlay only, so the contract alone does not compose."""
+    from fluid_build.build_runners.dbt.runner import _resolve_product_id_from_dir
+
+    build = {"id": "dbt_build", "properties": {"$ref": "#/x-env/p"}}
+    _write(tmp_path / "a.fluid.yaml", yaml.safe_dump({"id": "other", "builds": [{"id": "x"}]}))
+    _write(tmp_path / "z.fluid.yaml", yaml.safe_dump({"id": "owner", "builds": [build]}))
+
+    owner = _resolve_product_id_from_dir(tmp_path, {"id": "dbt_build"})
+
+    assert owner == "owner"
+
+
+@pytest.mark.parametrize(
+    "what, block, item",
+    [
+        (
+            ["source", "--id", "up.x", "--location", "o"],
+            "consumes",
+            {"productId": "up.x", "exposeId": "o"},
+        ),
+        (["exposure", "--id", "out"], "exposes", {"exposeId": "out"}),
+        (
+            ["dq", "--id", "r1", "--expose", "out"],
+            "exposes",
+            {"exposeId": "out", "contract": {"dq": {"rules": [{"id": "r1"}]}}},
+        ),
+    ],
+    ids=["source", "exposure", "dq"],
+)
+def test_g20_product_add_sees_what_a_fragment_holds(
+    tmp_path: Path, capsys: pytest.CaptureFixture, what: List[str], block: str, item: Dict[str, Any]
+) -> None:
+    fragment = _write(tmp_path / "item.yaml", yaml.safe_dump(item))
+    document = {"id": "refs.add", block: [{"$ref": "./item.yaml"}]}
+    path = _write(tmp_path / "contract.fluid.yaml", yaml.safe_dump(document))
+    before = (path.read_bytes(), fragment.read_bytes())
+
+    rc, text = _cli(["product-add", path.name, *what], capsys)
+
+    assert rc == 0, text
+    assert "already present" in " ".join(text.split())
+    assert (path.read_bytes(), fragment.read_bytes()) == before
 
 
 # ── the repository holds the files this guard reads ────────────────────────

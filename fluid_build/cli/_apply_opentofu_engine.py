@@ -96,6 +96,7 @@ from . import _apply_same_objects as _same_objects
 from . import _apply_state_owner as _state_owner
 from . import _apply_table_adoption as _table_adoption
 from . import _apply_table_hold as _table_hold
+from . import _apply_table_layout as _table_layout
 from ._apply_cc_report import current_report
 from ._common import CLIError, load_contract_with_overlay, resolve_env_templates_in_contract
 from ._logging import info, warn
@@ -274,6 +275,7 @@ def _apply_via_opentofu(
         shown = _shown_for_review(
             eng, changes, tables=tables, removals=runner.planned_removals(plan)
         )
+        plan, changes, shown, known = _plan_keeping_layouts(eng, plan, changes, shown)
         # A live Iceberg table the plan would update in place is left as it is, unless
         # --allow-iceberg-update (``_apply_table_hold``), whatever brought it in.
         held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
@@ -284,6 +286,8 @@ def _apply_via_opentofu(
         plan, changes, shown = _plan_holding_tables(
             eng, logger, held, adoption, plan, changes, shown
         )
+        _table_layout.check(eng.plugin, _read(shown), known)
+        _table_layout.say(logger, known)
         _same_objects.say_moves(runner.planned_moves(plan))
         _maintained.say_forgotten(
             eng.plugin, eng.contract, eng.actions, runner.planned_forgets(plan)
@@ -362,6 +366,30 @@ def _tables_through_import_blocks(
         imported.addresses.remove(address)
     _table_adoption.write_import_blocks(eng.module_path, tables)
     return tables, found.owners
+
+
+def _plan_keeping_layouts(
+    eng: _Engine, plan: Any, changes: Dict[str, int], shown: Any
+) -> Tuple[Any, Dict[str, int], Any, Mapping[str, Any]]:
+    """``(plan, changes, shown, known)`` the run goes on with: the same plan, or, when it would
+    replace a table of this product only because the state holds no record of its partition
+    keys, the plan made again without the reference to the trigger that records them
+    (``_apply_table_layout``). Before every other review: the table is then held or updated
+    like any other. ``known`` are those tables, for the check of the plan the run ends with."""
+    known = _table_layout.known(eng.plugin, eng.contract, _read(shown))
+    if not _table_layout.follow(eng.module_path, known):
+        return plan, changes, shown, known
+    again = runner.tofu_plan(eng.workdir, out_file=_WORKDIR_PLAN, env=eng.env)
+    if not again.ok:
+        raise _plan_failure(eng.plugin, eng.contract, again, eng.workdir, eng.env)
+    changes = runner.change_summary(again)
+    cprint(
+        f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
+        "(again: partitioned tables the state had no record of kept)"
+    )
+    shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    _table_layout.check(eng.plugin, shown, known)
+    return again, changes, shown, known
 
 
 def _plan_holding_tables(
@@ -446,8 +474,9 @@ def _shown_for_review(
     """The saved plan as ``tofu show -json`` prints it, read once for the reviews that need
     it: the tables to adopt, an in-place update the plugin may hold
     (``_apply_table_hold.may_hold``), a removal whose live object another address may declare
-    (``_apply_same_objects.may_find``), removals from a state two contracts can share, and one
-    that may drop a table's partition keys (``_apply_dropped_projection.may_find``).
+    (``_apply_same_objects.may_find``), removals from a state two contracts can share, and those
+    that may drop a table's partition keys (``_apply_dropped_projection.may_find``) or replace a
+    table for them (``_apply_table_layout.may_find``).
     ``shown`` as it is when a review read it already, and :data:`_UNREAD` when none needs it."""
     needed = (
         tables
@@ -455,6 +484,7 @@ def _shown_for_review(
         or _same_objects.may_find(eng.plugin, removals)
         or _state_owner.may_remove(eng.target, changes)
         or _dropped_projection.may_find(eng.plugin, removals)
+        or _table_layout.may_find(eng.plugin, removals)
     )
     if shown is not _UNREAD or not needed:
         return shown
@@ -874,6 +904,12 @@ def _review_plan(
         eng.plugin, changes, eng.workdir, eng.env, shown, contract=eng.contract, saved=saved
     )
     removed_policies = policy_removal.policy_removals(eng, changes, shown)
+    layouts = _table_layout.replaced(eng.plugin, _read(shown))
+    replaced = (
+        _table_layout.explain(layouts, data_dir.hand_command(eng.workdir, eng.env))
+        if layouts
+        else None
+    )
     # Report what the plan's ``lifecycle.ignore_changes`` deliberately hides.
     # Without this, a contract whose column types no longer match the live
     # table plans clean and applies with exit 0 — including under the
@@ -890,11 +926,18 @@ def _review_plan(
     if not enforce:
         if said:
             cprint_literal(said)
-        _say_data_loss_ahead(data_changes, lost_in_place)
+        _say_data_loss_ahead(data_changes, lost_in_place, replaced)
         policy_removal.stop_for_policy_removal(args, logger, removed_policies, enforce=False)
         return [], updated
     _enforce_gates(
-        args, logger, eng.provider, changes, data_changes, lost_in_place, removed_policies
+        args,
+        logger,
+        eng.provider,
+        changes,
+        data_changes,
+        lost_in_place,
+        removed_policies,
+        replaced=replaced,
     )
     if said:
         cprint_literal(said)
@@ -937,6 +980,8 @@ def _enforce_gates(
     data_changes: Mapping[str, int],
     lost_in_place: List[str],
     removed_policies: List[str],
+    *,
+    replaced: Optional[Tuple[str, List[str]]] = None,
 ) -> None:
     """The data-loss gate, and the stop for the policies the plan takes off a table
     (``_apply_policy_removal``): the stop is raised before the gate when the gate would let the
@@ -946,7 +991,9 @@ def _enforce_gates(
     if stopped is not None and not _data_loss_refused(args, data_changes, lost_in_place):
         raise stopped
     try:
-        _enforce_data_loss_gate(args, logger, provider, changes, data_changes, lost_in_place)
+        _enforce_data_loss_gate(
+            args, logger, provider, changes, data_changes, lost_in_place, replaced=replaced
+        )
     except CLIError as refused:
         if stopped is None:
             raise
@@ -963,13 +1010,22 @@ def _data_loss_refused(args, data_changes: Mapping[str, int], lost_in_place: Lis
     return _data_loss_blocked(data_changes, False) or bool(lost_in_place)
 
 
-def _say_data_loss_ahead(data_changes: Mapping[str, int], lost_in_place: List[str]) -> None:
-    """``fluid plan --tofu``: say whether the apply will need ``--allow-data-loss``."""
+def _say_data_loss_ahead(
+    data_changes: Mapping[str, int],
+    lost_in_place: List[str],
+    replaced: Optional[Tuple[str, List[str]]] = None,
+) -> None:
+    """``fluid plan --tofu``: say whether the apply will need ``--allow-data-loss``.
+    ``replaced`` is :func:`_enforce_data_loss_gate`'s."""
     if _data_loss_blocked(data_changes, False) or lost_in_place:
         cprint(
             "  ⚠️  this plan destroys or changes existing data: `fluid apply` will refuse "
             "it unless given --allow-data-loss"
         )
+        if replaced is not None:
+            why, ways = replaced
+            for line in (why, *ways):
+                cprint_literal(f"               {line}", soft_wrap=True)
 
 
 def _preview_outside_opentofu(
@@ -1154,12 +1210,15 @@ def _plan_with_opentofu(
             "plan_tofu_show_failed",
             {"error": f"`tofu show -json {_WORKDIR_PLAN}` failed in {eng.workdir}"},
         )
+    plan, changes, shown, known = _plan_keeping_layouts(eng, plan, changes, shown)
     held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
     # Before the data-loss reading, and before any file is written next to plan.json.
     adoption = _table_adoption.check_plan(
         eng.plugin, eng.module, tables, shown, logger, held=held, owners=found.owners
     )
     plan, changes, shown = _plan_holding_tables(eng, logger, held, adoption, plan, changes, shown)
+    _table_layout.check(eng.plugin, shown, known)
+    _table_layout.say(logger, known)
     _same_objects.say_moves(runner.planned_moves(plan))
     _maintained.say_forgotten(eng.plugin, eng.contract, eng.actions, runner.planned_forgets(plan))
     governed = _maintained.check_owner(
@@ -1224,6 +1283,8 @@ def _plan_with_opentofu(
         **({"governedTables": sorted(governed)} if governed else {}),
         # Under planDigest too: the live Iceberg tables it updates in place, as asked.
         **_table_hold.record_field(updated),
+        # And the tables it keeps though the state had no record of their partition keys.
+        **_table_layout.record_field(known),
         "target": target,
     }
 
@@ -1631,6 +1692,7 @@ def _apply_bound_plan(
     removals = runner.saved_plan_removals(shown)
     if _same_objects.may_find(eng.plugin, removals):
         _same_objects.check(eng.plugin, shown)
+    _table_layout.check_bound(eng.plugin, shown, record)
     _same_objects.say_moves(_same_objects.moves_in(shown))
     _maintained.say_forgotten(
         eng.plugin, eng.contract, eng.actions, runner.saved_plan_forgets(shown)
@@ -4002,9 +4064,13 @@ def _enforce_data_loss_gate(
     changes: Mapping[str, int],
     data_changes: Mapping[str, int],
     lost_in_place: List[str],
+    *,
+    replaced: Optional[Tuple[str, List[str]]] = None,
 ) -> None:
     """The data-loss gate: refuse a plan that destroys a data-bearing resource or
     changes existing data in place, unless ``--allow-data-loss``; audit the override.
+    ``replaced`` says why the plan replaces live tables for their layout, and the ways on
+    (``_apply_table_layout.explain``); the flag is then the last of them.
 
     ``tofu`` has no CTAS/CLONE data snapshot (see AUTOGEN_SPIKE.md, risk R1), so a
     destructive plan fails closed.
@@ -4015,6 +4081,16 @@ def _enforce_data_loss_gate(
         losses = [f"plan destroys {destroys} resource(s)"] if destroys > 0 else []
         if lost_in_place:
             losses.append("plan changes existing data in place (" + "; ".join(lost_in_place) + ")")
+        if replaced is not None:
+            why, ways = replaced
+            raise CLIError(
+                1,
+                "opentofu_data_loss_gate",
+                {
+                    "error": "; ".join([*losses, why]) + "; `tofu` does not snapshot data",
+                    "remediation": ways,
+                },
+            )
         raise CLIError(
             1,
             "opentofu_data_loss_gate",

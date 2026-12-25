@@ -31,6 +31,7 @@ from fluid_build.forge.core.bundle import (
 from fluid_build.forge.core.plan_digest import (
     DBT_PROJECTS_FIELD,
     PlanBindingError,
+    compute_content_digest,
     compute_plan_digest,
     inject_digests,
     read_bundle_digest,
@@ -283,6 +284,12 @@ class TestPlanRecord:
         assert again[DBT_PROJECTS_FIELD] == plan[DBT_PROJECTS_FIELD]
 
 
+def _sign_again(plan: Dict[str, Any]) -> None:
+    """Both digests taken anew, as somebody who edits a plan on purpose can."""
+    plan["contentDigest"] = compute_content_digest(plan)
+    plan["planDigest"] = compute_plan_digest(plan)
+
+
 def _kind(plan: Dict[str, Any], bundle: Any = None) -> str:
     """The ``PlanBindingError`` kind ``verify_plan_binding`` refuses ``plan`` with."""
     with pytest.raises(PlanBindingError) as exc:
@@ -303,17 +310,17 @@ class TestVerify:
     def test_a_record_that_is_not_the_bundles_is_bundle_mismatch(self, bound) -> None:
         tgz, plan = bound
         plan[DBT_PROJECTS_FIELD]["transform"]["files"]["models/orders.sql"] = _sha(b"x")
-        plan["planDigest"] = compute_plan_digest(plan)  # re-signed: not a tamper
+        _sign_again(plan)  # not a tamper
         assert _kind(plan, tgz) == "bundle-mismatch"
 
     def test_a_stripped_record_is_bundle_mismatch(self, bound) -> None:
         tgz, plan = bound
         del plan[DBT_PROJECTS_FIELD]
-        plan["planDigest"] = compute_plan_digest(plan)
+        _sign_again(plan)
         assert _kind(plan, tgz) == "bundle-mismatch"
 
     def test_a_raw_plan_carrying_a_record_is_accepted(self) -> None:
         plan = inject_digests(_plan())
         plan[DBT_PROJECTS_FIELD] = {"transform": {"digest": "sha256:0", "files": {}}}
-        plan["planDigest"] = compute_plan_digest(plan)
+        _sign_again(plan)
         verify_plan_binding(plan)

@@ -466,7 +466,7 @@ class TestThePlannerVocabulary:
             for op in _OP_LITERAL.findall(path.read_text(encoding="utf-8")):
                 found.setdefault(op, path.relative_to(_AWS_PLANNER).as_posix())
         # The scan must see the planner, or it proves nothing.
-        assert {"glue.ensure_job", _MWAA_OP, "aws.s3.copy_prefix"} <= set(found)
+        assert {"glue.ensure_table", _MWAA_OP, "aws.s3.copy_prefix"} <= set(found)
         unclassified = {op: where for op, where in found.items() if op not in _classified()}
         assert unclassified == {}, (
             "planner ops the AWS OpenTofu emitter neither emits nor classifies: add each to "

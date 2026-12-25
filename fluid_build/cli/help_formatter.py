@@ -193,6 +193,10 @@ def print_main_help(parser: argparse.ArgumentParser) -> None:
                 "apply",
                 "Deploy end-to-end  [dim]--yes · --dry-run · --mode amend-and-build[/dim]",
             ),
+            (
+                "preview",
+                "Private Snowflake copy per PR  [dim]create · destroy[/dim]",
+            ),
         ],
     )
 
@@ -623,11 +627,13 @@ _COMMAND_ENRICHMENT: dict[str, tuple[str, str]] = {
         ),
     ),
     "preview": (
-        "Validate → Plan → Visualize in one step — without applying any changes.",
+        "Make, list and drop private Snowflake copies of a product, one per pull request.",
         (
-            "  fluid preview contract.fluid.yaml\n"
-            "  fluid preview contract.fluid.yaml --html report.html\n"
-            "  fluid preview contract.fluid.yaml --env dev --out plan.json"
+            "  fluid preview create contract.fluid.yaml --from-env prod --pr 123 "
+            "--reviewer-role LIBRARY_REVIEW\n"
+            "  fluid preview list contract.fluid.yaml\n"
+            "  fluid preview destroy contract.fluid.yaml --from-env prod --pr 123\n"
+            "  fluid preview sweep contract.fluid.yaml --from-env prod --expired --dry-run"
         ),
     ),
     "viz-plan": (

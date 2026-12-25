@@ -73,6 +73,8 @@ __all__ = [
     "collect_origins",
     "compose_contract",
     "compose_document",
+    "contract_has_refs",
+    "load_overlay_fields",
     "load_contract",
     "load_with_overlay",
     "compile_contract",
@@ -1961,6 +1963,7 @@ def load_overlay_document(
     if not env:
         return None
     _refuse_env_path(env, contract_path)
+    _refuse_reserved_env(env, contract_path)
     contract = Path(contract_path).resolve()
     for cand in _overlay_candidates(contract, env):
         if cand.exists():
@@ -1970,6 +1973,42 @@ def load_overlay_document(
                 raise ValueError(f"Overlay root must be an object/dict: {cand}")
             return cand, document
     return None
+
+
+def load_overlay_fields(
+    contract_path: str | Path,
+    env: Optional[str],
+    *fields: str,
+    ref_root: Optional[Union[str, Path]] = None,
+) -> Optional[Tuple[Path, Dict[str, Any]]]:
+    """The overlay of :func:`load_overlay_document` for a caller that reads ``fields`` of it:
+    its own file refs are resolved, as :func:`compose_contract` resolves them before the merge,
+    when one of these values holds a ``$ref`` (:func:`load_contract_fields`). A ref elsewhere
+    in it that does not resolve is not this caller's. ``#/`` pointers are kept: they name places
+    of the merged contract. Raises as those functions do."""
+    source = Path(contract_path).resolve()
+    found = load_overlay_document(source, env, ref_root=ref_root)
+    if found is None or not any(_ref_along(found[1], field.split(".")) for field in fields):
+        return found
+    path, document = found
+    root = _effective_ref_root(source, document, ref_root)
+    composed = _resolve_refs(
+        document,
+        path.resolve().parent,
+        ref_root=root.ref_root,
+        root_hint=root.root_hint,
+        ignored_ref_root_env=root.ignored_ref_root_env,
+        _source=path.resolve(),
+    )
+    if not isinstance(composed, dict):
+        raise ValueError(f"Overlay root must be an object/dict: {path}")
+    return path, composed
+
+
+def contract_has_refs(path: Union[str, Path]) -> bool:
+    """True when the contract file at ``path`` itself holds a ``$ref``, to a file or a
+    ``#/`` pointer."""
+    return find_ref_node(_parse_file(Path(path).resolve())) is not None
 
 
 def _confine_overlay(overlay: Path, contract: Path, ref_root: Optional[Union[str, Path]]) -> None:
@@ -2026,6 +2065,28 @@ def _is_env_component(env: Any) -> bool:
     if "\x00" in env or "/" in env or "\\" in env:
         return False
     return not ntpath.splitdrive(env)[0]
+
+
+def _refuse_reserved_env(env: str, contract_path: Union[str, Path]) -> None:
+    """Refuse ``pr-<number>`` in any spelling: ``contract_env_reserved``.
+
+    Those names belong to preview databases (:mod:`fluid_build.preview_env`), so an overlay of
+    that name is never read, and an environment meant for a preview never falls back to the
+    base contract and the databases the base binds.
+    """
+    from .preview_env import is_reserved_env, reserved_env_refusal
+
+    if not is_reserved_env(env):
+        return
+    from ._contract_loader import CLIError
+
+    refusal = CLIError(
+        1,
+        "contract_env_reserved",
+        {"env": env, "contract": str(contract_path), "error": reserved_env_refusal(env, "--env")},
+    )
+    refusal.args = (refusal.context["error"],)
+    raise refusal
 
 
 def _refuse_env_path(env: Any, contract_path: Union[str, Path]) -> None:

@@ -100,11 +100,13 @@ from ..published_texts import published_texts, refuse_labels
 from ..row_access import RowFilter, row_filters_for
 from ..same_objects import SameObjects
 from ..table_hold import TableHold
+from ..table_layout import KnownLayout, ReplacedLayout
 from ..versions import required_providers
 from . import (
     aws_glue_jars,
     aws_ingest,
     aws_layout,
+    aws_layout_trigger,
     aws_lf_addresses,
     aws_maintained,
     aws_storage,
@@ -1314,6 +1316,27 @@ class AwsIacPlugin:
             *aws_table_parameters.projection_changes(plan),
         ]
 
+    def replaced_layouts(self, plan: Mapping[str, Any]) -> List[ReplacedLayout]:
+        """The live Glue tables the saved plan replaces for their partition keys
+        (``aws_layout_trigger.replaced_layouts``)."""
+        return aws_layout_trigger.replaced_layouts(plan)
+
+    def known_layouts(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any]
+    ) -> Dict[str, KnownLayout]:
+        """The Glue tables of this product that the saved plan replaces only because the state
+        holds no record of their partition keys (``aws_layout_trigger.known_layouts``), by the
+        marker :meth:`table_made_by_forge` reads."""
+        return aws_layout_trigger.known_layouts(
+            plan, lambda values: self.table_made_by_forge(values, contract)
+        )
+
+    def unkept_layouts(
+        self, plan: Mapping[str, Any], known: Mapping[str, KnownLayout]
+    ) -> List[str]:
+        """Which of those tables a plan does not keep (``aws_layout_trigger.unkept_layouts``)."""
+        return aws_layout_trigger.unkept_layouts(plan, known)
+
     def unwritten_parameters(self, plan: Mapping[str, Any]) -> Dict[str, TableHold]:
         """The live parameters of a partitioned Glue table that the saved plan would remove
         and the contract does not write (``aws_table_parameters.unwritten_parameters``)."""
@@ -1699,7 +1722,7 @@ def _emit_glue(
             parameters[PRODUCT_ID_PARAMETER] = str(product_id)
         meta = contract.get("metadata") or {}
         layer = meta.get("layer")
-        product_type = meta.get("productType") or meta.get("product_type")
+        product_type = meta.get("productType")
         domain = contract.get("domain")
         version = contract.get("fluidVersion")
         if layer:
@@ -2316,8 +2339,9 @@ def _account_for_unemitted_op(action: Mapping[str, Any], requested: Optional[_Mw
 def _emit_glue_job(resources: Dict[str, Any], action: Mapping[str, Any], cid: str) -> None:
     """``glue.ensure_job`` → ``aws_glue_job`` (a Glue ETL job).
 
-    The planner only emits this op when both an IAM ``role`` and an S3
-    ``script_location`` are present — so the job is fully declarative.
+    The op comes from an ``orchestration.tasks`` entry with ``action:
+    aws.glue.ensure_job``; its ``params`` hold the IAM ``role`` and the S3
+    ``script_location``.
     """
     name = action.get("name")
     role = action.get("role")
@@ -2672,10 +2696,6 @@ def _emit_redshift_serverless(
     if iam_role:
         ns_body["iam_roles"] = [iam_role]
         ns_body["default_iam_role_arn"] = iam_role
-    if loc.get("admin_username"):
-        ns_body["admin_username"] = loc["admin_username"]
-    if loc.get("kms_key_id"):
-        ns_body["kms_key_id"] = loc["kms_key_id"]
     resources.setdefault("aws_redshiftserverless_namespace", {}).setdefault(ns_key, ns_body)
 
     wg_key = safe_ident(f"{cid}_rs_wg_{workgroup}")
@@ -2686,48 +2706,7 @@ def _emit_redshift_serverless(
         "workgroup_name": workgroup,
         "tags": tags,
     }
-    if loc.get("base_capacity") is not None:
-        wg_body["base_capacity"] = int(loc["base_capacity"])
-    if loc.get("publicly_accessible") is not None:
-        wg_body["publicly_accessible"] = bool(loc["publicly_accessible"])
-    if loc.get("subnet_ids"):
-        wg_body["subnet_ids"] = list(loc["subnet_ids"])
-    if loc.get("security_group_ids"):
-        wg_body["security_group_ids"] = list(loc["security_group_ids"])
     resources.setdefault("aws_redshiftserverless_workgroup", {}).setdefault(wg_key, wg_body)
-
-    # Private VPC access: when the workgroup is not publicly accessible
-    # AND the contract supplies ``private_endpoint_subnets``, emit an
-    # ``aws_redshiftserverless_endpoint_access`` resource. Without this
-    # the workgroup's natural hostname
-    # (``<wg>.<acct>.<region>.redshift-serverless.amazonaws.com``) has
-    # no published DNS entry in the workgroup's VPC and clients running
-    # inside that VPC (e.g. dbt-redshift on an EC2) cannot resolve it
-    # — ``getent hosts`` fails with NXDOMAIN even after the workgroup
-    # is AVAILABLE. The endpoint-access resource creates a dedicated
-    # VPC ENI with a published DNS hostname; its ``.address`` is what
-    # the dbt-redshift profile uses as ``host``.
-    ep_subnets = loc.get("private_endpoint_subnets")
-    if ep_subnets:
-        ep_key = safe_ident(f"{cid}_rs_ep_{workgroup}")
-        # endpoint_name has length / charset constraints similar to the
-        # workgroup. Reuse the workgroup name + ``-ep`` so the address
-        # is deterministic and human-readable.
-        endpoint_name = f"{workgroup}-ep"[:30]
-        ep_body: Dict[str, Any] = {
-            "endpoint_name": endpoint_name,
-            "workgroup_name": tofu_ref(f"aws_redshiftserverless_workgroup.{wg_key}.workgroup_name"),
-            "subnet_ids": list(ep_subnets),
-        }
-        if loc.get("private_endpoint_security_group_ids"):
-            ep_body["vpc_security_group_ids"] = list(loc["private_endpoint_security_group_ids"])
-        elif loc.get("security_group_ids"):
-            # Default: reuse the workgroup's SG (port 5439 already open
-            # from the right source SG).
-            ep_body["vpc_security_group_ids"] = list(loc["security_group_ids"])
-        resources.setdefault("aws_redshiftserverless_endpoint_access", {}).setdefault(
-            ep_key, ep_body
-        )
 
 
 def _emit_redshift_external_schema(

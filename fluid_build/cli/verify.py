@@ -3109,6 +3109,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                     probe_check_count += _probe_checked(c)
                     if not c.passed:
                         mismatch_count += 1
+                for note in r.notes:
+                    cprint_literal(f"      ℹ️  {note}")
     except Exception as exc:  # noqa: BLE001 — verify must not crash the CLI
         warning(f"Acquisition probes skipped: {exc}")
         acquisition_problems = [f"the probes did not run ({exc})"]

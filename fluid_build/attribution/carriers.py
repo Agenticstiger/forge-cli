@@ -121,7 +121,6 @@ CANNOT_CARRY: Dict[str, Dict[str, str]] = {
         "aws_cloudwatch_event_target": _CONFIGURES,
         "aws_scheduler_schedule": "the schedule has no tags (only its schedule group does); the invoked target carries the keys",
         "aws_iam_role_policy": _NO_TAG_API,
-        "aws_redshiftserverless_endpoint_access": _NO_TAG_API,
         "null_resource": "runs a command and is not a cloud resource",
     },
     "gcp": {

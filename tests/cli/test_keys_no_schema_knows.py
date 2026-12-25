@@ -4,13 +4,14 @@
 """Keys that no version of the contract schema knows, although a planner or an emitter read them.
 
 ``validate``, ``plan``, ``apply`` and ``generate iac`` refuse a contract with one of them, so such a
-reader has nothing to read. The planner of Google Cloud reads none of them any more. A key that a
-later schema takes leaves the table together with a reader for it.
+reader has nothing to read. The planners of Google Cloud and AWS and the module of AWS read none of
+them any more. A key that a later schema takes leaves the table together with a reader for it.
 """
 
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 import time
@@ -21,6 +22,9 @@ import pytest
 import yaml
 
 from fluid_build.cli import main
+from fluid_build.iac import get_iac_plugin
+from fluid_build.iac.providers.aws import CONTRACT_RECORD_PARAMETER
+from fluid_build.providers.aws.plan.planner import plan_actions as plan_for_aws
 from fluid_build.providers.gcp.plan.planner import plan_actions
 from fluid_build.schema_manager import FluidSchemaManager
 
@@ -42,6 +46,7 @@ GLUE_BUILD = {
     "repository": "./jobs",
     "properties": {"model": "loans"},
 }
+JOB_ROLE = "arn:aws:iam::123456789012:role/Desk"
 EXPOSE: Tuple[Any, ...] = ("exposes", 0)
 LOCATION = (*EXPOSE, "binding", "location")
 JOB = ("builds", 0, "properties")
@@ -64,6 +69,7 @@ KEYS: List[Tuple[Tuple[Any, ...], Any, Tuple[str, str], Dict[str, Any]]] = [
     ((*EXPOSE, "properties"), {"cluster_by": ["id"]}, SNOWFLAKE, SQL_BUILD),
     ((*EXPOSE, "cluster_by"), ["id"], SNOWFLAKE, SQL_BUILD),
     ((*JOB, "job_name"), "loans-etl", AWS, GLUE_BUILD),
+    ((*JOB, "role"), JOB_ROLE, AWS, GLUE_BUILD),
     ((*JOB, "script_location"), "s3://library/etl.py", AWS, GLUE_BUILD),
     ((*JOB, "glue_version"), "4.0", AWS, GLUE_BUILD),
     ((*JOB, "worker_type"), "G.1X", AWS, GLUE_BUILD),
@@ -72,10 +78,10 @@ KEYS: List[Tuple[Tuple[Any, ...], Any, Tuple[str, str], Dict[str, Any]]] = [
     ((*LOCATION, "kms_key_id"), "alias/shelf", AWS, SQL_BUILD),
     ((*LOCATION, "base_capacity"), 8, AWS, SQL_BUILD),
     ((*LOCATION, "publicly_accessible"), False, AWS, SQL_BUILD),
-    ((*LOCATION, "subnet_ids"), [], AWS, SQL_BUILD),
-    ((*LOCATION, "security_group_ids"), [], AWS, SQL_BUILD),
-    ((*LOCATION, "private_endpoint_subnets"), [], AWS, SQL_BUILD),
-    ((*LOCATION, "private_endpoint_security_group_ids"), [], AWS, SQL_BUILD),
+    ((*LOCATION, "subnet_ids"), ["subnet-1"], AWS, SQL_BUILD),
+    ((*LOCATION, "security_group_ids"), ["sg-1"], AWS, SQL_BUILD),
+    ((*LOCATION, "private_endpoint_subnets"), ["subnet-1"], AWS, SQL_BUILD),
+    ((*LOCATION, "private_endpoint_security_group_ids"), ["sg-1"], AWS, SQL_BUILD),
     (("metadata", "product_type"), "SDP", SNOWFLAKE, SQL_BUILD),
 ]
 
@@ -150,6 +156,57 @@ def test_the_planner_of_google_cloud_reads_none_of_them(
 
     contract = _contract("0.7.7", GOOGLE, build)
     assert plan(_with(copy.deepcopy(contract), where, holds)) == plan(contract)
+
+
+def _made_for_aws(contract: Dict[str, Any]) -> Tuple[Any, Any]:
+    """The plan and the module, without the copy of the contract that a Glue table keeps."""
+    actions = plan_for_aws(contract, "123456789012", "eu-west-1", logging.getLogger("test"))
+    module = get_iac_plugin("aws").emit(contract, actions)
+    for table in module.get("aws_glue_catalog_table", {}).values():
+        table["parameters"].pop(CONTRACT_RECORD_PARAMETER)
+    return actions, module
+
+
+@pytest.mark.parametrize(
+    "form, location",
+    [
+        ("iceberg", {"database": "lending", "table": "loans", "bucket": "library"}),
+        ("redshift_serverless", {"namespace": "desk", "workgroup": "desk", "database": "lending"}),
+    ],
+)
+def test_neither_the_planner_nor_the_module_of_aws_reads_one(form, location):
+    contract = _contract("0.7.7", AWS, GLUE_BUILD)
+    contract["exposes"][0]["binding"].update(format=form, location=location)
+    assert _errors(contract) == []
+    actions, module = _made_for_aws(contract)
+    assert module
+    # All of them at once: some were read only beside another one.
+    for where, holds, _bound, _build in KEYS:
+        if where != ("security",):
+            _with(contract, where, holds)
+    assert _made_for_aws(contract) == (actions, module)
+
+
+def test_a_glue_job_comes_from_a_task_not_from_the_build(tmp_path, monkeypatch, caplog):
+    contract = _contract("0.7.7", AWS, GLUE_BUILD)
+    job = {"name": "loans-etl", "role": JOB_ROLE, "script_location": "s3://library/etl.py"}
+    in_the_build = copy.deepcopy(contract)
+    in_the_build["builds"][0]["properties"].update(job)
+    with caplog.at_level(logging.WARNING, logger="test"):
+        actions, module = _made_for_aws(in_the_build)
+    assert "aws_glue_job" not in module
+    assert "glue.ensure_job" not in {action["op"] for action in actions}
+    assert "orchestration.tasks" in caplog.text and "aws.glue.ensure_job" in caplog.text
+
+    task = {"taskId": "etl", "type": "provider_action", "action": "aws.glue.ensure_job"}
+    contract["orchestration"] = {"engine": "airflow", "tasks": [{**task, "params": job}]}
+    monkeypatch.chdir(tmp_path)
+    Path("contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
+    assert main(["generate", "iac", "contract.fluid.yaml", "--out", "module"]) == 0
+    written = json.loads(Path("module/main.tf.json").read_text(encoding="utf-8"))
+    (made,) = written["resource"]["aws_glue_job"].values()
+    assert (made["name"], made["role_arn"]) == ("loans-etl", JOB_ROLE)
+    assert made["command"]["script_location"] == "s3://library/etl.py"
 
 
 @pytest.mark.parametrize(

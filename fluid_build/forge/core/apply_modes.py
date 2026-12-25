@@ -18,8 +18,8 @@ the plan (Part 1):
     │                      │ CREATE OR REPLACE     │            │                   │
     │ amend-and-build      │ same as amend         │ dbt run    │ preserved         │
     │                      │                       │ + dbt test │ transforms fresh  │
-    │ replace              │ auto-snapshot →       │ —          │ **dropped**       │
-    │                      │ CREATE OR REPLACE     │            │ backup retained   │
+    │ replace              │ CREATE OR REPLACE     │ —          │ **dropped**       │
+    │                      │                       │            │ no backup         │
     │ replace-and-build    │ same as replace       │ dbt run    │ **dropped**       │
     │                      │                       │ --full     │ rebuilt           │
     └──────────────────────┴───────────────────────┴────────────┴───────────────────┘
@@ -37,8 +37,9 @@ backend spark) once, on the runtime of the build that writes the table, with
 the job config the last apply deployed. The table's maintenance DAG runs it
 with ``--expose-id <expose>``.
 
-Destructive modes (``replace*``) require ``--allow-data-loss`` when the
-environment is not dev OR the target has rows. ``create-only`` hard-fails
+Destructive modes (``replace*``) require ``--allow-data-loss``. The gate lets a
+target in dev that is known to be empty pass, but ``fluid apply`` does not count
+the target's rows, so it asks every time. ``create-only`` hard-fails
 when the target already exists. ``dry-run`` renders DDL but makes zero
 calls against the warehouse.
 
@@ -149,20 +150,13 @@ def check_data_loss_gate(
     env: Optional[str],
     target_row_count: Optional[int],
     allow_data_loss: bool,
-    snapshot_available: bool = True,
 ) -> DataLossGateResult:
     """Decide whether a destructive mode may proceed.
 
-    ``snapshot_available`` says whether the apply engine that will actually
-    run takes the pre-flight zero-copy snapshot. Only the native path does:
-    its planners emit ``rollback_snapshot`` markers and the apply writes
-    ``.fluid/rollback-state.json``. The OpenTofu engine — the default for
-    every cloud in ``iac.cutover.OPENTOFU_DEFAULT_PROVIDERS`` — has no
-    CTAS/CLONE step, so there is no backup table and ``fluid rollback`` has
-    nothing to restore. The gate's message MUST reflect that: an operator
-    who reads "will be snapshotted", passes ``--allow-data-loss`` and drops
-    a populated table has been told they have a restore point they do not
-    have.
+    Its message says that nothing is backed up. The clouds apply through OpenTofu,
+    which has no CTAS/CLONE step, and the local provider takes no snapshot: an
+    operator who read "will be snapshotted" and passed ``--allow-data-loss`` was
+    told of a restore point that does not exist.
 
     Rules (in order of evaluation):
 
@@ -208,19 +202,11 @@ def check_data_loss_gate(
     else:
         row_part = f"target has {target_row_count:,} row(s)"
 
-    if snapshot_available:
-        recovery_part = (
-            "The pre-replace table will be snapshotted to <target>__backup_<ts> "
-            "so `fluid rollback` can restore it."
-        )
-    else:
-        recovery_part = (
-            "NO SNAPSHOT WILL BE TAKEN: this contract applies through the "
-            "OpenTofu engine, which has no CTAS/CLONE step, so no "
-            "<target>__backup_<ts> table is created and `fluid rollback` will "
-            "have no restore point. Back the target up yourself before "
-            "proceeding."
-        )
+    recovery_part = (
+        "NO SNAPSHOT WILL BE TAKEN: no <target>__backup_<ts> table is created, so "
+        "`fluid rollback` will have no restore point. Back the target up yourself "
+        "before proceeding."
+    )
     reason = (
         f"--mode {mode.value} is destructive ({env_part}; {row_part}). "
         f"Pass --allow-data-loss to confirm the drop. {recovery_part}"

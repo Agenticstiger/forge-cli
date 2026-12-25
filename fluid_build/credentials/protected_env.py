@@ -1182,7 +1182,9 @@ DOTENV_LOADABLE: FrozenSet[str] = frozenset(
         "FLUID_MCP_AUTH_TOKEN",
         "FLUID_OPENLINEAGE_API_KEY",
         # targets the contract or the operator's credentials already decide
-        # (FLUID_SOURCE_*: env_var() defaults in generated dbt sources.yml)
+        # (FLUID_SOURCE_*: env_var() defaults in generated dbt sources.yml; FLUID_DBT_PROJECT:
+        # the same in its profiles.yml, and fluid apply sets it itself)
+        "FLUID_DBT_PROJECT",
         "FLUID_SOURCE_DATABASE",
         "FLUID_SOURCE_SCHEMA",
         "FLUID_ATHENA_WORKGROUP",
@@ -1310,6 +1312,10 @@ NOT_PROCESS_ENV: FrozenSet[str] = frozenset(
         "FLUID_CONTRACT_NAME",
         "FLUID_DOMAIN",
         "FLUID_LAYER",
+        "FLUID_PREVIEW",
+        "FLUID_PREVIEW_EXPIRES_AT",
+        "FLUID_PREVIEW_PR",
+        "FLUID_PREVIEW_SOURCE",
         "FLUID_PRODUCT_TYPE",
         "FLUID_TEAM",
         # Snowflake masking, row-filter and storage lifecycle policy name prefixes

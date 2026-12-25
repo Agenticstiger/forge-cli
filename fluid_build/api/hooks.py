@@ -1,9 +1,12 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pre-land hook chain. Hooks run on each batch before destination write.
+"""Pre-land hook chain: hooks over the records of a build.
 
-Built-ins: dlp_scan, tokenize_pii, quality_gate, emit_lineage_input.
+Built-ins: dlp_scan, tokenize_pii, quality_gate, emit_lineage_input. The DuckDB runner runs
+dlp_scan and tokenize_pii over a sample of what has landed, to name the columns that look like
+PII; neither changes a landed value (``policy.privacy.masking`` does). quality_gate is read
+per row as the rows land, and emit_lineage_input does nothing.
 Third parties may register additional hooks via the entry-point group
 ``fluid_build.preland_hooks``.
 """

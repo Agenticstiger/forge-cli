@@ -2030,6 +2030,7 @@ def _run_post_land_hooks(
     stream_results: List[StreamResult],
     sink_format: str,
     failures: Optional[Dict[str, Dict[str, Any]]] = None,
+    scanned: Optional[List[str]] = None,
 ) -> Dict[str, List[str]]:
     """Sample each successfully-landed stream and run the HookChain.
 
@@ -2039,15 +2040,13 @@ def _run_post_land_hooks(
     that match PII patterns. Findings are logged and appear in the
     RunResult facets.
 
-    For full row-by-row masking, contract authors should pair
-    ``preLand: [dlp_scan, tokenize_pii]`` AND accept the row-by-row
-    cost (the runner falls back to a Python-side pipeline on the
-    next major). The current implementation is monitor-only.
+    ``tokenize_pii`` scans like ``dlp_scan``: the records a hook returns are
+    dropped. A column lands masked through ``policy.privacy.masking``.
 
     A stream that is not scanned (its rows cannot be read back, or a hook raises over them) is
     a warning, and when ``failures`` is given the stream is added to it as
     ``{"hook": <hook id or None>, "error": <class of the error>}``, which the run record
-    keeps: the scan is a check after landing, so it does not fail the run, and its absence must
+    keeps, and a stream that is scanned is added to ``scanned``: the scan is a check after landing, so it does not fail the run, and its absence must
     not look like a scan that found nothing. Only the class of an error is ever shown.
     """
     import duckdb
@@ -2087,6 +2086,8 @@ def _run_post_land_hooks(
                     failures[stream_name] = {"hook": None, "error": type(exc).__name__}
                 continue
             if not rows:
+                if scanned is not None:
+                    scanned.append(stream_name)
                 continue
             records = [dict(zip(cols, r, strict=False)) for r in rows]
             try:
@@ -2104,6 +2105,8 @@ def _run_post_land_hooks(
                 if failures is not None:
                     failures[stream_name] = {"hook": hook_id, "error": type(exc).__name__}
                 continue
+            if scanned is not None:
+                scanned.append(stream_name)
             classifications = result.classifications if hasattr(result, "classifications") else {}
             pii_cols = sorted(col for col, tags in (classifications or {}).items() if tags)
             if pii_cols:
@@ -2694,6 +2697,8 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
 def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     import duckdb
 
+    from .._acquisition_common import landed_exposes
+    from .._acquisition_destination import outputs_another_stage_delivers
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
@@ -2715,6 +2720,12 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused_layout:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_layout)
+    refused = _refused_destination(ctx, streams_to_run)
+    if refused:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused)
+    for said in outputs_another_stage_delivers(landed_exposes(ctx, "duckdb"), len(streams_to_run)):
+        LOG.warning(said)
     partition_by = _partition_columns(ctx)
     # A json append reads the old rows back by declared type: refuse before any write
     # (and before the run opens) when the expose declares none.
@@ -3069,14 +3080,16 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # the destination and run the HookChain to detect PII columns.
     # This is a lightweight monitoring pass (not row-by-row mutation):
     # findings are logged and bubbled into the RunResult facets so
-    # ``fluid status`` / catalog can surface them. Authors who need
-    # actual masking pair it with ``tokenize_pii`` and accept the
-    # row-by-row cost.
+    # ``fluid verify`` and the catalog can surface them. ``tokenize_pii``
+    # scans too; a column lands masked through ``policy.privacy.masking``.
     pii_findings: Dict[str, List[str]] = {}
     pii_scan_failures: Dict[str, Dict[str, Any]] = {}
+    pii_scanned: List[str] = []
     if ctx.hook_chain.hooks and failures == 0 and stream_results:
         try:
-            pii_findings = _run_post_land_hooks(ctx, stream_results, sink_format, pii_scan_failures)
+            pii_findings = _run_post_land_hooks(
+                ctx, stream_results, sink_format, pii_scan_failures, pii_scanned
+            )
         except Exception as exc:  # noqa: BLE001
             # Hook errors may wrap DuckDB exceptions whose messages can
             # echo DSN/secret content. Defensive: log only the class.
@@ -3205,6 +3218,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # (``"*"``: the scan failed as a whole).
     if pii_scan_failures:
         facets["pii_scan_failures"] = pii_scan_failures
+    # The scan runs only when every stream landed: without this, a run that scanned nothing
+    # reads like one that found nothing.
+    if pii_scanned:
+        facets["pii_scanned_streams"] = pii_scanned
     if bigquery_load:
         facets["bigquery_load"] = bigquery_load
     if databricks_load:
@@ -3389,7 +3406,11 @@ def _object_store_uri(binding: Dict[str, Any], loc: Dict[str, Any], path: str) -
     that never named one would move data off the machine on the strength of a
     default, which is not a decision a default should make.
     """
-    scheme = _OBJECT_STORE_SCHEMES.get(str(binding.get("platform") or "").lower())
+    from ...iac.provider_match import canonical_cloud
+
+    # ``s3``, ``glue`` and ``gcs`` are spellings of a cloud: the IaC reads them as it.
+    platform = str(binding.get("platform") or "").strip().lower()
+    scheme = _OBJECT_STORE_SCHEMES.get(canonical_cloud(platform) or platform)
     if scheme is None:
         return None
     # Reuse the warehouse module's own ``{{ env.VAR }}`` resolution so a bucket
@@ -3733,6 +3754,18 @@ def _binding_and_location(ctx: RunContext) -> Tuple[Dict[str, Any], Dict[str, An
     return binding, loc if isinstance(loc, dict) else {}
 
 
+def _refused_destination(ctx: RunContext, streams: List[str]) -> str:
+    """Why this build would leave its rows on this machine though its expose is bound to a
+    cloud, else ``""``. BigQuery and Databricks have a load of their own, which refuses what it
+    cannot take."""
+    from .._acquisition_common import landed_exposes
+    from .._acquisition_destination import refused_destination
+
+    if _bigquery_target(ctx) is not None or _is_databricks_binding(ctx):
+        return ""
+    return refused_destination(landed_exposes(ctx, "duckdb"), len(streams))
+
+
 def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str:
     """Why this build cannot write its partitioned Glue table, else ``""``.
 
@@ -4036,9 +4069,9 @@ def execute_duckdb_build(
 
     props = get_acquisition_build_props(build)
 
-    # Build the per-build HookChain from ``properties.preLand``: contracts declare pre-landing
-    # hooks that run on each batch before rows hit the destination. The supported ids are
-    # ``dlp_scan`` (PII classification) and ``tokenize_pii`` (mask / replace tagged columns).
+    # Build the per-build HookChain from ``properties.preLand``: hooks that look at a sample of
+    # the landed rows. The supported ids are ``dlp_scan`` and ``tokenize_pii``: both name the
+    # columns that look like PII, and neither changes a value.
     # An id nobody knows is skipped with a debug log, so a contract that names a later
     # release's hook still runs. A hook that is named and cannot start fails the build here,
     # before the run context is built and before anything lands (``PreLandHookError``).

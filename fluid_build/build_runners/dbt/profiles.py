@@ -1022,6 +1022,30 @@ def _bigquery_project(
     )
 
 
+def bigquery_project_of_the_run(build: Dict[str, Any], contract: Mapping[str, Any]) -> str:
+    """:func:`_bigquery_project` for a run whose profiles.yml forge does not write. The contract
+    may write a variable as ``${NAME}`` or as dbt's ``env_var`` too: ``fluid generate`` turns both
+    into a call in that file, so both are read here."""
+    from fluid_build.engines.dbt.profiles import filled_in
+
+    runtime = (build.get("execution") or {}).get("runtime") or {}
+    written = {"project": (runtime.get("resources") or {}).get("project")}
+    resources = _ProfileFields(build, "execution.runtime.resources", written, ())
+    project = _bigquery_project(build, resources, contract)
+    read = filled_in(project)
+    if read:
+        return read
+    raise DbtProfileError(
+        what=(
+            f"build '{build.get('id', 'unknown')}': the BigQuery project {project!r} reads an "
+            "environment variable that is not set"
+        ),
+        why="dbt would build in the project that the profiles.yml was generated with.",
+        fix="Set the variable, or name the project in execution.runtime.resources.project.",
+        doc=doc_url(),
+    )
+
+
 def _profile_for_runtime(
     build: Dict[str, Any],
     project_config: Dict[str, Any],

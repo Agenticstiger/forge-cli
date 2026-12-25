@@ -300,7 +300,6 @@ def test_real_redshift_serverless_namespace_and_workgroup(aws_real_project, aws_
                         "namespace": ns,
                         "workgroup": wg,
                         "database": "fluid",
-                        "base_capacity": 8,
                         "iam_role_arn": aws_real_role_arn("spectrum"),
                     },
                 },

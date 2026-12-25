@@ -1400,11 +1400,12 @@ def _source_system_id_for_build(source: Mapping[str, Any]) -> Optional[str]:
     file sources, etc.). Returns ``None`` when even ``kind`` is missing
     (caller can then skip the entry rather than emit a junk id).
     """
-    kind = (source.get("kind") or "").strip().lower()
+    kind = source.get("kind")
+    kind = kind.strip().lower() if isinstance(kind, str) else ""
     if not kind:
         return None
-    conn = source.get("connection") or {}
-    db = _database_of(conn)
+    conn = source.get("connection")
+    db = _database_of(conn) if isinstance(conn, Mapping) else None
     parts = [kind, db.strip()] if db else [kind]
     return _slugify_core("-".join(p for p in parts if p)) or kind
 
@@ -1434,6 +1435,8 @@ def builds_to_canonical_input_ports(
       * ``source_connection`` is a metadata-safe copy of the connection
         dict (via :func:`redact_source_connection`) — used by the DMM
         provider to populate SourceSystem ``custom`` fields.
+      * ``database`` is the database the build states, or ``None``, and
+        ``whole_source`` says that it names no streams.
       * ``contract_id`` is synthesized as
         ``<kind>://<database>/<stream>`` (mirrors OpenLineage namespace+
         name convention) so the ODPS-Bitol-required field is populated
@@ -1450,8 +1453,8 @@ def builds_to_canonical_input_ports(
     for build_index, build in enumerate(raw_builds):
         if not isinstance(build, Mapping):
             continue
-        properties = build.get("properties") or {}
-        source = properties.get("source")
+        properties = build.get("properties")
+        source = properties.get("source") if isinstance(properties, Mapping) else None
         if not isinstance(source, Mapping):
             continue
 
@@ -1471,10 +1474,12 @@ def builds_to_canonical_input_ports(
         if not isinstance(connection, Mapping):
             connection = {}
         safe_connection = redact_source_connection(connection)
-        database = _database_of(connection) or "default"
+        stated_database = _database_of(connection)
+        database = stated_database or "default"
 
         streams = source.get("streams") or []
-        if not isinstance(streams, list) or not streams:
+        whole_source = not isinstance(streams, list) or not streams
+        if whole_source:
             # Source declared without explicit streams — emit one port
             # representing the whole source (e.g. "this SDP ingests
             # everything from the postgres telco_source DB"). The port id
@@ -1513,6 +1518,9 @@ def builds_to_canonical_input_ports(
                     "constraints": None,
                     # Build-derived extras for DMM source-system upsert.
                     "source_connection": safe_connection,
+                    # The database the build states, and whether it names no streams.
+                    "database": stated_database,
+                    "whole_source": whole_source,
                 }
             )
 

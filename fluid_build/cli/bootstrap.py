@@ -606,6 +606,11 @@ CORE_COMMANDS: Tuple[CoreCommand, ...] = (
     CoreCommand(
         "verify", "verify", (_cmd("verify", "Verify deployed resources match contract schema"),)
     ),
+    CoreCommand(
+        "preview",
+        "preview",
+        (_cmd("preview", "Private Snowflake copies of a product for a pull request"),),
+    ),
     CoreCommand("viz_plan", "viz-plan", (_cmd("viz-plan", argparse.SUPPRESS),)),
     CoreCommand(
         "contract_tests",

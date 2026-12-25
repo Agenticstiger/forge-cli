@@ -45,6 +45,7 @@ def test_plan_json_is_what_it_was(contract, tmp_path):
         "attribution",
         "bindingMode",
         "bundleDigest",
+        "contentDigest",
         "contract",
         "contract_metadata",
         "format_version",

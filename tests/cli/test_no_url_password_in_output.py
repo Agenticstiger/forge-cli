@@ -309,6 +309,10 @@ _YAML_ERRORS: List[Case] = [
         ("odps", "import", C),
         ("odps-bitol", "validate", C),
         ("compute", "resolve", C),
+        ("preview", "create", C, "--pr", "7"),
+        ("preview", "destroy", C, "--pr", "7"),
+        ("preview", "sweep", C, "--expired", "--dry-run"),
+        ("preview", "list", C, "--live"),
     )
 ] + [
     _case("yaml-ide-validate", "unparsable-meta", "ide", "validate", C),
@@ -372,9 +376,24 @@ _COMPUTE: List[Case] = [
     _case("compute-resolve-unknown-class", "unknown-class", "compute", "resolve", C),
 ]
 
-CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS + _RETENTION + _COMPUTE
+#: ``preview`` quotes the platform of a binding it cannot copy, and a refused ``$ref``. Every
+#: case stops at the contract, before a connection is opened. ``list`` alone reads only the
+#: records of earlier previews; ``--live`` makes it load the contract.
+_PREVIEW: List[Case] = [
+    _case("preview-create", "unknown-keys", "preview", "create", C, "--pr", "7"),
+    _case("preview-destroy", "unknown-keys", "preview", "destroy", C, "--pr", "7"),
+    _case("preview-sweep", "unknown-keys", "preview", "sweep", C, "--expired", "--dry-run"),
+    _case("preview-list", "unknown-keys", "preview", "list", C, "--live"),
+    _case("preview-create-ref", "refused-ref", "preview", "create", C, "--pr", "7"),
+    _case("preview-destroy-ref", "refused-ref", "preview", "destroy", C, "--pr", "7"),
+    _case("preview-sweep-ref", "refused-ref", "preview", "sweep", C, "--expired", "--dry-run"),
+    _case("preview-list-ref", "refused-ref", "preview", "list", C, "--live"),
+]
 
-#: What a case must print: it would otherwise pass by failing before it reads the policy.
+CASES = _REPORTS + _YAML_ERRORS + _REFUSED_REFS + _RETENTION + _COMPUTE + _PREVIEW
+
+#: What a case must print: it would otherwise pass by failing before it reads the policy, or
+#: before it reads the binding.
 _PRINTS = {
     "compute-classes": "snowflake classes (default: small)",
     "compute-classes-json": '"description": "Front desk loads. ',
@@ -382,6 +401,10 @@ _PRINTS = {
     "compute-resolve": "small (policy default) -> FRONT_DESK_WH in dev",
     "compute-resolve-json": '"warehouse": "FRONT_DESK_WH"',
     "compute-resolve-unknown-class": "computeClass",
+    "preview-create": "a preview copies Snowflake schemas only",
+    "preview-destroy": "a preview copies Snowflake schemas only",
+    "preview-sweep": "a preview copies Snowflake schemas only",
+    "preview-list": "a preview copies Snowflake schemas only",
 }
 
 

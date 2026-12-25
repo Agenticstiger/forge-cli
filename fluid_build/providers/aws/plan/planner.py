@@ -223,7 +223,7 @@ def plan_actions(
     3. Replace snapshots — currently a no-op here (S3 prefix-copy
        backups are emitted in ``provider.py::AwsProvider.plan``).
     4. Expose — Glue tables, Athena views, Redshift tables.
-    5. Build — dbt / Lambda / Glue jobs.
+    5. Build — dbt / a query on Athena.
     6. Schedule — EventBridge / Step Functions.
 
     Args:
@@ -478,7 +478,7 @@ def _plan_build_transformations(
     """
     Plan build transformation actions.
 
-    Sets up dbt, Lambda functions, or Glue jobs for transformations.
+    Sets up dbt or a query on Athena for transformations.
     """
     actions = []
 
@@ -506,45 +506,15 @@ def _plan_build_transformations(
         )
 
     elif engine == "glue":
-        # AWS Glue ETL job planning
-        props = build_config.get("properties", {})
-        job_name = props.get("job_name") or f"{contract.get('id', 'unnamed').replace('.', '-')}-etl"
-        role = props.get("role")
-        script_location = props.get("script_location")
-
-        if role and script_location:
-            actions.append(
-                {
-                    "op": "glue.ensure_job",
-                    "id": f"glue_job_{job_name}",
-                    "name": job_name,
-                    "role": role,
-                    "script_location": script_location,
-                    "command_name": props.get("command_name", "glueetl"),
-                    "glue_version": props.get("glue_version", "4.0"),
-                    "worker_type": props.get("worker_type", "G.1X"),
-                    "number_of_workers": props.get("number_of_workers", 10),
-                    "timeout": props.get("timeout", 2880),
-                    "max_retries": props.get("max_retries", 0),
-                    "description": props.get(
-                        "description", f"ETL job for {contract.get('name', '')}"
-                    ),
-                    "default_arguments": props.get("default_arguments", {}),
-                    "extra_py_files": props.get("extra_py_files", []),
-                    "extra_jars": props.get("extra_jars", []),
-                    "connections": props.get("connections", []),
-                    "temp_dir": props.get("temp_dir")
-                    or f"s3://{account_id}-fluid-staging/glue-temp/",
-                    "tags": _get_resource_tags(contract),
-                }
+        # No schema version has a place for a job's role and script in a build.
+        logger.warning(
+            format_event(
+                "glue_job_skipped",
+                reason="a build with engine: glue plans no Glue job. To have forge create one, "
+                "add an entry to orchestration.tasks with a taskId, type: provider_action, "
+                "action: aws.glue.ensure_job and params: name, role, script_location",
             )
-        else:
-            logger.warning(
-                format_event(
-                    "glue_job_skipped",
-                    reason="'role' and 'script_location' required in build.properties for engine: glue",
-                )
-            )
+        )
 
     elif pattern == "embedded-logic":
         # Inline SQL execution via Athena. Flink SQL is not Athena SQL: that

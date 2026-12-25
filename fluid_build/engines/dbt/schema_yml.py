@@ -151,6 +151,7 @@ def generate_schema_yml(
     emitted_models: Optional[Set[str]] = None,
     build: Optional[Mapping[str, Any]] = None,
     elsewhere: AbstractSet[str] = frozenset(),
+    on_disk: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -207,6 +208,9 @@ def generate_schema_yml(
     ``relationships`` test on it: this project holds no model of it. A Snowflake expose's model
     is pinned to its declared table (:func:`_build_snowflake_table`), or refused, only where
     ``build`` writes the expose (``build_writes``). Without ``build``, every expose counts.
+    A Databricks expose's model takes its declared table as its alias, unless another node of
+    the project builds that name; ``on_disk`` are the names in use in the project's folder
+    (``_databricks_names``).
     """
     from fluid_build.iac.providers.gcp import governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
@@ -229,6 +233,13 @@ def generate_schema_yml(
     # All mart models go into a single schema.yml for now
     model_defs: List[Dict[str, Any]] = []
     snowflake_pinned: List[str] = []
+    databricks: Dict[str, str] = {}
+    if adapter == "databricks":
+        from ._databricks_names import databricks_aliases
+
+        databricks = databricks_aliases(
+            contract, emitted_models=emitted_models, on_disk=on_disk, elsewhere=elsewhere
+        )
 
     for index, expose in enumerate(exposes):
         if not isinstance(expose, dict):
@@ -356,6 +367,8 @@ def generate_schema_yml(
             permanent=keeps_more_than_a_day(expose),
         ):
             snowflake_pinned.append(model_def["name"])
+        if expose_id in databricks:
+            _set_alias(model_def, databricks[expose_id], version=version, caps=capabilities)
 
         if columns:
             model_def["columns"] = columns

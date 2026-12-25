@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import contextvars
 import functools
 import json
 import logging
@@ -37,6 +38,7 @@ import yaml
 
 from fluid_build._console import cprint, literal_error_text, one_line, success
 from fluid_build._console import error as console_error
+from fluid_build._gcp_project import DBT_PROJECT_ENV, PROJECT_ENV
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
     is_continuous_build,
@@ -60,6 +62,7 @@ from .profiles import (
     _load_dbt_project_config,
     _resolve_dbt_profile_name,
     _resolve_dbt_target_name,
+    bigquery_project_of_the_run,
     resolve_dbt_profiles_dir,
 )
 
@@ -99,6 +102,9 @@ DBT_ENV_EXACT_KEYS = frozenset(
         "PGSSLCERT",
         "PGSSLKEY",
         "PGSSLROOTCERT",
+        # The BigQuery project of a generated profiles.yml; GOOGLE_* and GCP_* go by prefix
+        *PROJECT_ENV,
+        DBT_PROJECT_ENV,
         # dbt in the container would otherwise load the mounted project's
         # .env, which the CLI read through credentials.protected_env
         "PYTHON_DOTENV_DISABLED",
@@ -627,6 +633,18 @@ def _env_is_user_forwarded(key: str, patterns: List[str]) -> bool:
     return False
 
 
+#: The BigQuery project of the dbt run that is being started, for dbt alone: a Python build beside
+#: it does not see it (:func:`_hand_over_project`).
+_RUN_PROJECT: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "fluid_dbt_run_project", default=None
+)
+
+
+def _run_project_env() -> Dict[str, str]:
+    project = _RUN_PROJECT.get()
+    return {DBT_PROJECT_ENV: project} if project else {}
+
+
 def _collect_dbt_container_env() -> Dict[str, str]:
     """The variables the dbt container inherits (``docker run -e NAME``).
 
@@ -652,7 +670,7 @@ def _collect_dbt_container_env() -> Dict[str, str]:
             env_vars[key] = value
     for key, value in project_exports().items():
         env_vars.setdefault(key, value)
-    return env_vars
+    return {**env_vars, **_run_project_env()}
 
 
 def _rewrite_dbt_args_for_container(
@@ -951,7 +969,7 @@ def _host_env() -> Dict[str, str]:
     switch (:mod:`fluid_build.providers._snowflake_sign_in`)."""
     from fluid_build.providers._snowflake_sign_in import child_environment
 
-    return dict(child_environment(dict(os.environ)))
+    return {**child_environment(dict(os.environ)), **_run_project_env()}
 
 
 def _build_containerized_dbt_command(
@@ -1310,30 +1328,50 @@ def _resolve_product_id_from_dir(contract_dir: Path, build: Dict[str, Any]) -> O
     reads: ``<contract_dir>/.fluid/runs/<contract.id>/<build.id>/runs/``.
 
     When a directory holds several contracts we disambiguate by matching the
-    build id; otherwise we fall back to the first contract that declares an
+    build id: the builds written in the contracts first, then those kept in
+    fragments. Otherwise we fall back to the first contract that declares an
     ``id``. Returns ``None`` when nothing resolves — the caller then skips
     the write rather than mis-keying the record.
     """
+    from fluid_build.contract_refs import find_ref_node, quiet_ref_warnings
+    from fluid_build.loader import load_contract_fields
+
     build_id = build.get("id")
     candidates = sorted(contract_dir.glob("*.fluid.yaml")) + sorted(
         contract_dir.glob("*.fluid.yml")
     )
-    fallback: Optional[str] = None
-    for path in candidates:
+
+    def read(path: Path, *fields: str) -> Tuple[Optional[str], Any]:
+        """The contract's id and its builds; an unreadable file declares neither."""
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, yaml.YAMLError):
-            continue
-        if not isinstance(doc, dict):
-            continue
+            with quiet_ref_warnings("the dbt runner read this contract for its id and builds"):
+                doc = load_contract_fields(path, *fields)
+        except Exception as exc:  # noqa: BLE001 - one bad neighbour never stops a build
+            LOG.debug("dbt_run_record_skip: path=%s error=%s", path.name, type(exc).__name__)
+            return None, []
         cid = doc.get("id")
-        if not cid:
+        return (str(cid) if cid else None), doc.get("builds") or []
+
+    def holds(builds: Any) -> bool:
+        return bool(build_id) and any(
+            isinstance(b, dict) and b.get("id") == build_id for b in builds
+        )
+
+    fallback: Optional[str] = None
+    in_fragments: List[Path] = []
+    for path in candidates:
+        cid, builds = read(path, "id")
+        if cid is None:
             continue
-        if fallback is None:
-            fallback = str(cid)
-        builds = doc.get("builds") or []
-        if build_id and any(isinstance(b, dict) and b.get("id") == build_id for b in builds):
-            return str(cid)
+        if holds(builds):
+            return cid
+        fallback = fallback or cid
+        if find_ref_node(builds) is not None:
+            in_fragments.append(path)
+    for path in in_fragments:
+        cid, builds = read(path, "id", "builds")
+        if cid is not None and holds(builds):
+            return cid
     return fallback
 
 
@@ -1562,6 +1600,38 @@ def _contract_of_build(contract_dir: Path, build: Dict[str, Any]) -> Optional[Di
     return found[0] if found else None
 
 
+def _hand_over_project(
+    build: Dict[str, Any],
+    profiles_dir: Path,
+    project_config: Dict[str, Any],
+    contract: Optional[Mapping[str, Any]],
+) -> None:
+    """Give dbt the BigQuery project of this run (:data:`_RUN_PROJECT`), when the profile it uses
+    asks for it.
+
+    The profiles.yml of a generated project is written once, and the contract that is applied may
+    name another project with its ``--env`` overlay. Refused where nothing tells the project: the
+    file would fall back to the one it was written with. A variable the operator set tells it."""
+    _RUN_PROJECT.set(None)
+    props = build.get("properties") or {}
+    output = _profile_output(
+        profiles_dir,
+        _resolve_dbt_profile_name(props, project_config),
+        props.get("target") or os.getenv("DBT_TARGET"),
+    )
+    read = output.get("project")
+    if not output:  # a templated target, for example
+        with contextlib.suppress(OSError, ValueError):
+            read = (profiles_dir / "profiles.yml").read_text(encoding="utf-8")
+    if contract is None or DBT_PROJECT_ENV not in str(read):
+        return
+    try:
+        _RUN_PROJECT.set(bigquery_project_of_the_run(build, contract))
+    except DbtProfileError:
+        if not os.environ.get(DBT_PROJECT_ENV):
+            raise
+
+
 def execute_dbt_build(
     build: Dict[str, Any],
     project_dir: Path,
@@ -1625,6 +1695,10 @@ def execute_dbt_build(
             run=DbtRun(
                 lambda: _dbt_runs_in_container(build), prepare=not dry_run, contract=contract
             ),
+        )
+        # dbt runs in the folder of the contract, where a relative DBT_PROFILES_DIR starts
+        _hand_over_project(
+            build, contract_dir / (profiles_dir or project_dir), project_config, contract
         )
     except (DbtProfileError, EnvTemplateError) as exc:
         # Refused before the profile is written, and before dbt starts.

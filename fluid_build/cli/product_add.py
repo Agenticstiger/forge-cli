@@ -19,6 +19,9 @@ The result is written back **in place, to the file the user named**, in that
 file's own serialisation (YAML in -> YAML out, JSON in -> JSON out). Writing a
 sibling ``.json`` for YAML input silently broke accumulation: every invocation
 re-read the untouched YAML, so ``product-add`` twice kept only the second item.
+
+An item the contract already has through a ``$ref`` is reported as already
+present and nothing is written: fragment files are never edited.
 """
 
 from __future__ import annotations
@@ -128,9 +131,14 @@ def run(args, logger: logging.Logger) -> int:
             raise CLIError(2, "contract_not_found", {"path": args.contract})
 
         info(logger, "product_add_loading", contract=args.contract)
-        from fluid_build.loader import _parse_file
+        from fluid_build.loader import _parse_file, load_contract_fields
 
         contract = _parse_file(contract_path)
+        composed = load_contract_fields(contract_path, "consumes", "exposes")
+        present, total = _lookup(composed, args)
+        if present and not _lookup(contract, args)[0]:
+            _report(args, logger, contract_path, 0, total)
+            return 0
 
         if args.what == "source":
             added, total = _add_source(contract, args)
@@ -144,22 +152,7 @@ def run(args, logger: logging.Logger) -> int:
         # invocation re-reads the (untouched) input and starts over.
         _dump_contract(contract_path, contract)
 
-        info(
-            logger,
-            "product_add_success",
-            what=args.what,
-            added=added,
-            total=total,
-            output=str(contract_path),
-        )
-        if added == 0:
-            cprint(
-                f"= {args.what} '{args.id}' already present in {contract_path} "
-                f"({total} total) — nothing to do"
-            )
-            info(logger, "product_add_duplicate", id=args.id)
-        else:
-            cprint(f"✅ Added {args.what} '{args.id}' to {contract_path} ({total} total)")
+        _report(args, logger, contract_path, added, total)
 
         return 0
 
@@ -167,6 +160,48 @@ def run(args, logger: logging.Logger) -> int:
         raise
     except Exception as e:
         raise CLIError(1, "product_add_failed", {"error": str(e)})
+
+
+def _report(args, logger: logging.Logger, contract_path: Path, added: int, total: int) -> None:
+    """Log and print what was added, or that the item was already there."""
+    info(
+        logger,
+        "product_add_success",
+        what=args.what,
+        added=added,
+        total=total,
+        output=str(contract_path),
+    )
+    if added == 0:
+        cprint(
+            f"= {args.what} '{args.id}' already present in {contract_path} "
+            f"({total} total) — nothing to do"
+        )
+        info(logger, "product_add_duplicate", id=args.id)
+    else:
+        cprint(f"✅ Added {args.what} '{args.id}' to {contract_path} ({total} total)")
+
+
+def _lookup(contract: Dict[str, Any], args) -> Tuple[bool, int]:
+    """Whether the item to add is in ``contract``, and how many items its list holds."""
+
+    def objects(value: Any) -> List[Dict[str, Any]]:
+        return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+    if args.what == "source":
+        items = objects(contract.get("consumes"))
+        wanted = (args.id, args.location or args.id)
+        return any((c.get("productId"), c.get("exposeId")) == wanted for c in items), len(items)
+    items = objects(contract.get("exposes"))
+    if args.what == "exposure":
+        return any(e.get("exposeId") == args.id for e in items), len(items)
+    if args.expose:
+        items = [e for e in items if e.get("exposeId") == args.expose]
+    block: Any = items[0] if items else {}
+    for key in ("contract", "dq"):
+        block = block.get(key) if isinstance(block, dict) else None
+    rules = objects(block.get("rules") if isinstance(block, dict) else None)
+    return any(r.get("id") == args.id for r in rules), len(rules)
 
 
 def _dump_contract(path: Path, contract: Dict[str, Any]) -> None:

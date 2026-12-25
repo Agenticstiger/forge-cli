@@ -468,6 +468,34 @@ def _run_from_generate(args, logger: logging.Logger) -> int:
     return run(args, logger)
 
 
+def _refuse_unresolved_refs(contract_path: str) -> None:
+    """Raise for a ``$ref`` that does not resolve, in the contract or with any overlay that
+    ``available_overlay_envs`` lists: the pipeline would be written without what the contract
+    decides (its extras, its build).
+
+    Only ``fluid generate ci`` asks. The readers below, which ``fluid ship`` uses too, fall back to
+    their defaults, and so does this command for a file that cannot be read for another reason.
+    """
+    from fluid_build.loader import (
+        RefResolutionError,
+        available_overlay_envs,
+        load_overlay_fields,
+        load_with_overlay,
+    )
+
+    for env in (None, *available_overlay_envs(contract_path)):
+        try:
+            load_overlay_fields(contract_path, env)
+        except Exception:  # noqa: BLE001 - the overlay file itself: the default, as below
+            continue
+        try:
+            load_with_overlay(contract_path, env, _SCAN_LOG)
+        except RefResolutionError:
+            raise
+        except Exception:  # noqa: BLE001 - unreadable: the default, as below
+            continue
+
+
 def _composed_contract(contract_path: str) -> Dict[str, Any]:
     """The contract as every command reads it (fragments in, no env), or ``{}``
     when it cannot be read: the caller then falls back to its defaults."""
@@ -906,6 +934,7 @@ def run(args, logger: logging.Logger) -> int:
 
         contract_path = getattr(args, "contract", None) or "contract.fluid.yaml"
         workdir, pipeline_contract = _pipeline_location(contract_path)
+        _refuse_unresolved_refs(contract_path)
         # Stage 3 runs unless the operator turns it off. It is not inferred
         # from builds[].pattern: `fluid generate artifacts` succeeds on a
         # contract whose every build is a reference build and still writes the
