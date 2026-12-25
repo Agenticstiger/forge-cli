@@ -22,6 +22,7 @@ file, with no plan of its own but the plugin's checks of the session
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import os
@@ -4373,7 +4374,7 @@ def _guard_packaging_transitions(
         state, known = without_lookups(contract, state, import_candidates)
     unowned = getattr(plugin, "without_unowned_containers", None)
     if callable(unowned):
-        read = lambda: runner.tofu_state_resources(workdir, env=env)  # noqa: E731
+        read = functools.partial(runner.tofu_state_resources, workdir, env=env)
         state, more = unowned(contract, state, read)
         known += more
     try:
