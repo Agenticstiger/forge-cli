@@ -51,6 +51,7 @@ _STARTERS: Dict[str, Callable[[], PreLandHook]] = {
     "tokenize": _tokenize_pii,
 }
 _CANONICAL = {"tokenize": "tokenize_pii"}
+_SCAN, _TOKENIZER = "dlp_scan", "tokenize_pii"
 
 
 def _plain(text: Any) -> str:
@@ -79,10 +80,18 @@ def start_pre_land_hooks(ids: Iterable[Any], *, build_id: Any = None) -> List[Pr
     ``quality_gate`` is read per row where a build lands its rows, so it has no entry here.
     ``emit_lineage_input`` does nothing, which one warning says. An id this runner does not start is skipped, as a contract may name a hook of a later
     release. A hook that cannot start raises :class:`PreLandHookError`.
+
+    ``tokenize_pii`` recognises no column by itself. Named without ``dlp_scan``, it brings that scan
+    with it, in front: a run of it alone would find nothing whatever the rows hold.
     """
     started: List[PreLandHook] = []
-    for raw in ids:
-        hook_id = str(raw).strip().lower()
+    asked = [str(raw).strip().lower() for raw in ids]
+    tokenizers = [
+        n for n, hook_id in enumerate(asked) if _CANONICAL.get(hook_id, hook_id) == _TOKENIZER
+    ]
+    if tokenizers and _SCAN not in asked:
+        asked.insert(tokenizers[0], _SCAN)
+    for hook_id in asked:
         if hook_id == "quality_gate":
             continue
         if hook_id == "emit_lineage_input":

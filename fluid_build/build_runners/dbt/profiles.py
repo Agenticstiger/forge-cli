@@ -566,6 +566,9 @@ class DbtRun:
     prepare: bool = True
     #: The contract of the build, whose exposes name the BigQuery project.
     contract: Optional[Mapping[str, Any]] = None
+    #: What a generated Snowflake profile takes over the contract and the environment: the
+    #: warehouse and query tag the run decided (``compute_run``).
+    snowflake: Mapping[str, str] = field(default_factory=dict)
 
 
 def _duckdb_error(
@@ -950,6 +953,7 @@ def _build_generated_dbt_profile(
     *,
     site: Optional[DuckDBSite] = None,
     contract: Optional[Mapping[str, Any]] = None,
+    snowflake: Optional[Mapping[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """The profile for ``build``'s platform, credentials from the environment.
 
@@ -968,7 +972,9 @@ def _build_generated_dbt_profile(
     written in its secret marker, with no Jinja at all (:data:`_SECRET_PREFIX`), so a value that
     holds it is refused.
     """
-    profile = _profile_for_runtime(build, project_config, site=site, contract=contract)
+    profile = _profile_for_runtime(
+        build, project_config, site=site, contract=contract, snowflake=snowflake
+    )
     if profile is None:
         return None
     text: Dict[str, Any] = inert(profile)
@@ -1094,6 +1100,7 @@ def _profile_for_runtime(
     *,
     site: Optional[DuckDBSite] = None,
     contract: Optional[Mapping[str, Any]] = None,
+    snowflake: Optional[Mapping[str, str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """The profile of :func:`_build_generated_dbt_profile`, before its strings are made text."""
     execution = build.get("execution") or {}
@@ -1131,6 +1138,7 @@ def _profile_for_runtime(
         if role:
             output["role"] = role
 
+        output.update(snowflake or {})
         output.update(_snowflake_sign_in(build, site))
         return {profile_name: {"target": target_name, "outputs": {target_name: output}}}
 
@@ -1420,9 +1428,10 @@ def _create_temp_dbt_profiles_dir(
     *,
     site: Optional[DuckDBSite] = None,
     contract: Optional[Mapping[str, Any]] = None,
+    snowflake: Optional[Mapping[str, str]] = None,
 ) -> Tuple[Optional[Path], Optional["tempfile.TemporaryDirectory[str]"]]:
     generated_profile = _build_generated_dbt_profile(
-        build, project_config, site=site, contract=contract
+        build, project_config, site=site, contract=contract, snowflake=snowflake
     )
     if not generated_profile:
         return None, None
@@ -1504,7 +1513,7 @@ def resolve_dbt_profiles_dir(
 
     site = DuckDBSite(project_dir, base, workspace, run.in_container, run.prepare)
     generated = _create_temp_dbt_profiles_dir(
-        build, project_config, site=site, contract=run.contract
+        build, project_config, site=site, contract=run.contract, snowflake=run.snowflake
     )
     if generated[0] is None:
         # No --profiles-dir: dbt reads profiles.yml from its working directory.

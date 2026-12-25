@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from importlib import import_module
+from importlib.util import find_spec
 from typing import Any, Iterator
 
 import pytest
@@ -243,14 +245,23 @@ _FAKESNOW_SERVER_ACCOUNT = "forge_emulated"
 
 
 def _have_fakesnow_server() -> bool:
-    """Return True if fakesnow's optional server extra is importable."""
-    try:
-        import fakesnow.server  # noqa: F401
-        import uvicorn  # noqa: F401
+    """Return True if fakesnow and the packages of its server extra are installed.
 
-        return True
-    except ImportError:
-        return False
+    Installed, not importable: a part of fakesnow that a release moved or renamed
+    fails the fixture that uses it, and never turns into a skip.
+    """
+    return all(find_spec(name) is not None for name in ("fakesnow", "starlette", "uvicorn"))
+
+
+def _fakesnow_app() -> Any:
+    """fakesnow's Snowflake wire protocol app, built as its own ``fakesnow.server()`` builds it.
+
+    fakesnow 0.15 has an app factory, and releases before it one app on the module.
+    ``fakesnow.server()`` itself is not used: importing the submodule of the same name
+    replaces that function.
+    """
+    module = import_module("fakesnow.server")
+    return module.create_app() if hasattr(module, "create_app") else module.app
 
 
 def requires_fakesnow_server(
@@ -275,7 +286,6 @@ def fakesnow_server() -> Iterator[int]:
     import threading
     import time as _time
 
-    import fakesnow.server
     import uvicorn
 
     probe = socket.socket()
@@ -284,7 +294,7 @@ def fakesnow_server() -> Iterator[int]:
     probe.close()
 
     server = uvicorn.Server(
-        uvicorn.Config(fakesnow.server.app, host="127.0.0.1", port=port, log_level="error")
+        uvicorn.Config(_fakesnow_app(), host="127.0.0.1", port=port, log_level="error")
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -294,7 +304,7 @@ def fakesnow_server() -> Iterator[int]:
                 break
             _time.sleep(0.1)
         else:
-            pytest.skip("fakesnow server did not start within 10s")
+            pytest.fail("fakesnow server did not start within 10s")
         yield port
     finally:
         server.should_exit = True

@@ -45,6 +45,8 @@ from typing import Any, Dict, Iterator, List, Optional
 import pytest
 import yaml
 
+from fluid_build.providers.snowflake.connection import SnowflakeConnection
+
 from ._live_snowflake import connect_kwargs
 from .conftest import LIVE_NAMES
 
@@ -464,7 +466,9 @@ def test_live_a_preview_is_private_and_only_its_own_databases_are_dropped(
 
 
 class _Connection:
-    """The one method of forge's connection a preview session uses, over the connector's own."""
+    """The two methods of forge's connection a preview session uses, over the connector's own."""
+
+    records = SnowflakeConnection.records
 
     def __init__(self, conn: Any):
         self._conn = conn

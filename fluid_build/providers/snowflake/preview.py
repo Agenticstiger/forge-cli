@@ -127,6 +127,10 @@ _GRANT_NAME = re.compile(r"[A-Z_][A-Z0-9_$]*(\.[A-Z_][A-Z0-9_$]*){0,2}(\([A-Z0-9
 #: The schemas every database has, which ``create`` does not make.
 _NOT_CLONES = frozenset({"PUBLIC", "INFORMATION_SCHEMA"})
 
+#: A database role of Snowflake's own ``SNOWFLAKE`` database, as ``SHOW GRANTS`` prints its name:
+#: exactly that database, then one part. A database named ``"SNOWFLAKE.X"`` does not match.
+_SNOWFLAKE_DATABASE_ROLE = re.compile(r'(?:SNOWFLAKE|"SNOWFLAKE")\.(?:"[^".]+"|[^".]+)')
+
 
 def begin(session: "Session") -> None:
     """Every preview session: the running role's own privileges (secondary roles off), and one
@@ -225,6 +229,12 @@ def target_of(contract: Mapping[str, Any]) -> Target:
             raise _refuse_target(
                 str(exc), "Name the database, schema and table in upper case."
             ) from None
+        if database == "SNOWFLAKE":
+            raise _refuse_target(
+                f"exposes[{index}] is bound to the SNOWFLAKE database, which Snowflake keeps for "
+                "itself.",
+                "Bind the expose to a database of the product.",
+            )
         if schema in _NOT_CLONES:
             raise _refuse_target(
                 f"exposes[{index}] is bound to {database}.{schema}. Every new database has a schema "
@@ -313,6 +323,7 @@ def role_closure(session: Session, role: str) -> RoleClosure:
     """Walk ``role``'s hierarchy with ``SHOW GRANTS TO ROLE`` (and ``TO DATABASE ROLE``)."""
     pending: List[Tuple[str, str]] = [("ROLE", role), ("ROLE", "PUBLIC")]
     seen: Set[Tuple[str, str]] = set()
+    unread: Set[Tuple[str, str]] = set()  # held, and counted, but their grants are not read
     grants: List[Dict[str, Any]] = []
     while pending:
         kind, name = pending.pop()
@@ -324,13 +335,20 @@ def role_closure(session: Session, role: str) -> RoleClosure:
                 "preview_role_hierarchy_too_deep",
                 f"Role {role} holds more than {_MAX_ROLES} roles, so its privileges cannot be read.",
             )
+        # Its privileges stay inside SNOWFLAKE, which is no source and no preview (target_of):
+        # docs.snowflake.com/en/sql-reference/sql/grant-privilege, database roles.
+        if (kind, name) in unread:
+            continue
         for row in _grants_to(session, kind, name):
             grants.append({**row, "holder": name, "holder_kind": kind})
             on = str(row.get("granted_on") or "").upper()
             if on == "ROLE" and str(row.get("privilege") or "").upper() == "USAGE":
                 pending.append(("ROLE", _plain(row.get("name"))))
             elif on == "DATABASE_ROLE" and str(row.get("privilege") or "").upper() == "USAGE":
-                pending.append(("DATABASE_ROLE", _plain(row.get("name"))))
+                held = ("DATABASE_ROLE", _plain(row.get("name")))
+                if _SNOWFLAKE_DATABASE_ROLE.fullmatch(str(row.get("name") or "")):
+                    unread.add(held)
+                pending.append(held)
     roles = tuple(sorted(n for k, n in seen if k == "ROLE"))
     database_roles = tuple(sorted(n for k, n in seen if k == "DATABASE_ROLE"))
     return RoleClosure(role, roles, database_roles, tuple(grants))
@@ -422,6 +440,21 @@ def _exists(session: Session, kind: str, name: str, scope: str = "") -> List[Dic
     wildcard and ignores case, so the rows are filtered here."""
     rows = session.query(f"SHOW {kind} LIKE {lit(name)}{scope}")
     return [row for row in rows if _plain(row.get("name")) == name]
+
+
+def _check_warehouse(session: Session, database: str) -> None:
+    """A read that needs a warehouse, before any change: the privacy step reads
+    ``INFORMATION_SCHEMA``, which needs one, and ``SHOW`` does not, so a session without a
+    warehouse would otherwise stop only once the preview exists."""
+    try:
+        session.query(f"SELECT SCHEMA_NAME FROM {q(database)}.INFORMATION_SCHEMA.SCHEMATA LIMIT 1")
+    except Exception as exc:  # noqa: BLE001 - before any change, a refusal
+        raise PreviewRefusal(
+            "preview_warehouse_unusable",
+            f"{database}.INFORMATION_SCHEMA cannot be read ({exc}). A preview needs a warehouse "
+            "that the running role may use with secondary roles off.",
+            ["Set a warehouse for the role that runs fluid preview, and grant it USAGE there."],
+        ) from None
 
 
 def _check_sources(session: Session, target: Target) -> None:
@@ -1513,6 +1546,8 @@ def _check_before_change(
     check_running_role(closure, allow_governance_role=options.allow_governance_role)
     reviewers = _reviewer_closures(session, options.reviewer_roles)
     _check_sources(session, target)
+    for database in target.databases:
+        _check_warehouse(session, database)
     _check_tags(session, target.tag_home)
     existing = _check_existing(session, target, options, previews)
     if len(existing) < len(previews):

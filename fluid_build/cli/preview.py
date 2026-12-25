@@ -18,9 +18,9 @@ contract's Snowflake settings say, and runs with secondary roles off.
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set
 
 from fluid_build._contract_loader import CLIError, load_contract_with_overlay
@@ -133,7 +133,7 @@ def _refusal(exc: Any) -> CLIError:
 
 class _SnowflakeSession:
     """:class:`fluid_build.providers.snowflake.preview.Session` over a forge connection: each
-    query's rows are read back with ``RESULT_SCAN``, keyed by lower-case column name."""
+    query is one statement, its rows keyed by lower-case column name."""
 
     def __init__(self, connection: Any):
         self._connection = connection
@@ -142,20 +142,26 @@ class _SnowflakeSession:
         self._connection.execute(sql)
 
     def query(self, sql: str) -> List[Dict[str, Any]]:
-        self._connection.execute(sql)
-        rows = self._connection.execute(
-            "SELECT OBJECT_CONSTRUCT(*) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))"
-        )
-        if rows is None:
-            # The connection answers None when it could not fetch the rows: never read that
-            # as "nothing there", which the privacy step would take for "nothing to revoke".
-            raise RuntimeError(f"Snowflake returned no result for: {sql.split(' ', 3)[:3]}")
-        out: List[Dict[str, Any]] = []
-        for row in rows:
-            value = row[0]
-            data = json.loads(value) if isinstance(value, str) else dict(value or {})
-            out.append({str(key).lower(): item for key, item in data.items()})
-        return out
+        return [
+            {
+                str(name).lower(): _plain_value(value)
+                for name, value in row.items()
+                if value is not None
+            }
+            for row in self._connection.records(sql)
+        ]
+
+
+def _plain_value(value: Any) -> Any:
+    """A column's value as the preview compares it: text, a truth value or a number. The
+    connector's other types (a timestamp, a fixed-point number, bytes) become one of those."""
+    if isinstance(value, (str, bool, int, float, list, dict)):
+        return value
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, (bytes, bytearray)):
+        return value.hex().upper()
+    return str(value)
 
 
 def _connect(contract: Mapping[str, Any]) -> Any:

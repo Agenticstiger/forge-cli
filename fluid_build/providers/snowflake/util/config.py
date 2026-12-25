@@ -648,6 +648,18 @@ def _browser_sign_in_refusal(account: Any) -> str:
     )
 
 
+def query_tag(contract: Optional[Mapping[str, Any]], environment: Any = None) -> str:
+    """``forge[:<contract id>][:<environment>]``, the ``QUERY_TAG`` of a session."""
+    parts = ["forge"]
+    if contract is not None and isinstance(contract, Mapping):
+        contract_id = contract.get("id") or contract.get("metadata", {}).get("name")
+        if contract_id:
+            parts.append(str(contract_id))
+    if environment:
+        parts.append(str(environment))
+    return ":".join(parts)
+
+
 def get_connection_params(
     account: Optional[str] = None,
     warehouse: Optional[str] = None,
@@ -784,17 +796,10 @@ def get_connection_params(
     # attributable in Snowflake's QUERY_HISTORY view. This is the single
     # highest-leverage change for cost/ops observability — without it,
     # platform teams cannot attribute warehouse spend back to contracts.
-    query_tag_parts = ["forge"]
-    if contract is not None and isinstance(contract, Mapping):
-        contract_id = contract.get("id") or contract.get("metadata", {}).get("name")
-        if contract_id:
-            query_tag_parts.append(str(contract_id))
-    if kwargs.get("environment"):
-        query_tag_parts.append(str(kwargs["environment"]))
-    query_tag = ":".join(query_tag_parts)
+    tag = query_tag(contract, kwargs.get("environment"))
 
     session_params = dict(kwargs.get("session_params") or {})
-    session_params.setdefault("QUERY_TAG", query_tag)
+    session_params.setdefault("QUERY_TAG", tag)
     params["session_params"] = session_params
 
     for key in ["application", "insecure_mode", "ocsp_response_cache_filename"]:
