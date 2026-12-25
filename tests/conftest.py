@@ -19,6 +19,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from tests._infrastructure import aws_folder_watch
+
 # ── DuckDB extensions: installed once, before the xdist workers start ──
 #
 # INSTALL writes an extension into the folder every DuckDB on the machine shares
@@ -314,8 +316,42 @@ def _stop_leaked_monitoring_threads():
             pass
 
 
+@pytest.fixture(scope="session")
+def _no_aws_folder(tmp_path_factory):
+    """A folder with no AWS file in it."""
+    return tmp_path_factory.mktemp("no-aws")
+
+
+def _point_aws_at(folder, monkeypatch) -> None:
+    from fluid_build.providers import _s3_credentials
+
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(folder / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(folder / "credentials"))
+    # The token directories the resolver's lookup memory stamps.
+    monkeypatch.setattr(
+        _s3_credentials,
+        "_WATCHED_DIRECTORIES",
+        (str(folder / "sso-cache"), str(folder / "cli-cache")),
+    )
+    # The folder is the same for every test, so what one looked for in vain is not kept for the next.
+    monkeypatch.setattr(_s3_credentials, "_nothing_found", {})
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_aws_folder(monkeypatch, _no_aws_folder):
+    """No test reads the login in ``~/.aws``: not its two files, and not the token folders.
+
+    These four are what leads forge and botocore to it (botocore's own SSO folders only through a
+    profile in the two files), so the home folder stays where it is: many tests use it for something
+    else, such as DuckDB's extensions. A test that needs a file of its own names it after this. A
+    fixture of a module or a session runs before it. ``tests/iac`` replaces it, because some tests
+    there use a real identity on purpose. ``_infrastructure/aws_folder_watch.py`` watches it.
+    """
+    _point_aws_at(_no_aws_folder, monkeypatch)
+
+
 @pytest.fixture
-def no_ambient_aws_identity(monkeypatch, tmp_path_factory):
+def no_ambient_aws_identity(monkeypatch, _no_aws_folder):
     """No AWS identity from this machine: no keys, no profile, no config file, no metadata call.
 
     forge resolves the AWS chain itself (``providers/_s3_credentials.py``), so a test that builds
@@ -341,15 +377,8 @@ def no_ambient_aws_identity(monkeypatch, tmp_path_factory):
         "AWS_CREDENTIAL_FILE",
     ):
         monkeypatch.delenv(var, raising=False)
-    nowhere = tmp_path_factory.mktemp("no-aws")
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(nowhere / "config"))
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(nowhere / "credentials"))
+    _point_aws_at(_no_aws_folder, monkeypatch)
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    # The token directories the resolver's lookup memory stamps: not the machine's own.
-    monkeypatch.setattr(
-        "fluid_build.providers._s3_credentials._WATCHED_DIRECTORIES",
-        (str(nowhere / "sso-cache"), str(nowhere / "cli-cache")),
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -839,7 +868,10 @@ _FLUID_AT_START = pytest.StashKey["dict[str, tuple]"]()
 
 
 def pytest_sessionstart(session):
-    """Note ``.fluid`` of the directory the run started in, once, in the controlling process."""
+    """Note ``.fluid`` of the directory the run started in, once, in the controlling process, and
+    watch the real AWS folder when the run asks for it."""
+    if aws_folder_watch.is_on():
+        session.config.pluginmanager.register(aws_folder_watch, aws_folder_watch.__name__)
     if not os.environ.get("PYTEST_XDIST_WORKER"):
         _timeline_for(session.config)
         session.config.stash[_FLUID_AT_START] = (
