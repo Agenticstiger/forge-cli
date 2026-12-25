@@ -2782,3 +2782,170 @@ def test_a_weekly_objective_is_checked(tmp_path, aws, days, status, code):
     freshness = report["results"]["subscriptions"]["dimensions"]["freshness"]
     assert (freshness["status"], exit_code) == (status, code)
     assert freshness["objective_seconds"] == 7 * 86400
+
+
+# ── Partition folders the projection never reaches ──────────────────────
+
+
+def _projected(*, masked: bool = False):
+    """``(expose, contract)`` of a table projected by the enum key ``room``."""
+    expose = {
+        "exposeId": "visits",
+        "binding": {
+            "platform": "aws",
+            "format": "parquet",
+            "location": {
+                "bucket": "northwind-demo-lake",
+                "path": "gym/visits/",
+                "database": "gym",
+                "table": "visits",
+                "region": REGION,
+                "partitionBy": ["room"],
+            },
+        },
+        "contract": {
+            "schema": [
+                {"name": "id", "type": "string"},
+                {"name": "room", "type": "enum(pool,track)", "required": True},
+            ]
+        },
+    }
+    if masked:
+        expose["policy"] = {"privacy": {"masking": [{"column": "room", "strategy": "hash"}]}}
+    return expose, {"exposes": [expose]}
+
+
+class _Listing:
+    def __init__(self, folders=(), error: Optional[str] = None) -> None:
+        self.folders = list(folders)
+        self.error = error
+
+    def list_objects_v2(self, **request: Any) -> Dict[str, Any]:
+        if self.error:
+            exc = RuntimeError("User arn:aws:iam::123456789012:user/x is not authorized")
+            exc.response = {"Error": {"Code": self.error}}  # type: ignore[attr-defined]
+            raise exc
+        prefix = request["Prefix"]
+        return {"CommonPrefixes": [{"Prefix": f"{prefix}{f}/"} for f in self.folders]}
+
+
+def _folders_dimension(listing: _Listing, glue_table=None, *, masked: bool = False):
+    from fluid_build.cli._verify_athena import _partition_folders
+
+    expose, contract = _projected(masked=masked)
+    table = glue_table or _visits_table()
+    return _partition_folders(
+        "visits",
+        expose,
+        contract,
+        table,
+        lambda _service, _region: listing,
+        REGION,
+        VISITS,
+    )
+
+
+VISITS = "s3://northwind-demo-lake/gym/visits"
+
+
+def _visits_table(location: str = VISITS, *, applied: bool = True) -> Dict[str, Any]:
+    return {
+        "PartitionKeys": [{"Name": "room", "Type": "string"}],
+        "Parameters": {"projection.enabled": "true"} if applied else {},
+        "StorageDescriptor": {"Location": location + "/"},
+    }
+
+
+class TestPartitionFolders:
+    def test_folders_inside_the_projection_pass(self):
+        found = _folders_dimension(_Listing(["room=pool", "room=track", "_tmp"]))
+        assert found["status"] == "pass"
+
+    def test_folders_outside_it_warn_with_five_names_and_both_ways_out(self):
+        rooms = [f"room=sauna{i}" for i in range(7)]
+        found = _folders_dimension(_Listing(["room=pool", *rooms]))
+
+        assert found["status"] == "warn"
+        assert "7 partition folder(s)" in found["message"]
+        assert "room=sauna4/" in found["message"] and "room=sauna5" not in found["message"]
+        (way,) = found["warnings"]
+        assert "exposes[visits].contract.schema column room" in way
+        assert "or correct the rows" in way
+
+    def test_the_folder_names_of_a_masked_key_are_not_shown(self):
+        found = _folders_dimension(_Listing(["room=sauna"]), masked=True)
+        assert found["status"] == "warn"
+        assert "1 partition folder(s)" in found["message"]
+        assert "sauna" not in json.dumps(found)
+
+    def test_a_listing_that_is_refused_says_it_was_not_checked(self):
+        found = _folders_dimension(_Listing(error="AccessDenied"))
+        assert found["status"] == "skip"
+        assert "not checked" in found["message"] and "AccessDenied" in found["message"]
+        assert "123456789012" not in json.dumps(found)
+
+    def test_projection_parameters_without_partition_keys_warn_and_are_named(self):
+        table = {
+            "PartitionKeys": [],
+            "Parameters": {"projection.enabled": "true", "projection.room.type": "enum"},
+            "StorageDescriptor": {"Location": "s3://northwind-demo-lake/gym/visits/"},
+        }
+        found = _folders_dimension(_Listing(), table)
+        assert found["status"] == "warn"
+        assert "projection.enabled, projection.room.type" in found["message"]
+
+    def test_verify_warns_and_does_not_fail(self, tmp_path, aws, capsys):
+        contract = _write_contract(tmp_path)
+        _write_run_record(tmp_path, 3)
+        aws.table(parameters={"projection.enabled": "true"})
+        aws.counts(3)
+
+        code, report = _verify(tmp_path, contract, fail_on_warning=True)
+
+        result = report["results"]["subscriptions"]
+        assert code == 0, result
+        assert result["dimensions"]["partition_folders"]["status"] == "warn"
+        out = " ".join(capsys.readouterr().out.split())
+        assert "Partition folders" in out and "projection.enabled" in out
+
+
+class TestWhatVerifyMayList:
+    def test_another_location_than_the_bindings_is_not_listed(self):
+        found = _folders_dimension(_Listing(error="x"), _visits_table("s3://garden/other"))
+        assert found["status"] == "skip"
+        assert "another location" in found["message"]
+
+    def test_a_bucket_off_the_allow_list_is_not_listed(self, monkeypatch):
+        from fluid_build.providers._object_store_policy import ALLOWLIST_ENV
+
+        monkeypatch.setenv(ALLOWLIST_ENV, "s3://garden")
+        found = _folders_dimension(_Listing(error="x"))
+        assert found["status"] == "skip"
+        assert ALLOWLIST_ENV in found["message"]
+
+    def test_folders_not_recognised_are_counted(self):
+        found = _folders_dimension(_Listing(["room=pool", "_tmp", "notes"]))
+        assert found["status"] == "pass"
+        assert "every partition folder is" not in found["message"]
+        assert "2 folder(s) are not <key>=<value>/" in found["message"]
+
+    def test_an_empty_value_and_another_spelling_warn(self):
+        found = _folders_dimension(_Listing(["room=", "Room=pool"]))
+        assert found["status"] == "warn"
+        assert "1 with an empty value" in found["message"]
+        assert "1 in another spelling" in found["message"]
+
+    @pytest.mark.parametrize("folders", [["room=sauna"], ["room=pool"]])
+    def test_a_projection_not_applied_yet_says_so(self, folders):
+        found = _folders_dimension(_Listing(folders), _visits_table(applied=False))
+        assert found["status"] == "warn"
+        assert "fluid apply has not brought it there yet" in found["message"]
+        assert "never reads" not in found["message"]
+
+    def test_more_list_calls_than_the_limit_is_not_checked(self, monkeypatch):
+        from fluid_build.build_runners.duckdb import _glue_partitions
+
+        monkeypatch.setattr(_glue_partitions, "MAX_LIST_CALLS", 0)
+        found = _folders_dimension(_Listing(["room=pool"]))
+        assert found["status"] == "skip"
+        assert "list calls are needed" in found["message"]

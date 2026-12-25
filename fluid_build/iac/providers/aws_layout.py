@@ -461,9 +461,10 @@ def partition_registration_notes(contract: Mapping[str, Any]) -> List[str]:
             f"is partitioned by ({', '.join(found.names)}) without Athena partition "
             f"projection, because {'; '.join(found.unprojected)}. Its partitions need "
             "registering: Athena INSERT INTO and CTAS and Spark's saveAsTable/insertInto "
-            "register theirs, and a duckdb build registers none; after files written another "
-            "way run MSCK REPAIR TABLE or ALTER TABLE ADD PARTITION, or declare the values to "
-            "have Athena project them. A projection already on the live table may be kept, "
+            "register theirs, and a duckdb build registers every partition under the table's "
+            "location after it writes (facets.partition_registration of its run record says "
+            "whether it did); after files written another way run MSCK REPAIR TABLE or ALTER "
+            "TABLE ADD PARTITION, or declare the values to have Athena project them. A projection already on the live table may be kept, "
             "and the apply then names it: Athena uses it, not the registered partitions."
         )
     return notes

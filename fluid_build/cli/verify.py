@@ -1887,6 +1887,7 @@ _FINDINGS_DIMENSIONS = (
     ("owner_alerts", "\n   🔍 Owner breach alerts (Databricks SQL alerts)"),
     ("contract_record", "\n   🔍 Recorded contract (Glue table parameter)"),
     ("freshness", "\n   🔍 Freshness (Iceberg snapshots)"),
+    ("partition_folders", "\n   🔍 Partition folders"),
     ("grants", "\n   🔍 Grants (Snowflake accessPolicy)"),
     ("masking_policies", "\n   🔍 Masking policies (Snowflake columnRestrictions)"),
     ("row_access_policy", "\n   🔍 Row access policy (Snowflake rowFilters)"),
