@@ -75,8 +75,9 @@ from ..provider_match import is_cloud, names_another_platform
 from ..published_texts import published_texts, refuse_labels
 from ..row_access import row_filters_for
 from ..same_objects import SameObjects
+from ..table_layout import KnownLayout, ReplacedLayout
 from ..versions import required_providers
-from . import gcp_addresses
+from . import gcp_addresses, gcp_columns, gcp_layout_trigger
 from . import gcp_governance as _gov
 from .gcp_addresses import BigQueryNames
 
@@ -1902,6 +1903,38 @@ class GcpIacPlugin:
         translation."""
         return {}
 
+    def contract_data_changes(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any], *, after_build: bool = False
+    ) -> List[str]:
+        """The columns that the saved plan's updates drop from live BigQuery tables
+        (``gcp_columns.dropped_columns``), for the data-loss gate."""
+        tables = self._module_tables(contract)
+        return gcp_columns.dropped_columns(plan, tables, after_build=after_build)
+
+    def _module_tables(self, contract: Mapping[str, Any]) -> Mapping[str, Mapping[str, Any]]:
+        """The BigQuery tables the module writes for ``contract``, by name."""
+        return self.emit(contract, enforce_sovereignty=False).get(gcp_columns.TABLE) or {}
+
+    def replaced_layouts(
+        self, plan: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+    ) -> List[ReplacedLayout]:
+        """The live tables a plan replaces for a trigger, for the data-loss gate's message
+        (``gcp_layout_trigger.replaced_layouts``)."""
+        return gcp_layout_trigger.replaced_layouts(plan, self._module_tables(contract or {}))
+
+    def known_layouts(
+        self, plan: Mapping[str, Any], contract: Mapping[str, Any]
+    ) -> Dict[str, KnownLayout]:
+        """This product's tables a plan replaces only because the state holds no record of their
+        partitioning or decimals (``gcp_layout_trigger.known_layouts``)."""
+        return gcp_layout_trigger.known_layouts(plan, self._module_tables(contract))
+
+    def unkept_layouts(
+        self, plan: Mapping[str, Any], known: Mapping[str, KnownLayout]
+    ) -> List[str]:
+        """Which of those tables a plan does not keep (``gcp_layout_trigger.unkept_layouts``)."""
+        return gcp_layout_trigger.unkept_layouts(plan, known)
+
     def discover_imports(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> List[ImportBlock]:
@@ -2768,7 +2801,7 @@ def _partition_table(
 
 #: The value of the contract's decimal-parameters marker (:func:`_decimal_parameters_marker`).
 #: It never changes: what the marker records is that it exists.
-_DECIMAL_PARAMETERS_MARKER_INPUT = {"decimals": "parameterised"}
+_DECIMAL_PARAMETERS_MARKER_INPUT = gcp_layout_trigger.DECIMAL_PARAMETERS_MARKER_INPUT
 
 
 def _decimal_parameters_marker(

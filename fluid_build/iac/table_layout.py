@@ -35,9 +35,13 @@ class ReplacedLayout:
     #: How to keep the table by a change of the contract, ``""`` when the contract already
     #: declares the layout the table has.
     keep: str = ""
-    #: The ``terraform_data`` whose record in the state is all that is wrong, ``""`` when the
-    #: layouts differ.
+    #: The ``terraform_data`` (with a space between two) whose record in the state is all that is
+    #: wrong, ``""`` when the layouts differ.
     record: str = ""
+    #: Whether ``--allow-data-loss`` deletes the table: not where the provider refuses to.
+    by_flag: bool = True
+    #: Where the flag does not, the command that deletes the table by hand, ``""`` for none.
+    delete: str = ""
 
 
 @dataclass(frozen=True)
@@ -47,7 +51,18 @@ class KnownLayout:
     address: str
     #: The table, as the plugin names it (AWS: ``<database>.<table>``).
     table: str
-    #: The ``terraform_data`` the plan creates.
+    #: The table's own ``terraform_data`` that the plan creates, ``""`` for none.
     trigger: str
     #: The layout: ``(column, type)`` of each partition key, in order.
     keys: Tuple[Tuple[str, str], ...]
+    #: Triggers the plan creates that other tables name too: this table's reference alone goes.
+    shared: Tuple[str, ...] = ()
+    #: What the triggers record, as a message names it.
+    what: str = "partition keys"
+    #: ``(column, type)`` of the live columns whose size a trigger records.
+    sizes: Tuple[Tuple[str, str], ...] = ()
+
+    @property
+    def triggers(self) -> Tuple[str, ...]:
+        """Every ``terraform_data`` the plan creates for the table."""
+        return tuple(one for one in (self.trigger, *self.shared) if one)

@@ -102,7 +102,7 @@ class IacProviderPlugin(Protocol):
       ``attributes`` are the ``ignore_changes`` entries that replace ``parameters`` so that
       the plan made again removes only the projection (``drift`` names it), empty where the
       projection is someone else's and stays (``cli/_apply_dropped_projection.py``).
-    * ``replaced_layouts(plan)``: a ``table_layout.ReplacedLayout`` for each live table the
+    * ``replaced_layouts(plan, contract)``: a ``table_layout.ReplacedLayout`` for each live table the
       saved plan deletes and makes again for its layout. The data-loss gate says of each why,
       what goes with it and how to keep it (``cli/_apply_table_layout.py``).
     * ``known_layouts(plan, contract)``: ``{address: table_layout.KnownLayout}`` of the live
@@ -181,6 +181,9 @@ class IacProviderPlugin(Protocol):
       delete data sets ``plan_data_changes_on_add``: ``True`` to be called for a plan
       that only adds too, or a callable of the contract that says whether that
       contract's plans are read at all (a raise reads them).
+    * ``contract_data_changes(plan, contract, after_build=...)``: more such lines, for what
+      the plan alone does not show. ``after_build`` is true for the apply that follows a build
+      in the same run. Optional.
     * ``plan_changes_refused_now(plan)``: the changes ``plan_data_changes`` leaves out because
       the cloud refuses them as it is now, one line each. They count for a saved plan, which is
       applied later. Optional.

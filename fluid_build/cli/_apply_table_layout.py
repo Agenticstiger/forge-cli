@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build._contract_loader import CLIError
 from fluid_build.cli.console import cprint_literal
@@ -38,6 +38,8 @@ from ._logging import info
 _LOG = logging.getLogger(__name__)
 
 _FLAG = "--allow-data-loss"
+#: What a trigger records unless its plugin says otherwise.
+_KEYS = "partition keys"
 
 
 def may_find(plugin: Any, removals: Sequence[Any]) -> bool:
@@ -46,13 +48,15 @@ def may_find(plugin: Any, removals: Sequence[Any]) -> bool:
     return bool(removals) and callable(getattr(plugin, "replaced_layouts", None))
 
 
-def replaced(plugin: Any, shown: Any) -> List[ReplacedLayout]:
+def replaced(
+    plugin: Any, shown: Any, contract: Optional[Mapping[str, Any]] = None
+) -> List[ReplacedLayout]:
     """The live tables the plan replaces for their layout. ``shown`` is the saved plan as
     ``tofu show -json`` prints it; one that was not read names none."""
     find = getattr(plugin, "replaced_layouts", None)
     if not callable(find) or not isinstance(shown, Mapping):
         return []
-    return [entry for entry in find(shown) if isinstance(entry, ReplacedLayout)]
+    return [entry for entry in find(shown, contract) if isinstance(entry, ReplacedLayout)]
 
 
 def explain(entries: Sequence[ReplacedLayout], tofu: str) -> Tuple[str, List[str]]:
@@ -65,17 +69,32 @@ def explain(entries: Sequence[ReplacedLayout], tofu: str) -> Tuple[str, List[str
         elif entry.record:
             ways.append(
                 f"To keep {entry.table}, put back the OpenTofu state if you have a copy. If not, "
-                "record the keys in the state, which changes nothing in the cloud "
-                f"({tofu} apply -target={entry.record}), then run this command again, "
+                "record the layout in the state, which changes nothing in the cloud "
+                f"({tofu} apply {_targets(entry.record.split())}), then run this command again, "
                 "or fluid plan --tofu for a saved plan"
             )
-    tables = ", ".join(entry.table for entry in entries)
-    again = "it" if len(entries) == 1 else "them"
-    ways.append(
-        f"To accept every loss the error names, re-run with {_FLAG}: it deletes {tables} and "
-        f"makes {again} again"
-    )
+    by_hand = [entry for entry in entries if not entry.by_flag and entry.delete]
+    if by_hand:
+        them = "it" if len(by_hand) == 1 else "them"
+        ways.append(
+            f"To lose {', '.join(entry.table for entry in by_hand)} with every row instead, delete "
+            f"{them} yourself ({'; '.join(entry.delete for entry in by_hand)}) and run this command "
+            f"again, or fluid plan --tofu for a saved plan. {_FLAG} does not do it: the provider "
+            "refuses to delete a table that was taken into a new state"
+        )
+    rest = [entry.table for entry in entries if entry.by_flag]
+    if rest:
+        again = f"{', '.join(rest)} and makes {'it' if len(rest) == 1 else 'them'} again"
+        ways.append(
+            f"To accept every loss the error names, re-run with {_FLAG}: it deletes {again}"
+            if len(rest) == len(entries)
+            else f"Once the others are settled, {_FLAG} deletes {again}"
+        )
     return "; ".join(entry.why for entry in entries), ways
+
+
+def _targets(triggers: Iterable[str]) -> str:
+    return " ".join(f"-target={one}" for one in dict.fromkeys(triggers))
 
 
 # ── a table that has the declared layout ─────────────────────────────────
@@ -97,13 +116,16 @@ def known(plugin: Any, contract: Mapping[str, Any], shown: Any) -> Dict[str, Kno
 
 def follow(module_path: Path, entries: Mapping[str, KnownLayout]) -> bool:
     """Take the references to the tables' triggers out of the module at ``module_path``: the
-    table's own, and those of what is recreated with it. Returns whether there was any."""
+    table's own, and those of what is recreated with it. A trigger that other tables share goes
+    out of this table alone. Returns whether there was any."""
     if not entries:
         return False
-    triggers = {entry.trigger for entry in entries.values()}
+    own = {entry.trigger for entry in entries.values()}
     document = json.loads(module_path.read_text(encoding="utf-8"))
-    for blocks in document["resource"].values():
-        for body in blocks.values():
+    for kind, blocks in document["resource"].items():
+        for name, body in blocks.items():
+            entry = entries.get(f"{kind}.{name}")
+            triggers = own | set(entry.shared if entry else ())
             lifecycle = body.get("lifecycle") or {}
             named = lifecycle.get("replace_triggered_by") or []
             left = [one for one in named if one not in triggers]
@@ -134,15 +156,18 @@ def check(plugin: Any, shown: Any, entries: Mapping[str, KnownLayout]) -> None:
             "table_layout_not_kept",
             {
                 "error": "the plan made again does not keep a live table that has the declared "
-                "partition keys (" + "; ".join(why) + "); nothing was applied",
+                + ", ".join(sorted({one.what for one in entries.values()}))
+                + " ("
+                + "; ".join(why)
+                + "); nothing was applied",
                 "addresses": sorted(entries),
                 "remediation": [
                     "Re-run the command: its plan is made again from the table as it is then. A "
                     "saved plan is not: run fluid plan --tofu again",
                     "If it fails again, put back the OpenTofu state if you have a copy, or record "
-                    "the partition keys, which changes nothing in the cloud, and run it again: "
+                    "the layout, which changes nothing in the cloud, and run it again: "
                     "tofu apply "
-                    + " ".join(f"-target={one.trigger}" for one in entries.values())
+                    + _targets(one for entry in entries.values() for one in entry.triggers)
                     + " in the run's OpenTofu folder",
                 ],
             },
@@ -153,8 +178,9 @@ def say(logger: logging.Logger, entries: Mapping[str, KnownLayout]) -> None:
     """Name the tables the run takes back, and log them."""
     for entry in entries.values():
         cprint_literal(
-            f"  partitions:  {excerpt(entry.table)} is kept, not replaced: its partition keys are the "
-            "contract's, and the OpenTofu state gets the record of them it did not have",
+            f"  partitions:  {excerpt(entry.table)} is kept, not replaced: its {entry.what} "
+            f"{'is' if entry.what.endswith(('ing', 'ion')) and ' and ' not in entry.what else 'are'} "
+            "the contract's, and the OpenTofu state gets the record of them it did not have",
             soft_wrap=True,
         )
     if entries:
@@ -178,9 +204,20 @@ def _as_record(entries: Mapping[str, KnownLayout]) -> List[Dict[str, Any]]:
             "table": entry.table,
             "trigger": entry.trigger,
             "partitionKeys": [list(key) for key in entry.keys],
+            **({"what": entry.what} if entry.what != _KEYS else {}),
+            **({"shared": list(entry.shared)} if entry.shared else {}),
+            **({"sizes": [list(size) for size in entry.sizes]} if entry.sizes else {}),
         }
         for _address, entry in sorted(entries.items())
     ]
+
+
+def _pairs(listed: Any) -> Tuple[Tuple[str, str], ...]:
+    return tuple(
+        (str(pair[0]), str(pair[1]))
+        for pair in (listed if isinstance(listed, list) else [])
+        if isinstance(pair, list) and len(pair) == 2
+    )
 
 
 def _from_record(listed: Any) -> Dict[str, KnownLayout]:
@@ -189,15 +226,13 @@ def _from_record(listed: Any) -> Dict[str, KnownLayout]:
     for one in listed if isinstance(listed, list) else []:
         one = one if isinstance(one, Mapping) else {}
         address = str(one.get("address") or "")
-        keys = one.get("partitionKeys")
         found[address] = KnownLayout(
             address,
             str(one.get("table") or address),
             str(one.get("trigger") or ""),
-            tuple(
-                (str(key[0]), str(key[1]))
-                for key in (keys if isinstance(keys, list) else [])
-                if isinstance(key, list) and len(key) == 2
-            ),
+            _pairs(one.get("partitionKeys")),
+            shared=tuple(str(name) for name in one.get("shared") or ()),
+            what=str(one.get("what") or _KEYS),
+            sizes=_pairs(one.get("sizes")),
         )
     return found
