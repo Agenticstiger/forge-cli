@@ -503,6 +503,42 @@ def test_the_package_builds_its_registry_without_reading_a_key() -> None:
         hooks.nothing_here  # noqa: B018
 
 
+@pytest.mark.parametrize(
+    "ids, names",
+    [
+        (["tokenize_pii"], ["dlp_scan", "tokenize_pii"]),
+        (["tokenize"], ["dlp_scan", "tokenize_pii"]),
+        (["dlp_scan", "tokenize_pii"], ["dlp_scan", "tokenize_pii"]),
+        (["tokenize_pii", "dlp_scan"], ["tokenize_pii", "dlp_scan"]),
+        (["dlp_scan"], ["dlp_scan"]),
+        (["quality_gate"], []),
+    ],
+    ids=lambda value: "+".join(value) or "none",
+)
+def test_the_tokenizer_brings_the_scan_it_works_on(ids: List[str], names: List[str]) -> None:
+    """``tokenize_pii`` recognises nothing itself. The scan comes with it, once."""
+    from fluid_build.build_runners.hooks.start import start_pre_land_hooks
+
+    assert [hook.name for hook in start_pre_land_hooks(ids)] == names
+
+
+def test_a_scan_that_cannot_start_refuses_the_build_when_the_tokenizer_brought_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fluid_build.build_runners.hooks import start
+
+    def broken() -> Any:
+        raise OSError("/a/private/path")
+
+    monkeypatch.setitem(start._STARTERS, "dlp_scan", broken)
+
+    with pytest.raises(start.PreLandHookError) as raised:
+        start.start_pre_land_hooks(["tokenize_pii"], build_id="ingest")
+
+    assert "'dlp_scan'" in raised.value.what and "OSError" in str(raised.value.why)
+    assert "/a/private/path" not in str(raised.value)
+
+
 def test_started_hooks_come_back_in_the_order_the_contract_names_them() -> None:
     from fluid_build.build_runners.hooks.start import start_pre_land_hooks
 

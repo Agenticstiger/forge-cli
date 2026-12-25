@@ -64,11 +64,14 @@ def _clean(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.chdir(tmp_path)
 
 
-def _run(tmp_path: Path, pre_land: List[str]) -> int:
+_ROWS = "id,email\n1,reader@example.com\n2,borrower@example.org\n"
+
+
+def _run(tmp_path: Path, pre_land: List[str], rows: str = _ROWS) -> int:
     from fluid_build.build_runners.duckdb.runner import execute_duckdb_build
 
     source = tmp_path / "members.csv"
-    source.write_text("id,email\n1,reader@example.com\n2,borrower@example.org\n", encoding="utf-8")
+    source.write_text(rows, encoding="utf-8")
     doc = yaml.safe_load(_CONTRACT.format(pre_land=json.dumps(pre_land), source=source.as_posix()))
     return execute_duckdb_build(doc["builds"][0], doc, tmp_path)
 
@@ -253,3 +256,126 @@ def test_a_hashed_or_tokenized_value_is_not_named_as_a_card_number() -> None:
 
     hashes = [hashlib.sha256(str(n).encode()).hexdigest() for n in range(500)]
     assert [h for h in hashes if _classify_value(h) or _classify_value(h[:32])] == []
+
+
+# ── a build that names the tokenizer alone ─────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "pre_land",
+    [
+        ["tokenize_pii"],
+        ["tokenize"],
+        ["tokenize_pii", "dlp_scan"],
+        ["dlp_scan", "tokenize_pii"],
+        ["tokenize", "tokenize_pii"],
+    ],
+    ids=lambda names: "+".join(names),
+)
+def test_the_tokenizer_names_the_columns_as_the_scan_does(
+    tmp_path: Path, pre_land: List[str]
+) -> None:
+    """``tokenize_pii`` works on what another hook recognised. Alone it had nothing to work on, and
+    the run was recorded as a scan that found nothing."""
+    assert _run(tmp_path, pre_land) == 0
+
+    facets = _facets(tmp_path)
+    assert facets["pii_findings"] == {"members": ["email"]}
+    assert facets["pii_scanned_streams"] == ["members"]
+    rows = duckdb.sql(f"SELECT email FROM '{tmp_path}/out/members.parquet' ORDER BY id").fetchall()
+    assert rows == [("reader@example.com",), ("borrower@example.org",)]  # no value changes
+
+
+@pytest.mark.parametrize("pre_land", [["tokenize_pii"], ["dlp_scan"]], ids=lambda names: names[0])
+def test_clean_rows_are_scanned_and_nothing_is_found(tmp_path: Path, pre_land: List[str]) -> None:
+    from fluid_build.cli._acquisition_stage_ext import _pii_scan_notes
+
+    assert _run(tmp_path, pre_land, "id,email\n1,none\n2,none\n") == 0
+
+    facets = _facets(tmp_path)
+    assert "pii_findings" not in facets and facets["pii_scanned_streams"] == ["members"]
+    assert _pii_scan_notes({"properties": {"preLand": pre_land}}, {"facets": facets}) == [
+        "PII scan: nothing found in a sample of members"
+    ]
+
+
+@pytest.mark.parametrize("rows", ["id,email\n1,reader@example.com\n", "id,email\n"])
+def test_a_chain_that_recognises_nothing_is_no_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: str
+) -> None:
+    """Whatever hook comes later: without one that recognises something, the record holds no scan."""
+    from fluid_build.api.hooks import HookResult
+    from fluid_build.build_runners.hooks import start
+    from fluid_build.cli._acquisition_stage_ext import _pii_scan_notes
+
+    class CountsRows:
+        name = "counts_rows"
+
+        def apply(self, records: Any, ctx: Any) -> HookResult:
+            return HookResult(records=records, metadata={"rows": len(records)})
+
+    monkeypatch.setattr(start, "start_pre_land_hooks", lambda ids, build_id=None: [CountsRows()])
+
+    assert _run(tmp_path, ["tokenize_pii"], rows) == 0
+
+    facets = _facets(tmp_path)
+    assert "pii_scanned_streams" not in facets and "pii_findings" not in facets
+    assert _pii_scan_notes({"properties": {"preLand": ["tokenize_pii"]}}, {"facets": facets}) == [
+        "PII scan: the last run records no scan"
+    ]
+
+
+def test_a_hook_that_labels_a_column_has_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hook of somebody else's that does not say what it is, but names a column."""
+    from fluid_build.api.hooks import HookResult
+    from fluid_build.build_runners.hooks import start
+
+    class Labels:
+        name = "labels"
+
+        def apply(self, records: Any, ctx: Any) -> HookResult:
+            return HookResult(records=records, classifications={"id": ["reader_number"]})
+
+    monkeypatch.setattr(start, "start_pre_land_hooks", lambda ids, build_id=None: [Labels()])
+
+    assert _run(tmp_path, ["tokenize_pii"]) == 0
+
+    facets = _facets(tmp_path)
+    assert facets["pii_findings"] == {"members": ["id"]}
+    assert facets["pii_scanned_streams"] == ["members"]
+
+
+def test_a_stream_that_cannot_be_read_is_not_scanned_for_the_tokenizer_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.build_runners.duckdb import runner
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("private text that must not be shown")
+
+    monkeypatch.setattr(runner, "_landed_relation_of", broken)
+
+    assert _run(tmp_path, ["tokenize_pii"]) == 0
+
+    facets = _facets(tmp_path)
+    assert facets["pii_scan_failures"] == {"members": {"hook": None, "error": "RuntimeError"}}
+    assert "pii_scanned_streams" not in facets
+
+
+def test_a_scan_that_raises_under_the_tokenizer_alone_is_no_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fluid_build.build_runners.hooks import dlp_scan
+
+    def broken(self: Any, records: Any, ctx: Any) -> Any:
+        raise RuntimeError("private text that must not be shown")
+
+    monkeypatch.setattr(dlp_scan.DlpScanHook, "apply", broken)
+
+    assert _run(tmp_path, ["tokenize_pii"]) == 0
+
+    facets = _facets(tmp_path)
+    assert facets["pii_scan_failures"] == {"members": {"hook": "dlp_scan", "error": "RuntimeError"}}
+    assert "pii_scanned_streams" not in facets
