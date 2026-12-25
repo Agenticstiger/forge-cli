@@ -265,7 +265,7 @@ def validate_sql(
 
 def _external_openapi_ref_issues(path: str, spec: Any) -> List[ValidationIssue]:
     """One ``OAS-REF-EXTERNAL`` error per ``$ref`` that leaves the document."""
-    from fluid_build.util.masked_values import mask_pointer
+    from fluid_build.util.masked_values import mask_emitted, mask_pointer
 
     issues: List[ValidationIssue] = []
     for pointer, ref in iter_external_refs(spec):
@@ -284,7 +284,7 @@ def _external_openapi_ref_issues(path: str, spec: Any) -> List[ValidationIssue]:
                     file=path,
                     validator="openapi-spec-validator",
                     severity="error",
-                    message=str(exc),
+                    message=mask_emitted(str(exc)),
                     code="OAS-REF-EXTERNAL",
                 )
             )
@@ -314,6 +314,8 @@ def validate_openapi(
 
     import openapi_spec_validator  # type: ignore
 
+    from fluid_build.util.masked_values import mask_emitted, mask_name
+
     # Parse YAML or JSON depending on extension. Accept both — bundle
     # always writes YAML, but nothing stops someone producing JSON.
     try:
@@ -327,7 +329,7 @@ def validate_openapi(
                 file=path,
                 validator="openapi-spec-validator",
                 severity="error",
-                message=f"parse failure: {exc}",
+                message=mask_emitted(f"parse failure: {exc}"),
                 code="OAS-PARSE",
             )
         ]
@@ -352,8 +354,9 @@ def validate_openapi(
         # openapi-spec-validator raises jsonschema.ValidationError subclasses
         # with .absolute_path + .message. Extract when present.
         abs_path = getattr(exc, "absolute_path", None)
-        loc = "/".join(str(p) for p in abs_path) if abs_path else None
-        msg = getattr(exc, "message", None) or str(exc)
+        # It quotes the document: a server URL or a key of it can hold a password.
+        loc = "/".join(mask_name(str(p)) for p in abs_path) if abs_path else None
+        msg = mask_emitted(getattr(exc, "message", None) or str(exc))
         if loc:
             msg = f"at {loc}: {msg}"
         issues.append(

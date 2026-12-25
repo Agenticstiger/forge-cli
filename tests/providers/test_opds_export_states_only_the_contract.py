@@ -106,75 +106,33 @@ def _changed(**changes: Any) -> Dict[str, Any]:
     return contract
 
 
-# ── #1382: one freshness objective, the declared one ──────────────────────
-
-
-def test_the_declared_freshness_objective_is_the_max_age() -> None:
-    sla = _product()["SLA"]
-    assert sla["freshness"] == {
-        "slo": "PT26H",
-        "format": "ISO8601",
-        "schedule": "0 4 * * *",
-        "maxAgeHours": 26,
-    }
-    assert {"dimension": "updateFrequency", "objective": 26, "unit": "hours"} in sla["declarative"][
-        "default"
-    ]["dimensions"]
+# ── #1382: what the contract declares, and nothing derived from a schedule ─
 
 
 def test_no_availability_window_is_claimed() -> None:
     assert _product()["SLA"]["availability"] == {"target": "99.5%"}
 
 
-def test_without_an_objective_the_schedule_gives_the_max_age() -> None:
-    sla = _product(_changed(exposes__0__qos={"availability": "99.5%"}))["SLA"]
-    assert sla["freshness"] == {"schedule": "0 4 * * *", "maxAgeHours": 24}
+def test_the_declared_freshness_objective_is_the_max_age() -> None:
+    sla = _product()["SLA"]
+    assert sla["freshness"] == {"slo": "PT26H", "format": "ISO8601", "maxAgeHours": 26}
+    assert sla["declarative"]["default"]["dimensions"][:1] == [
+        {
+            "dimension": "uptime",
+            "objective": "99.5",
+            "unit": "percent",
+            "description": "Output loans. The contract states no measurement period.",
+        }
+    ]
 
 
 @pytest.mark.parametrize(
-    ("schedule", "hours"),
-    [
-        ("0 * * * *", 1),
-        ("0 4 * * *", 24),
-        ("0 6,18 * * *", 12),
-        ("0 0 * * 0", 168),
-        ("0 0 * * 1-5", 72),
-        ("@daily", 24),
-    ],
+    "schedule", ["0 * * * *", "0 4 * * *", "0 0 * * 1-5", "0 0 1 * *", "@daily"]
 )
-def test_the_schedule_is_read_for_the_longest_wait_between_runs(schedule: str, hours: int) -> None:
+def test_no_schedule_states_a_service_level(schedule: str) -> None:
     contract = _changed(exposes__0__qos=None)
     contract["builds"][0]["execution"]["trigger"]["schedule"] = schedule
-    assert _product(contract)["SLA"]["freshness"]["maxAgeHours"] == hours
-
-
-def test_a_schedule_whose_longest_wait_depends_on_the_calendar_states_none() -> None:
-    """The first of each month is 28 to 31 days apart: no single objective."""
-    contract = _changed(exposes__0__qos=None)
-    contract["builds"][0]["execution"]["trigger"]["schedule"] = "0 0 1 * *"
-    sla = _product(contract)["SLA"]
-    assert sla["freshness"] == {"schedule": "0 0 1 * *"}
-    assert "declarative" not in sla
-
-
-def test_the_legacy_cron_key_is_read_as_well() -> None:
-    contract = _changed(exposes__0__qos=None)
-    contract["builds"][0]["execution"]["trigger"] = {"type": "schedule", "cron": "0 * * * *"}
-    assert _product(contract)["SLA"]["freshness"]["maxAgeHours"] == 1
-
-
-def test_an_objective_that_does_not_parse_is_kept_and_not_replaced_by_a_guess() -> None:
-    sla = _product(_changed(exposes__0__qos={"freshnessSLO": "26 hours"}))["SLA"]
-    assert sla["freshness"] == {"slo": "26 hours", "schedule": "0 4 * * *"}
-    assert "declarative" not in sla
-
-
-def test_an_objective_in_minutes_is_stated_in_minutes() -> None:
-    sla = _product(_changed(exposes__0__qos={"freshnessSLO": "PT90M"}))["SLA"]
-    assert "maxAgeHours" not in sla["freshness"]
-    assert sla["declarative"]["default"]["dimensions"] == [
-        {"dimension": "updateFrequency", "objective": 90, "unit": "minutes"}
-    ]
+    assert "SLA" not in _product(contract)
 
 
 def test_no_build_and_no_qos_state_no_sla() -> None:
@@ -182,62 +140,10 @@ def test_no_build_and_no_qos_state_no_sla() -> None:
     assert "SLA" not in _product(contract)
 
 
-def test_a_declared_metadata_sla_is_the_freshness_objective_the_dimension_states() -> None:
+def test_a_declared_metadata_sla_is_written_as_it_stands() -> None:
     contract = _changed(exposes__0__qos=None)
     contract["metadata"]["sla"] = {"freshness": {"maxAgeHours": 6}}
-    sla = _product(contract)["SLA"]
-    assert sla["freshness"] == {"maxAgeHours": 6}
-    assert sla["declarative"]["default"]["dimensions"] == [
-        {"dimension": "updateFrequency", "objective": 6, "unit": "hours"}
-    ]
-
-
-def test_the_schedule_of_another_ports_build_is_not_this_ports() -> None:
-    """``loans`` is written by no build: the build of ``renewals`` says nothing about it."""
-    contract = copy.deepcopy(CONTRACT)
-    renewals = copy.deepcopy(contract["exposes"][0])
-    renewals["exposeId"] = "renewals"
-    contract["exposes"].append(renewals)
-    contract["exposes"][0]["qos"] = {"availability": "99.5%"}
-    contract["builds"][0]["outputs"] = ["renewals"]
-    assert "freshness" not in _product(contract)["SLA"]
-
-
-def test_the_only_build_without_outputs_is_the_ones_that_writes_the_port() -> None:
-    contract = _changed(exposes__0__qos=None)
-    del contract["builds"][0]["outputs"]
-    assert _product(contract)["SLA"]["freshness"]["maxAgeHours"] == 24
-
-
-def test_a_schedule_with_a_wait_of_minutes_states_it_in_minutes() -> None:
-    """``0,30 3 * * *`` waits 23 h 30 min between runs: no whole hours, so no ``maxAgeHours``,
-    and the dimension takes the largest unit that states it exactly."""
-    contract = _changed(exposes__0__qos=None)
-    contract["builds"][0]["execution"]["trigger"]["schedule"] = "0,30 3 * * *"
-    sla = _product(contract)["SLA"]
-    assert "maxAgeHours" not in sla["freshness"]
-    assert sla["declarative"]["default"]["dimensions"] == [
-        {"dimension": "updateFrequency", "objective": 1410, "unit": "minutes"}
-    ]
-
-
-def test_a_legacy_build_that_writes_the_port_is_its_build() -> None:
-    contract = _changed(exposes__0__qos=None, builds=None)
-    contract["build"] = {
-        "outputs": ["loans"],
-        "execution": {"trigger": {"type": "schedule", "cron": "0 3 * * *"}},
-    }
-    assert _product(contract)["SLA"]["freshness"]["maxAgeHours"] == 24
-
-
-@pytest.mark.parametrize(
-    ("slo", "labelled"),
-    [("PT26H", True), ("P1W", True), ("daily", False), (24, False), ("Pending", False)],
-)
-def test_only_an_iso_duration_is_labelled_iso_8601(slo: Any, labelled: bool) -> None:
-    freshness = _product(_changed(exposes__0__qos={"freshnessSLO": slo}))["SLA"]["freshness"]
-    assert freshness["slo"] == slo
-    assert ("format" in freshness) is labelled
+    assert _product(contract)["SLA"] == {"freshness": {"maxAgeHours": 6}}
 
 
 # ── #1383: the header states the contract's own values ───────────────────

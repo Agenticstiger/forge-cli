@@ -121,7 +121,7 @@ dotenv files of the directory you run it from (`.env`, `.env.<environment>`,
   container gets only the adapter-prefixed names (`SNOWFLAKE_`, `DBT_`,
   `GOOGLE_`, ...), libpq's connection variables (`PGHOST`, `PGUSER`, ...), the
   names of a Google Cloud project (`GCLOUD_PROJECT`, `CLOUDSDK_CORE_PROJECT`,
-  `FLUID_PROJECT`, `FLUID_DBT_PROJECT`) and
+  `FLUID_PROJECT`, `FLUID_DBT_PROJECT`), `FLUID_DBT_LOCATION` and
   what the project's dotenv files exported, so also list the name (or a prefix
   ending in `_`) in `FLUID_DBT_FORWARD_ENV`, a comma-separated list you export
   yourself; a project file cannot set it.

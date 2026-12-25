@@ -13,7 +13,7 @@ same canonical sidecar.
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, List, Optional, Sequence, TypeVar
+from typing import Any, Iterable, List, Optional, Sequence, Tuple, TypeVar
 
 from fluid_build.copilot.schemas.data_model import (
     DimensionalModel,
@@ -168,8 +168,9 @@ def _canonicalize_osi(logical: LogicalDraft) -> None:
 
     relationships_by_key: dict[tuple[str, str, str], Any] = {}
     for relationship in osi.relationships:
-        relationship.from_columns = _unique_strings(relationship.from_columns)
-        relationship.to_columns = _unique_strings(relationship.to_columns)
+        relationship.from_columns, relationship.to_columns = _canonical_pairs(
+            relationship.from_columns, relationship.to_columns
+        )
         if relationship.ai_context is not None:
             relationship.ai_context = _canonical_ai_context(relationship.ai_context)
         relationships_by_key.setdefault(
@@ -238,6 +239,20 @@ def _unique_strings(values: Iterable[Any]) -> List[str]:
         seen.add(key)
         out.append(text)
     return sorted(out, key=_sort_text)
+
+
+def _canonical_pairs(left: Sequence[Any], right: Sequence[Any]) -> Tuple[List[str], List[str]]:
+    """The columns of a relationship, which pair up by position: sorted as pairs, so that each
+    stays with its own. Two sides of unequal length have no pairs and are sorted one by one."""
+    if len(left) != len(right):
+        return _unique_strings(left), _unique_strings(right)
+    pairs = {
+        (str(a).strip().lower(), str(b).strip().lower()): (str(a).strip(), str(b).strip())
+        for a, b in zip(left, right, strict=True)
+        if str(a).strip() and str(b).strip()
+    }
+    kept = [pairs[key] for key in sorted(pairs)]
+    return [pair[0] for pair in kept], [pair[1] for pair in kept]
 
 
 def _unique_by(values: Sequence[_T], key_fn: Any) -> List[_T]:

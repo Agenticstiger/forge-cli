@@ -47,13 +47,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from fluid_build.copilot.agents._modeler_helpers import GUESSED_KEY, put_declared_relationships
 from fluid_build.copilot.agents.base import StageSession
 from fluid_build.copilot.agents.modeler_agent import ModelerAgent
 from fluid_build.copilot.schemas.intent import BusinessIntent
+from fluid_build.copilot.schemas.osi import named
 from fluid_build.forge_datamodel.from_ddl.parser import (
     ColumnDefinition,
+    ForeignKeyDefinition,
     TableDefinition,
 )
+from fluid_build.forge_datamodel.semantics_builder import _listed_names
 from fluid_build.util.source_names import holds_placeholder, usable_table
 
 LOG = logging.getLogger(__name__)
@@ -200,6 +204,7 @@ class LogicalAgent:
             pass
 
         _refuse_tables_without_columns(adapter.name, full_catalog_tables)
+        outside = _declare_foreign_keys(tables, full_catalog_tables)
 
         logical = self._modeler.from_tables(
             session,
@@ -222,6 +227,10 @@ class LogicalAgent:
         # Merge — the modeler already populated ``source_kind`` /
         # ``table_count`` so we extend rather than replace.
         logical.source_summary.update(catalog_summary)
+        left_out = put_declared_relationships(
+            logical.osi.relationships, logical.osi.datasets, tables
+        )
+        _say_what_was_guessed_or_not_read(adapter, full_catalog_tables, logical, outside, left_out)
 
         # Note: dialect back-fill USED to fire here (Gap 10's
         # initial wiring) AND again at coordinator pre-emit. That
@@ -264,6 +273,76 @@ def _refuse_tables_without_columns(catalog: str, tables: list) -> None:
             "Or add the missing schema in the catalog and run the command again.",
         ],
     )
+
+
+def _declare_foreign_keys(tables: list[TableDefinition], catalog_tables: list[Any]) -> list[str]:
+    """Put the foreign keys each of ``catalog_tables`` declares on its one of ``tables``, and return
+    those that point at a table that is not among them, as ``loans.reader to ...readers``."""
+    names = {name: table.name for table in catalog_tables for name in (table.name, table.fqn)}
+    outside = []
+    for table, catalog_table in zip(tables, catalog_tables, strict=True):
+        for key in catalog_table.foreign_keys:
+            if not key.from_columns or len(key.from_columns) != len(key.to_columns):
+                catalog_table.not_read.append("foreign keys")
+                continue
+            target = names.get(named(key.to_table, names) or "")
+            if target is None:
+                columns = ", ".join(key.from_columns)
+                outside.append(f"{table.name}.{columns} to {key.to_table}")
+            table.foreign_keys.append(
+                ForeignKeyDefinition(
+                    columns=list(key.from_columns),
+                    to_columns=list(key.to_columns),
+                    to_table=target,
+                    name=key.constraint_name,
+                )
+            )
+    return outside
+
+
+def _say_what_was_guessed_or_not_read(
+    adapter: Any, catalog_tables: list[Any], logical: Any, outside: list[str], left_out: list[str]
+) -> None:
+    """Say in one line each which relationships are guesses, which declared keys lead out of the
+    model, and what of the catalog was not read."""
+    guessed = [
+        f"{relationship.from_}.{', '.join(relationship.from_columns)}"
+        for relationship in logical.osi.relationships
+        if (relationship.description or "").startswith(GUESSED_KEY)
+    ]
+    if guessed:
+        LOG.warning(
+            "from-source: %d relationship(s) are guessed from the names of the columns, as no "
+            "declared key holds them: %s. Check them before you rely on them.",
+            len(guessed),
+            _listed_names(guessed, 5),
+        )
+    if outside:
+        LOG.warning(
+            "from-source: %d declared foreign key(s) point at tables that are not part of this "
+            "model, so it has no relationship for them: %s. Add the tables with --tables.",
+            len(outside),
+            _listed_names(outside, 5),
+        )
+    if left_out:
+        LOG.warning(
+            "from-source: %d declared foreign key(s) are not in this model, because it leaves out "
+            "their table or a column of them: %s.",
+            len(left_out),
+            _listed_names(left_out, 5),
+        )
+    not_read = ["lineage", "glossary terms"]
+    if not getattr(adapter, "reads_foreign_keys", False):
+        not_read.append("foreign keys")
+    for what in ("primary keys", "foreign keys"):
+        missing = [table.name for table in catalog_tables if what in table.not_read]
+        if missing:
+            not_read.append(
+                f"some or all {what} of {_listed_names(missing, 5)} "
+                "(a role may lack the right to see them)"
+            )
+    logical.source_summary["catalog_not_read"] = not_read
+    LOG.warning("from-source: not read from the %s catalog: %s.", adapter.name, "; ".join(not_read))
 
 
 def _translate_catalog_table(catalog_table: Any) -> TableDefinition:
@@ -601,6 +680,13 @@ def _aggregate_catalog_summary(
         summary["classifications"] = sorted(classifications_set)
     if glossary_set:
         summary["glossary_terms"] = sorted(glossary_set)
+    by_column = {
+        t.name: {c.name: sorted(set(c.classifications)) for c in t.columns if c.classifications}
+        for t in catalog_tables
+    }
+    if any(by_column.values()):
+        # Also the tables without one, so that ``dim_x`` is known as itself and not taken for ``x``.
+        summary["column_classifications"] = by_column
     if lineage_upstream:
         summary["lineage_upstream"] = sorted(lineage_upstream)
     if lineage_by_table:

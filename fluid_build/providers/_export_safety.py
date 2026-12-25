@@ -272,6 +272,35 @@ def _url_userinfo(text: str) -> bool:
     return False
 
 
+def declared_login(url: str) -> Optional[str]:
+    """The ``user:password`` in front of the ``@`` of ``url``, a value declared as one URL, as it is
+    written, or ``None`` when it has none.
+
+    An ``@`` before the first ``/``, ``?`` or ``#`` ends it, the last one there. Without one, a
+    password may hold those marks and white space (:func:`_password_holds_delimiters`): it runs
+    to the first ``@`` then, and on over later ones in front of the host. A port is no password
+    after a host with a dot in it, and may be read as one after another (``db:5432/a@b``). A
+    ``file`` URL holds no login.
+    """
+    start = url.find("://")
+    if start < 0 or url[:start].strip().lower() == "file":
+        return None
+    at = _SLASHES.match(url, start + 3).end()
+    end = url.rfind("@", at, _authority_end(url, at))
+    if end < 0:
+        first = url.find("@", at)
+        if first < 0 or not _password_holds_delimiters(url, at, first):
+            return None
+        end = url.rfind("@", first, _authority_end(url, first))
+    login = url[at:end]
+    return login if ":" in login else None
+
+
+def _authority_end(url: str, start: int) -> int:
+    """Where the first ``/``, ``?`` or ``#`` of ``url`` from ``start`` on is, or its end."""
+    return min((i for i in (url.find(mark, start) for mark in "/?#") if i >= 0), default=len(url))
+
+
 def _holds_userinfo(text: str) -> bool:
     """Whether ``text`` holds a URL with a ``user:password@`` part. Every ``scheme://`` in the text
     is a URL, wherever it sits and whatever white space its password holds

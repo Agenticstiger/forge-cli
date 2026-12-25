@@ -222,6 +222,8 @@ class CatalogTable(BaseModel):
     foreign_keys: List[CatalogForeignKey] = Field(default_factory=list)
     partition_keys: List[str] = Field(default_factory=list)
     clustering_keys: List[str] = Field(default_factory=list)
+    #: What the adapter asked for and did not get in full, such as "foreign keys".
+    not_read: List[str] = Field(default_factory=list)
 
     # Lineage + quality
     lineage: Optional[CatalogLineage] = None

@@ -9,6 +9,11 @@ round-trip is lossless. The first/only expose's ``qos`` block is also
 populated (availability, freshnessSLO, latencyP95, labels) so the FLUID view
 is meaningful in isolation.
 
+A property is projected onto a ``qos`` field only when the two mean the same
+thing. ODCS ``latency`` is the delay until data is available, not a response
+time (``latencyP95``), and ``frequency`` is how often data is updated, not the
+time since the last write (``freshnessSLO``). Both stay as they came.
+
 That second, *projected* view is where this mapper has to be careful. FLUID's
 ``qos`` fields are schema-constrained — ``availability`` must match
 ``$defs/availabilityPct``, ``freshnessSLO`` and ``latencyP95`` must match
@@ -72,13 +77,13 @@ _UNIT_TO_ISO: Dict[str, str] = {
 }  # fmt: skip
 
 # ODCS SLA property → the FLUID ``qos`` duration field it projects onto.
-# ``retention`` is deliberately absent: it says how long data is *kept*, not
-# how fresh it is, and FLUID ``qos`` has no field for it — so it belongs in a
-# label, not in ``freshnessSLO``.
+# ``latency``, ``frequency`` and ``retention`` are deliberately absent: a delay
+# until data is available, a rhythm, and how long data is *kept* are none of the
+# FLUID ``qos`` durations, so each belongs in a label.
+# ``latencyP95`` is the name this mapper writes FLUID's response time under.
 _DURATION_QOS_FIELD: Dict[str, str] = {
     "interval": "freshnessSLO",
-    "frequency": "freshnessSLO",
-    "latency": "latencyP95",
+    "latencyP95": "latencyP95",
 }
 
 # ----- ODCS → FLUID --------------------------------------------------------
@@ -129,9 +134,7 @@ def _apply_sla_to_qos(prop: Mapping[str, Any], qos: Dict[str, Any], labels: Dict
 
     # Each qos field is claimed by the first property that can fill it; a later
     # one falls through to a label instead of being dropped. ODCS allows repeats
-    # (the reference document carries two ``timeOfAvailability`` entries), and
-    # silently discarding the loser is the bug that lost ``latency`` when
-    # ``frequency`` had already taken ``freshnessSLO``.
+    # (the reference document carries two ``timeOfAvailability`` entries).
     if name == "availability":
         if "availability" not in qos:
             pct = _as_availability_pct(value)
@@ -307,13 +310,12 @@ def _qos_to_sla(qos: Mapping[str, Any], sla_values: Dict[str, Any]) -> None:
     if freshness and "interval" not in sla_values:
         sla_values["interval"] = str(freshness)
 
-    # Inverse of the ``latency`` → ``latencyP95`` import mapping, so a
-    # FLUID-native contract carrying latencyP95 survives FLUID → ODCS → FLUID.
-    # Emitted without a ``unit``: the value is already an ISO-8601 duration,
-    # which the importer recognises verbatim.
-    latency = qos.get("latencyP95")
-    if latency and "latency" not in sla_values:
-        sla_values["latency"] = str(latency)
+    # A response time is not ODCS ``latency``, so it goes out under its own name,
+    # which the importer reads back into ``latencyP95``. No ``unit``: the value is
+    # already an ISO-8601 duration, which the importer recognises verbatim.
+    response_time = qos.get("latencyP95")
+    if response_time and "latencyP95" not in sla_values:
+        sla_values["latencyP95"] = str(response_time)
 
     labels = qos.get("labels") or {}
     if isinstance(labels, Mapping):

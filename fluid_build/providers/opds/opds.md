@@ -13,7 +13,7 @@ The **OPDS (Open Data Product Specification)** provider converts FLUID contracts
 
 ### 🔧 **Enhanced Functionality**
 - **Governance extraction**: Access policies, compliance metadata, data classification
-- **SLA information**: Freshness schedules, availability targets, quality metrics
+- **SLA information**: The availability each output declares; for one output also its freshness objective
 - **Lineage tracking**: Complete dependency graph and transformation details
 - **Build metadata**: Transformation patterns, execution configuration
 - **Quality metrics**: Data quality rules and monitoring configuration
@@ -157,16 +157,6 @@ python -m fluid_build.cli \
         ]
       }
     },
-    "sla": {
-      "freshness": {
-        "schedule": "15 2 * * *",
-        "maxAgeHours": 24
-      },
-      "availability": {
-        "target": "99.9%",
-        "measurementWindow": "monthly"
-      }
-    },
     "lineage": {
       "upstream": ["silver.crm.core_v1", "silver.billing.accounts_v1"],
       "transformation": {
@@ -232,6 +222,28 @@ python -m fluid_build.cli \
   }
 }
 ```
+
+## What the export states
+
+A document states only what the contract says (`statements.py`). The export names on stderr each
+service level, quality target, date and output it left out, with the reason, and each required
+value the contract does not state.
+
+- `details.status`: from `lifecycle.state` (`active` is `production`, `deprecated` is `sunset`,
+  `retired` is `retired`), or from `metadata.status` when the contract states no lifecycle state.
+  `preview` and a word the export does not know are written as `draft`. `visibility` is `private`
+  and `type` is `dataset` when the contract says neither.
+
+- `SLA.declarative`: one definition for each output that declares `qos.availability`, as the
+  dimension `uptime`.
+- `SLA.availability.target` and `SLA.freshness` (`slo`, `format`, `maxAgeHours`): for a contract
+  with one output only, from its `qos.availability` and `qos.freshnessSLO`. With several outputs
+  `freshnessSLO` is named on stderr as left out. A build schedule is never written, and neither
+  is the dimension `updateFrequency`.
+- `dataQuality.declarative`: one definition for each output with a rule that states a target.
+  Each entry names its output and column. A target is written only when it is a whole
+  percentage, its operator is `>=` (or `== 1`) and its `selector` names a column. Only
+  `completeness` and `uniqueness` ask for all rows without a `threshold`.
 
 ## Implementation Details
 

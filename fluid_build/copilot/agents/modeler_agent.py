@@ -78,6 +78,7 @@ _MAX_SCHEMA_REPAIR_ATTEMPTS = 1
 # ``fluid_build.copilot.agents.modeler_agent.<helper>`` still
 # resolve via this module's namespace.
 from fluid_build.copilot.agents._modeler_helpers import (  # noqa: E402,F401
+    GUESSED_KEY,
     _annotate_logical_from_tables,
     _append_unique,
     _build_dim_date,
@@ -99,6 +100,9 @@ from fluid_build.copilot.agents._modeler_helpers import (  # noqa: E402,F401
     _run_tool_research_phase,
     _slug,
     _split_join_columns,
+    declared_key_columns,
+    declared_relationships,
+    put_declared_relationships,
 )
 
 
@@ -316,6 +320,16 @@ class ModelerAgent(BaseStageAgent):
             }
             if table.comment:
                 table_entry["description"] = table.comment
+            if table.foreign_keys:
+                table_entry["declared_foreign_keys"] = [
+                    {
+                        "columns": key.columns,
+                        "to_table": key.to_table,
+                        "to_columns": key.to_columns,
+                    }
+                    for key in table.foreign_keys
+                    if key.to_table is not None
+                ]
             table_entries.append(table_entry)
         user_prompt_payload: Dict[str, Any] = {
             "name": name,
@@ -895,6 +909,9 @@ class ModelerAgent(BaseStageAgent):
 
         links_by_name = {link.link_table_name: link for link in result.dv2.links}
         for rel in relationships:
+            _merge_relationship_into_osi(result.osi.relationships, rel)
+            if rel["source_entity"] == rel["target_entity"]:
+                continue  # A link joins two hubs: a table's key to itself is a relationship only.
             link_table_name = f"lnk_{_slug(rel['source_entity'])}_{_slug(rel['target_entity'])}"
             link = links_by_name.get(link_table_name)
             if link is None:
@@ -909,8 +926,6 @@ class ModelerAgent(BaseStageAgent):
                 result.dv2.links.append(link)
                 links_by_name[link_table_name] = link
             _merge_relationship_into_link(link, rel)
-
-            _merge_relationship_into_osi(result.osi.relationships, rel)
         return result
 
     def _conceptual_from_tables(
@@ -1073,13 +1088,14 @@ class ModelerAgent(BaseStageAgent):
             source_summary=summary,
         )
 
-    def _relationships_from_tables(self, tables: Sequence[TableDefinition]) -> List[Dict[str, str]]:
+    def _relationships_from_tables(self, tables: Sequence[TableDefinition]) -> List[Dict[str, Any]]:
         table_names = {table.name: table for table in tables}
-        relationships: List[Dict[str, str]] = []
+        relationships = declared_relationships(tables)
         for table in tables:
             own_identity_key = f"{_slug(table.name)}_id"
+            declared = declared_key_columns(table)
             for column in table.columns:
-                if not column.name.lower().endswith("_id"):
+                if not column.name.lower().endswith("_id") or column.name.lower() in declared:
                     continue
                 if column.name.lower() == own_identity_key and column.name in table.primary_keys:
                     continue
@@ -1097,12 +1113,12 @@ class ModelerAgent(BaseStageAgent):
                         "relationship_type": "many_to_one",
                         "join_condition": f"{table.name}.{column.name} = {target}.{target_column}",
                         "reasoning": (
-                            f"Foreign-key style column `{column.name}` suggests "
+                            f"{GUESSED_KEY} `{column.name}` suggests "
                             f"a relationship from {table.name} to {target}."
                         ),
                     }
                 )
-        deduped: List[Dict[str, str]] = []
+        deduped: List[Dict[str, Any]] = []
         seen = set()
         for rel in relationships:
             key = (rel["source_entity"], rel["target_entity"], rel["join_condition"])
@@ -1144,7 +1160,7 @@ class ModelerAgent(BaseStageAgent):
         *,
         name: str,
         tables: Sequence[TableDefinition],
-        relationships: Sequence[Dict[str, str]],
+        relationships: Sequence[Dict[str, Any]],
         source_type: Optional[str],
     ) -> OSISemanticModel:
         datasets = []
@@ -1268,7 +1284,7 @@ class ModelerAgent(BaseStageAgent):
         )
 
     def _dv2_from_tables(
-        self, tables: Sequence[TableDefinition], relationships: Sequence[Dict[str, str]]
+        self, tables: Sequence[TableDefinition], relationships: Sequence[Dict[str, Any]]
     ) -> DV2Model:
         hubs = []
         satellites = []
@@ -1309,6 +1325,8 @@ class ModelerAgent(BaseStageAgent):
         links = []
         links_by_name: Dict[str, LinkDefinition] = {}
         for rel in relationships:
+            if rel["source_entity"] == rel["target_entity"]:
+                continue  # A link joins two hubs: a table's key to itself is a relationship only.
             source = f"hub_{_slug(rel['source_entity'])}"
             target = f"hub_{_slug(rel['target_entity'])}"
             link_table_name = f"lnk_{_slug(rel['source_entity'])}_{_slug(rel['target_entity'])}"

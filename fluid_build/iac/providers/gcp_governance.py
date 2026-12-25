@@ -80,6 +80,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
+from ..._gcp_project import DEFAULT_LOCATION, region_of
 from ...providers._access_grants import READ_VERBS, logical_key
 from .. import column_types
 from ..access import grants_covering, normalize_access_grants
@@ -261,7 +262,7 @@ def _where(exposure: Mapping[str, Any], index: int) -> str:
 
 def dataset_location(loc: Mapping[str, Any]) -> str:
     """The dataset location ``_emit_bigquery`` writes (``US`` when the binding names none)."""
-    return str(loc.get("region") or loc.get("location") or "US")
+    return str(region_of(loc) or DEFAULT_LOCATION)
 
 
 def kms_location(bq_location: str) -> str:

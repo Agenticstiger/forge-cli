@@ -34,7 +34,8 @@ strings.
 
 from __future__ import annotations
 
-from typing import Annotated, Any, List, Literal, Optional
+import re
+from typing import Annotated, Any, Collection, List, Literal, Optional
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
@@ -187,6 +188,17 @@ class OSIField(BaseModel):
     custom_extensions: List[OSICustomExtension] = Field(default_factory=list)
 
 
+#: How the description of a relationship begins that a foreign key of the source declares.
+DECLARED_KEY = "Declared in the catalog"
+
+
+def named(name: str, names: Collection[str]) -> Optional[str]:
+    """The one of ``names`` that is ``name``: as it is written, or else in another letter case."""
+    if name in names:
+        return name
+    return next((other for other in names if other.casefold() == name.casefold()), None)
+
+
 class OSIDataset(BaseModel):
     name: str
     # Required by the interchange spec; optional in the IR because LLM
@@ -199,6 +211,16 @@ class OSIDataset(BaseModel):
     fields: List[OSIField] = Field(default_factory=list)
     ai_context: Optional[OSIAIContextValue] = None
     custom_extensions: List[OSICustomExtension] = Field(default_factory=list)
+
+    def made_of(self, tables: Collection[str]) -> Optional[str]:
+        """The one of ``tables`` this dataset is made of: the one its source or its name names, in
+        any letter case, also behind the ``dim_`` or ``fact_`` of a star schema."""
+        for given in (self.source, self.name):
+            name = (given or "").rpartition(".")[2]
+            found = named(name, tables) or named(re.sub(r"(?i)^(dim|fact|fct)_", "", name), tables)
+            if found is not None:
+                return found
+        return None
 
 
 class OSIRelationship(BaseModel):
@@ -214,6 +236,11 @@ class OSIRelationship(BaseModel):
     description: Optional[str] = None
     ai_context: Optional[OSIAIContextValue] = None
     custom_extensions: List[OSICustomExtension] = Field(default_factory=list)
+
+    @property
+    def declared(self) -> bool:
+        """Whether a foreign key of the source says so, and not a guess or a model."""
+        return (self.description or "").startswith(DECLARED_KEY)
 
 
 class OSIMetric(BaseModel):

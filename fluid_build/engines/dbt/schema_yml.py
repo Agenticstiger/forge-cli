@@ -48,6 +48,7 @@ from . import _test_mapping as _tm
 # skeleton casts) and the decimal refusal. Module attribute access for the same
 # patch-flow reason.
 from . import _types as _types
+from ._bigquery_layout import TableLayouts, needs_quotes, no_contract_because, requires
 from ._test_names import name_clashing_tests
 
 # Materializations on which dbt renders constraints and supports enforced
@@ -152,6 +153,7 @@ def generate_schema_yml(
     build: Optional[Mapping[str, Any]] = None,
     elsewhere: AbstractSet[str] = frozenset(),
     on_disk: AbstractSet[str] = frozenset(),
+    own_place: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -210,9 +212,10 @@ def generate_schema_yml(
     ``build`` writes the expose (``build_writes``). Without ``build``, every expose counts.
     A Databricks expose's model takes its declared table as its alias, unless another node of
     the project builds that name; ``on_disk`` are the names in use in the project's folder
-    (``_databricks_names``).
+    (``_databricks_names``). ``own_place`` are the models whose SQL names their table itself: they
+    get no layout of a BigQuery table (``_bigquery_layout``).
     """
-    from fluid_build.iac.providers.gcp import governs_bigquery_table
+    from fluid_build.iac.providers.gcp import bigquery_table_name, governs_bigquery_table
     from fluid_build.iac.providers.snowflake_platform import (
         build_writes,
         declared_snowflake_table,
@@ -240,6 +243,9 @@ def generate_schema_yml(
         databricks = databricks_aliases(
             contract, emitted_models=emitted_models, on_disk=on_disk, elsewhere=elsewhere
         )
+
+    layouts = TableLayouts(contract, build, own_place=own_place) if adapter == "bigquery" else None
+    written: Set[str] = set()
 
     for index, expose in enumerate(exposes):
         if not isinstance(expose, dict):
@@ -332,8 +338,20 @@ def generate_schema_yml(
         if model_tests:
             model_def[resolved_tests_key] = _nest_args(model_tests, capabilities)
 
+        # The name of the table that the model builds: governed ones get an alias below.
+        version = contract_section.get("version")
+        # dbt writes a dot in a version as "_" in the name of the table.
+        suffix = f"_v{str(version).replace('.', '_')}" if version else ""
+        relation = f"{expose_id}{suffix}"
+        if governed:
+            relation = bigquery_table_name(expose) or expose_id
+        layout: Dict[str, Any] = {}
+        if layouts is not None and (emitted_models is None or expose_id in emitted_models):
+            layout = layouts.config(relation, expose_id=expose_id)
+            written.add(expose_id)
+        fills_table = governed or bool(layout)
         # A dbt model contract: opt-in with --model-contracts, and by default on a model that
-        # builds a BigQuery table the contract governs (_contract_model).
+        # builds a declared BigQuery table with something to lose (_contract_model).
         _contract_model(
             model_def,
             columns,
@@ -341,6 +359,7 @@ def generate_schema_yml(
             adapter,
             opted_in=model_contracts,
             governed=governed,
+            fills_table=fills_table,
             tests_key=resolved_tests_key,
             capabilities=capabilities,
         )
@@ -357,6 +376,8 @@ def generate_schema_yml(
         _build_declared_table(
             model_def, expose, expose_id, governed=governed, version=version, caps=capabilities
         )
+        if layout:
+            _merge_model_config(model_def, layout)
         if sf_table is not None and _build_snowflake_table(
             model_def,
             expose_id,
@@ -374,6 +395,9 @@ def generate_schema_yml(
             model_def["columns"] = columns
 
         model_defs.append(model_def)
+
+    if layouts is not None:
+        layouts.warn_of_the_rest(written | set(emitted_models or ()))
 
     out: GenerationResult = {}
     if model_defs:
@@ -916,38 +940,53 @@ def _contract_model(
     *,
     opted_in: bool,
     governed: bool,
+    fills_table: bool,
     tests_key: str,
     capabilities: Optional["DbtCapabilities"],
 ) -> None:
     """Hold one emitted model to a dbt model contract when ``--model-contracts`` asks for it
-    (``opted_in``) or, by default, when it builds a BigQuery table the contract governs.
+    (``opted_in``) or, by default, when it builds a BigQuery table the contract governs or a
+    declared one (``fills_table``) with a required column.
 
     dbt-bigquery rebuilds a table with CREATE OR REPLACE TABLE; under an enforced contract it
-    writes the column list with its constraints, so a required column stays REQUIRED and the
-    apply after the build declares the table's row access policies and policy tags again
-    without replacing it. The default contract holds exactly what the GCP module declares:
-    ``not_null`` on the required columns, and no key constraint. A governed model that cannot
-    take a contract is named in a warning when it has a required column to lose."""
-    if not (opted_in or governed):
-        return
-    _apply_model_contract(
-        model_def,
-        columns,
-        schema_cols,
-        adapter,
-        tests_key=tests_key,
-        capabilities=capabilities,
-        enforce_keys=opted_in,
-    )
+    writes the column list with its constraints, so a required column stays REQUIRED. Without
+    one it becomes NULLABLE, and the next apply can only replace the table: the google provider
+    cannot make a column required in place. The default contract holds exactly what the GCP module declares:
+    ``not_null`` on the required columns, and no key constraint. A model that cannot take a
+    contract is named in a warning when it has a required column to lose."""
     required = any(isinstance(c, dict) and _tm.is_truthy(c.get("required")) for c in schema_cols)
-    if governed and required and "contract" not in (model_def.get("config") or {}):
+    if fills_table and not governed:
+        from fluid_build.iac.providers.gcp import _bq_fields
+
+        required = requires(_bq_fields([c for c in schema_cols if isinstance(c, dict)]))
+    if not (opted_in or governed or (fills_table and required)):
+        return
+    reason = None if opted_in or governed else no_contract_because(schema_cols)
+    if reason is None:
+        _apply_model_contract(
+            model_def,
+            columns,
+            schema_cols,
+            adapter,
+            tests_key=tests_key,
+            capabilities=capabilities,
+            enforce_keys=opted_in,
+        )
+        reason = "every data rule's column must be in schema[], and the model a table"
+    if fills_table and required and "contract" not in (model_def.get("config") or {}):
         logger.warning(
-            "dbt_model_contract_skipped: model %r builds a governed BigQuery table, but no "
-            "contract can be written for it (every data rule's column must be in schema[], "
-            "and the model a table). Its rebuild leaves its required columns NULLABLE, so the "
-            "apply after the build cannot declare the table's row access policies and policy "
-            "tags again without replacing it.",
+            "dbt_model_contract_skipped: model %r builds a %sBigQuery table, but no contract "
+            "can be written for it (%s). Its rebuild leaves its required columns NULLABLE, so "
+            "the next apply %s.",
             model_def.get("name"),
+            "governed " if governed else "",
+            reason,
+            (
+                "cannot declare the table's row access policies and policy tags again without "
+                "replacing it"
+                if governed
+                else "would have to replace the table, and stops"
+            ),
         )
 
 
@@ -1019,8 +1058,13 @@ def _apply_model_contract(
     key = _primary_key(schema_by_name) if enforce_keys else []
     if len(key) > 1:
         model_def["constraints"] = [{"type": "primary_key", "columns": key}]
+    if adapter == "bigquery":
+        # dbt parses no incremental model that has a contract and dbt's default, "ignore".
+        _merge_model_config(model_def, {"on_schema_change": "append_new_columns"})
     for entry in columns:
         col = schema_by_name[entry["name"]]
+        if adapter == "bigquery" and needs_quotes(entry["name"]):
+            entry["quote"] = True
 
         constraints: List[Dict[str, Any]] = []
         is_key = entry["name"] in key
