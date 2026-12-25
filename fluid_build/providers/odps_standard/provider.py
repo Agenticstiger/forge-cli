@@ -202,7 +202,7 @@ class BitolOdpsProvider(BaseProvider):
         # goes through untouched. What an import parked is reduced first: the
         # export moves some of it into the contract's own keys.
         src = carried_extensions(src, where="ODPS export (imported fields)")
-        src = _rehydrate_document(src)
+        src = _with_parked_versions(_rehydrate_document(src))
         # What an import parked on the contract is written back as it was, minus any credential.
         src = carried_passthrough(src, PASSTHROUGH_KEY, where="ODPS export (imported fields)")
 
@@ -578,8 +578,8 @@ class BitolOdpsProvider(BaseProvider):
             if sub.get("fluidVersion"):
                 versions.append(sub["fluidVersion"])
             records.append(read_record(odcs_file.name, odcs_data))
-            for expose in sub.get("exposes") or []:
-                fluid["exposes"].append(expose)
+            # Only the exposes go on, so what the import of the file parked for one goes with it.
+            fluid["exposes"].extend(_with_parked_versions(sub).get("exposes") or [])
 
         from .mappers.base import metadata_passthrough
 
@@ -796,7 +796,7 @@ def _to_fluid_document(
     # root home only where the declared schema has a root ``version`` (and the value
     # suits it); everywhere else it rides in the bucket.
     stated = own_version(work, metadata.pop("version", None))
-    place_version(doc, bucket, declared_version, stated, work.get("version"))
+    place_version(doc, bucket, declared_version, stated, work.pop("version", None))
 
     tenant = metadata.pop("tenant", None)
     if tenant:
@@ -1187,6 +1187,28 @@ def _rehydrate_document(fluid: Mapping[str, Any]) -> Mapping[str, Any]:
         if isinstance(expose, Mapping)
     ]
     return work
+
+
+def _with_parked_versions(fluid: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``fluid`` with the version an ODCS import parked for an expose back on it: one that is no
+    semantic version, which an ODPS port can state and an expose cannot."""
+    parked = mapping_at(fluid, EXTENSIONS_KEY, "odcs", "exposes")
+    versions = {
+        key: item["version"] for key, item in parked.items() if "version" in mapping_at(item)
+    }
+    if not versions:
+        return fluid
+    exposes = [
+        (
+            {**expose, "version": versions[expose["exposeId"]]}
+            if isinstance(expose, Mapping)
+            and "version" not in expose
+            and expose.get("exposeId") in versions
+            else expose
+        )
+        for expose in fluid.get("exposes") or []
+    ]
+    return {**fluid, "exposes": exposes}
 
 
 def _ports_by_expose(
