@@ -23,13 +23,17 @@ pipeline and adds the file-write + sidecar-emit steps that
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from fluid_build.copilot.agents.base import StageSession
 from fluid_build.copilot.agents.coordinator import CoordinatorResult, StageCoordinator
 from fluid_build.copilot.catalog.base import CatalogAdapter
 from fluid_build.copilot.catalog.models import CatalogScope
+from fluid_build.forge_datamodel.emit.own_tables import binding_notes
 from fluid_build.forge_datamodel.emit.validator import FluidContractValidator
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass
@@ -89,6 +93,10 @@ def run_from_catalog(
         engine=engine,
         include_physical=False,
     )
+    logical = result.logical
+    new_tables = logical.dv2 is not None or logical.dimensional is not None
+    for note in binding_notes(result.contract, logical.source_summary, new_tables=new_tables):
+        LOG.warning("from-source: %s", note)
     validation = FluidContractValidator().validate(
         logical=result.logical,
         contract=result.contract,

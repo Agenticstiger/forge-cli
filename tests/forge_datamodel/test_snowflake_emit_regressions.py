@@ -489,19 +489,18 @@ class TestH7_SnowflakeSourceBinding:
             ), "Snowflake binding must not carry a local filesystem path"
 
     def test_snowflake_binding_carries_database_schema_table(self):
-        """For artifacts mapped to a known source table, the binding
-        location must carry ``database`` / ``schema`` / ``table`` so
-        IaC emitters and dbt sources can resolve the warehouse object
-        without consulting an out-of-band config."""
+        """The binding location carries ``database`` / ``schema`` /
+        ``table``, so the IaC emitter needs no other config: the
+        hub's own table, beside the source table it is made of."""
         logical = _make_snowflake_typed_logical()
         contract = build_contract_from_logical(logical)
-        # The customer hub's mapped_source_tables=['customer'] should
-        # resolve to the per-table binding hint.
+        # The customer hub's mapped_source_tables=['customer'] gives
+        # the database and the schema, never the table.
         hub_expose = next(e for e in contract["exposes"] if e["exposeId"] == "hub_customer")
         location = hub_expose["binding"]["location"]
         assert location["database"] == "TELCO_LAB"
         assert location["schema"] == "TELCO_STAGE_LOAD"
-        assert location["table"] == "CUSTOMER"
+        assert location["table"] == "HUB_CUSTOMER"
 
     def test_non_catalog_source_keeps_legacy_local_binding(self):
         """When source_summary is empty (intent / DDL forge — no
