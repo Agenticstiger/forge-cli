@@ -21,7 +21,7 @@ import pytest
 import yaml
 
 from fluid_build.cli import main
-from fluid_build.forge.core.plan_digest import compute_plan_digest
+from fluid_build.forge.core.plan_digest import compute_content_digest, compute_plan_digest
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.providers.aws import CONTRACT_RECORD_PARAMETER
@@ -320,11 +320,12 @@ def test_each_command_refuses_it(capsys, command, options, packed, where, holds,
 @pytest.mark.usefixtures("_here")
 @EACH_KEY
 def test_apply_refuses_it_in_a_saved_plan(capsys, where, holds, bound, build):
-    """In the contract that the plan holds, with a digest that is right."""
+    """In the contract that the plan holds, with digests that are right."""
     source = _written(_contract("0.7.7", bound, build))
     assert main(["plan", source, "--out", "plan.json"]) == 0
     saved = json.loads(Path("plan.json").read_text(encoding="utf-8"))
     _with(saved["contract"], where, holds)
+    saved["contentDigest"] = compute_content_digest(saved)
     saved["planDigest"] = compute_plan_digest(saved)
     Path("plan.json").write_text(json.dumps(saved), encoding="utf-8")
     capsys.readouterr()
