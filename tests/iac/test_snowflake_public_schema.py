@@ -13,20 +13,28 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
 
 from fluid_build.attribution import keys
+from fluid_build.cli import main
 from fluid_build.cli import _apply_maintained_tables as maintained
 from fluid_build.cli import _apply_opentofu_engine as engine
+from fluid_build.cli import _apply_same_objects as same_objects
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.module import assemble_tofu_document, build_module, render_tofu_json
 from fluid_build.iac.naming import safe_ident
+from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, inject_digests
 from fluid_build.iac.providers import snowflake_retention
+from fluid_build.iac.same_objects import SameObjects
 from fluid_build.iac.transition import detect_ownership_transitions
+
+from .test_snowflake_ownership_engine import _args, tofu  # noqa: F401 - the fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider, pytest.mark.snowflake]
 
@@ -177,6 +185,104 @@ def test_the_native_planner_does_not_ensure_public() -> None:
     assert [a["op"] for a in actions] == ["sf.database.ensure"]
 
 
+def _everything_in_public(schema: str = "PUBLIC") -> Dict[str, Any]:
+    """A table with a mask and a row filter, and a task, all in one schema."""
+    expose = _expose(schema=schema, governed=True)
+    expose["contract"]["schema"].append({"name": "member_email", "type": "string"})
+    expose["policy"]["authz"]["columnRestrictions"] = [
+        {
+            "principal": "group:volunteers",
+            "columns": ["member_email"],
+            "access": "mask",
+            "mask": "last_four",
+        }
+    ]
+    expose["policy"]["authz"]["rowFilters"] = [
+        {"principal": "group:volunteers", "where": "loan_id > 0"}
+    ]
+    return _contract(expose)
+
+
+def _task(schema: str) -> List[Dict[str, Any]]:
+    return [
+        {
+            "op": "sf.task.ensure",
+            "name": "NIGHTLY",
+            "sql": "SELECT 1",
+            "schedule": "0 0 * * * UTC",
+            "after": [],
+            "database": "LIBRARY_DB",
+            "schema": schema,
+        }
+    ]
+
+
+def _resources(schema: str = "PUBLIC") -> Dict[str, Dict[str, Any]]:
+    """``{address: body}`` of the module of :func:`_everything_in_public`."""
+    emitted = _plugin().emit(_everything_in_public(schema), _task(schema))
+    return {f"{kind}.{key}": body for kind, items in emitted.items() for key, body in items.items()}
+
+
+def test_everything_in_public_waits_for_the_database() -> None:
+    resources = _resources()
+    database = f"snowflake_database.{_key('LIBRARY_DB')}"
+
+    def reaches(address: str, seen: set) -> bool:
+        if address == database:
+            return True
+        text = json.dumps(resources[address])
+        refs = set(re.findall(r"snowflake_[a-z_]+\.[A-Za-z0-9_-]+", text)) & set(resources)
+        seen.add(address)
+        return any(reaches(ref, seen) for ref in refs - seen)
+
+    kinds = {address.partition(".")[0] for address in resources}
+    assert {
+        "snowflake_table",
+        "snowflake_task",
+        "snowflake_tag",
+        "snowflake_row_access_policy",
+        "snowflake_masking_policy",
+    } <= kinds
+    assert [a for a in resources if not reaches(a, set())] == []
+
+
+def _resolved(resources: Dict[str, Any]) -> Dict[str, Any]:
+    """The bodies with every reference replaced by the text it stands for, ``depends_on``
+    left out: what the provider is sent, and what an upgrade compares with the state."""
+
+    def text(match: "re.Match[str]") -> str:
+        body = resources[match.group(1)]
+        if match.group(2) == "name":
+            return str(text_in(body["name"]))
+        parts = [body.get("database"), body.get("schema"), body["name"]]
+        return ".".join(f'"{text_in(part)}"' for part in parts if part)
+
+    def text_in(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: text_in(v) for k, v in value.items() if k != "depends_on"}
+        if isinstance(value, list):
+            return [text_in(v) for v in value]
+        if not isinstance(value, str):
+            return value
+        return re.sub(
+            r"\$\{(snowflake_[a-z_]+\.[A-Za-z0-9_-]+)\.(name|fully_qualified_name)\}",
+            text,
+            value,
+        )
+
+    return {address: text_in(body) for address, body in resources.items()}
+
+
+def test_an_upgrade_sends_the_same_text_as_the_references_did() -> None:
+    """A declared schema's ``name`` and ``fully_qualified_name`` against the text that stands
+    for ``PUBLIC``: the same strings, so an upgrade has nothing to replace. A declared schema
+    with another name stands in for what an earlier version emitted."""
+    before = _resolved(_resources("CIRC"))
+    declared = f"snowflake_schema.{_key('LIBRARY_DB', 'CIRC')}"
+    del before[declared]
+    assert json.loads(json.dumps(before).replace("CIRC", "PUBLIC")) == _resolved(_resources())
+
+
 # ---------------------------------------------------------------------------- imports
 
 
@@ -258,6 +364,48 @@ def test_the_engine_writes_the_block_for_apply_plan_and_diff(
     assert _removed(json.loads(path.read_text(encoding="utf-8"))) == ["snowflake_schema.old"]
 
 
+def test_reconcile_and_the_same_objects_pass_list_no_address_twice(tmp_path) -> None:
+    """OpenTofu refuses a module with two ``removed`` blocks for one address."""
+    path = tmp_path / "main.tf.json"
+    module = _module(_contract())
+    _plugin().reconcile_state(module, [_state("snowflake_schema.old")])
+    path.write_text(json.dumps(module), encoding="utf-8")
+    forgotten = {"snowflake_schema.old": "a.b", _PUBLIC_ADDRESS: "c.d", "snowflake_x.y": "e.f"}
+    same_objects.follow(path, SameObjects(forgotten=forgotten, settled=False))
+    listed = _removed(json.loads(path.read_text(encoding="utf-8")))
+    assert sorted(listed) == sorted(forgotten)
+
+
+def test_the_state_of_a_failed_create_is_read_by_its_name(tmp_path, monkeypatch) -> None:
+    """The shape ``tofu show -json`` gives a tainted resource, as :func:`forget_in_state`
+    reads it. What the provider stores after a failed create only a live run shows."""
+    shown = {
+        "values": {
+            "root_module": {
+                "resources": [
+                    {
+                        "address": "snowflake_schema.failed",
+                        "mode": "managed",
+                        "type": "snowflake_schema",
+                        "name": "failed",
+                        "tainted": True,
+                        "values": {"database": "LIBRARY_DB", "name": "PUBLIC"},
+                    }
+                ]
+            }
+        }
+    }
+    monkeypatch.setattr(
+        engine.runner,
+        "_run",
+        lambda *a, **k: engine.runner.TofuResult("show-state", 0, json.dumps(shown), ""),
+    )
+    state = engine.runner.tofu_state_resources(str(tmp_path), env={})
+    assert _plugin().reconcile_state(_module(_contract(_expose(schema="CIRC"))), state) == [
+        {"forgotten": "snowflake_schema.failed"}
+    ]
+
+
 def test_a_forget_of_public_is_said_once(capsys) -> None:
     other = _key("A_B", "PUBLIC")
     maintained.say_forgotten(
@@ -268,6 +416,99 @@ def test_a_forget_of_public_is_said_once(capsys) -> None:
     assert "nothing is destroyed" in said
     maintained.say_forgotten(_plugin(), _contract(), [], [])
     assert capsys.readouterr().out == ""
+
+
+# ---------------------------------------------------------------------------- the plan path
+
+
+@pytest.fixture
+def faked(tofu, monkeypatch):  # noqa: F811
+    """``tofu`` faked so that a plan does what OpenTofu does with the module it is given: a
+    state address with a ``removed`` block is forgotten, one the module lacks is destroyed."""
+    database = f"snowflake_database.{_key('LIBRARY_DB')}"
+    tofu["exists"] = set()
+    state = [_state(database, "LIBRARY_DB"), _state(_PUBLIC_ADDRESS)]
+    runner = engine.runner
+
+    def planned(workdir: str) -> List[Any]:
+        module = json.loads((Path(workdir) / "main.tf.json").read_text(encoding="utf-8"))
+        declared = {f"{kind}.{key}" for kind, items in module["resource"].items() for key in items}
+        listed = set(_removed(module))
+        return [
+            (item["address"], "forget" if item["address"] in listed else "delete")
+            for item in state
+            if item["address"] in listed or item["address"] not in declared
+        ]
+
+    def tofu_plan(workdir, *, out_file="tfplan", env=None):
+        changes = planned(workdir)
+        (Path(workdir) / out_file).write_bytes(b"saved plan")
+        tofu["shown"] = {
+            "resource_changes": [
+                {
+                    "address": address,
+                    "mode": "managed",
+                    "type": address.partition(".")[0],
+                    "change": {"actions": [action], "before": {}, "after": None},
+                }
+                for address, action in changes
+            ]
+        }
+        events: List[Dict[str, Any]] = [
+            {
+                "type": "planned_change",
+                "change": {
+                    "action": action,
+                    "resource": {"addr": address, "resource_type": address.partition(".")[0]},
+                },
+            }
+            for address, action in changes
+        ]
+        removed = sum(action == "delete" for _address, action in changes)
+        events.append(
+            {"type": "change_summary", "changes": {"add": 0, "change": 0, "remove": removed}}
+        )
+        return runner.TofuResult("plan", 0, "", "", events=events)
+
+    monkeypatch.setattr(runner, "tofu_plan", tofu_plan)
+    monkeypatch.setattr(runner, "tofu_state_list", lambda *a, **k: [r["address"] for r in state])
+    monkeypatch.setattr(runner, "tofu_state_resources", lambda *a, **k: state)
+    monkeypatch.setenv("COLUMNS", "2000")
+    return tofu
+
+
+def test_the_saved_plan_and_its_apply_both_forget_public(faked, tmp_path, capfd) -> None:
+    """``fluid plan --tofu`` then ``fluid apply plan.json``, for a state that holds ``PUBLIC``
+    and a contract that has left it."""
+    contract = _contract(
+        _expose(schema="CIRC", kind="table"),
+        fluidVersion="0.7.7",
+        kind="DataProduct",
+        name="Loans",
+        metadata={"layer": "Gold", "owner": {"team": "library"}},
+    )
+    out = tmp_path / "plan.json"
+
+    record = engine.plan_with_opentofu(
+        _args(tmp_path, contract=contract), logging.getLogger("t"), contract, str(out)
+    )
+
+    said = " ".join(capfd.readouterr().out.split())
+    assert "+0 ~0 -0" in said and said.count("lets go of schema PUBLIC") == 1
+    assert record["changes"] == {"add": 0, "change": 0, "remove": 0}
+    shown = json.loads((tmp_path / record["showJson"]).read_text(encoding="utf-8"))
+    assert [(c["address"], c["change"]["actions"]) for c in shown["resource_changes"]] == [
+        (_PUBLIC_ADDRESS, ["forget"])
+    ]
+
+    plan = inject_digests({"contract": copy.deepcopy(contract), TOFU_PLAN_FIELD: record})
+    out.write_text(json.dumps(plan), encoding="utf-8")
+
+    assert main(["apply", str(out), "--yes"]) == 0
+
+    said = " ".join(capfd.readouterr().out.split())
+    assert "+0 ~0 -0" in said and said.count("lets go of schema PUBLIC") == 1
+    assert faked["apply"] == 1
 
 
 # ---------------------------------------------------------------------------- the guard
