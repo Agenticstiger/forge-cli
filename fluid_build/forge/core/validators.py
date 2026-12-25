@@ -36,6 +36,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 import yaml
 
 from fluid_build.forge.core.bundle import (
+    COMPUTE_POLICY_MEMBER,
     DBT_SOURCES_PREFIX,
     SOURCE_SENTINEL,
     validate_manifest,
@@ -686,6 +687,8 @@ def validate_bundle(
                         )
                     )
                 continue
+            if path == COMPUTE_POLICY_MEMBER:
+                continue  # the compute policy: the contract rules read it
             if path.startswith("sources/sql/"):
                 issues.extend(validate_sql(path, _resolve(path), dialect=dialect, strict=strict))
             elif path.startswith("sources/openapi/"):

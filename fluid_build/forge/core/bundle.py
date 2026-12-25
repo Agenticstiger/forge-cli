@@ -72,6 +72,9 @@ _DEFAULT_MTIME: int = int(os.environ.get("SOURCE_DATE_EPOCH", "0"))
 _FILE_MODE: int = 0o644
 _DIR_MODE: int = 0o755
 
+#: Where a bundle carries the compute policy (``fluid.compute.yaml``) its release was made with.
+COMPUTE_POLICY_MEMBER: str = "sources/compute/fluid.compute.yaml"
+
 # MANIFEST.json version. Bump when the on-disk format changes in a
 # backwards-incompatible way (adding fields is fine at the same version).
 MANIFEST_VERSION: str = "1.0"
@@ -395,6 +398,7 @@ def build_bundle_tgz(
     contract_id: str = "",
     source: Optional[Mapping[str, Any]] = None,
     dbt_projects: Optional[Mapping[str, Mapping[str, bytes]]] = None,
+    compute_policy: Optional[bytes] = None,
 ) -> str:
     """Full pipeline: extract fragments, serialize, write deterministic tgz.
 
@@ -437,6 +441,8 @@ def build_bundle_tgz(
         **sources,
     }
     files.update(_dbt_source_files(dbt_projects or {}))
+    if compute_policy is not None:
+        files[COMPUTE_POLICY_MEMBER] = compute_policy
     _check_readable(files)
 
     # MANIFEST carries the hash of every file above. Written last inside the

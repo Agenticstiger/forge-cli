@@ -298,11 +298,14 @@ def build_report(
     overlay_warnings: Sequence[str] = (),
     probe: Optional[Probe] = None,
     logger: Optional[logging.Logger] = None,
+    compute_bundle: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The preflight report for ``operation`` on ``contract`` (already loaded, with
     ``env``'s overlay applied). ``contract_path`` is only used to resolve files the
     contract names; it is never written into the report. ``provider`` and
-    ``state_backend`` are ``apply``'s ``--provider`` and ``--state-backend``."""
+    ``state_backend`` are ``apply``'s ``--provider`` and ``--state-backend``.
+    ``compute_bundle`` is the bundle the contract came from: its compute classes are judged by
+    the policy snapshot it carries."""
     if operation not in OPERATIONS:
         raise PreflightError(f"unknown operation {operation!r}: use one of {', '.join(OPERATIONS)}")
     probe = probe or Probe()
@@ -318,7 +321,9 @@ def build_report(
 
     schema_revision, schema_caps = _schema_revision(contract)
     capabilities += schema_caps
-    validation, rule_caps = _contract_rules(contract, env, contract_path, log, overlay_warnings)
+    validation, rule_caps = _contract_rules(
+        contract, env, contract_path, log, overlay_warnings, compute_bundle
+    )
     capabilities += rule_caps
     capabilities += _column_capabilities(contract)
     extras = _extras(probe, needs.extras)
@@ -630,6 +635,7 @@ def _contract_rules(
     contract_path: Optional[str],
     logger: logging.Logger,
     overlay_warnings: Sequence[str] = (),
+    compute_bundle: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[Capability]]:
     """``fluid validate``'s schema check and contract rules, offline, as capabilities.
 
@@ -668,7 +674,12 @@ def _contract_rules(
         (
             "the contract rules",
             lambda: _validate._run_contract_rules(
-                dict(contract), result.schema_version, result, args, logger
+                dict(contract),
+                result.schema_version,
+                result,
+                args,
+                logger,
+                compute_bundle=compute_bundle,
             ),
         ),
         (
@@ -1935,6 +1946,8 @@ def run_cli(args: Any, logger: logging.Logger) -> int:
         raise _fail("--env needs an overlay name with --contract (e.g. --env prod)")
     if env is False:
         env = None
+    from fluid_build._contract_loader import _is_bundle_path
+
     from .security import validate_cli_path
 
     path = str(validate_cli_path(args.contract, mode="read", file_type="contract"))
@@ -1954,6 +1967,7 @@ def run_cli(args: Any, logger: logging.Logger) -> int:
             state_backend=getattr(args, "state_backend", None),
             overlay_warnings=overlay_warnings,
             logger=logger,
+            compute_bundle=path if _is_bundle_path(path) else None,
         )
     except PreflightError as exc:
         raise _fail(str(exc)) from None
