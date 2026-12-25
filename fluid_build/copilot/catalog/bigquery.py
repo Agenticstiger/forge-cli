@@ -124,6 +124,7 @@ class BigQueryCatalogAdapter(CatalogAdapter):
     """
 
     name = "bigquery"
+    reads_foreign_keys = True
 
     def __init__(self, credentials: BigQueryCredentials) -> None:
         self._credentials = credentials

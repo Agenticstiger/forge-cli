@@ -173,6 +173,7 @@ class SnowflakeCatalogAdapter(CatalogAdapter):
     """
 
     name = "snowflake"
+    reads_foreign_keys = True
 
     def __init__(self, credentials: SnowflakeCredentials) -> None:
         self._credentials = credentials

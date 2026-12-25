@@ -24,6 +24,17 @@ class ColumnDefinition:
 
 
 @dataclass
+class ForeignKeyDefinition:
+    """A foreign key the source declares: the columns, and what each of them points at."""
+
+    columns: List[str]
+    to_columns: List[str]
+    #: The table of this set the key points at, or ``None`` when that table is not in it.
+    to_table: Optional[str]
+    name: Optional[str] = None
+
+
+@dataclass
 class TableDefinition:
     """Represents a parsed source table."""
 
@@ -31,6 +42,7 @@ class TableDefinition:
     columns: List[ColumnDefinition] = field(default_factory=list)
     primary_keys: List[str] = field(default_factory=list)
     comment: Optional[str] = None
+    foreign_keys: List[ForeignKeyDefinition] = field(default_factory=list)
 
 
 class DDLParser:

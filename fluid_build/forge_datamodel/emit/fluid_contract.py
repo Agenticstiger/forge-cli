@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from fluid_build.copilot.forge_record import claims_in_words
+from fluid_build.copilot.schemas.osi import named
 from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 
 # Module-attribute access (not bare names) so test patches on the shared
@@ -53,6 +54,7 @@ def _expose_schema(
     dataset_override: Optional[Any] = None,
     column_names: Optional[List[str]] = None,
     primary_keys: Optional[List[str]] = None,
+    source_tables: Sequence[str] = (),
 ) -> List[Dict[str, Any]]:
     """Build the ``exposes[].contract.schema`` block.
 
@@ -70,12 +72,16 @@ def _expose_schema(
     * ``primary_keys`` — explicit list of names that should be
       marked ``required: true``. Used when the projection is
       a subset of the dataset.
+    * ``source_tables`` — with ``column_names``, the tables they come
+      from: a column has the classification it has there, not the one
+      of a column of the same name in another table.
     """
     # Build a type lookup across every OSI dataset — DV2 artifacts
     # often pull columns from join_keys that live on a different
     # dataset than the "owning" one.
     type_lookup: Dict[str, str] = {}
     description_lookup: Dict[str, str] = {}
+    classified = _ColumnClassifications(logical)
     for d in logical.osi.datasets or []:
         for f in d.fields or []:
             if f.data_type:
@@ -95,6 +101,7 @@ def _expose_schema(
             desc = description_lookup.get(column.lower())
             if desc:
                 entry["description"] = desc
+            classified.put_on(entry, source_tables)
             out.append(entry)
         return out or [{"name": "id", "type": "STRING", "required": True}]
 
@@ -104,6 +111,7 @@ def _expose_schema(
         else (logical.osi.datasets[0] if logical.osi.datasets else None)
     )
     if dataset is not None:
+        table = dataset.made_of(classified.tables)
         columns: List[Dict[str, Any]] = []
         for field in dataset.fields:
             # UX-9 fix: ``field.description`` carries the catalog
@@ -120,10 +128,33 @@ def _expose_schema(
             }
             if field.description:
                 entry["description"] = field.description
+            classified.put_on(entry, [table] if table else [])
             columns.append(entry)
         if columns:
             return columns
     return [{"name": "id", "type": "STRING", "required": True}]
+
+
+class _ColumnClassifications:
+    """What the source catalog calls each column, for the label ``catalogClassification``.
+
+    A label describes. ``sensitivity`` and ``tags`` act: the MCP gateway masks by the one, and
+    Lake Formation and an ``agentPolicy`` select columns by the other. So a word in a catalog
+    never restricts or opens anything here; somebody who wants that states it in the contract."""
+
+    def __init__(self, logical: LogicalDraft) -> None:
+        self.tables: Dict[str, Dict[str, List[str]]] = (logical.source_summary or {}).get(
+            "column_classifications"
+        ) or {}
+
+    def put_on(self, column: Dict[str, Any], tables: Sequence[str]) -> None:
+        """Label ``column``, which comes from ``tables``."""
+        held: Set[str] = set()
+        for given in tables:
+            columns = self.tables.get(named(given.rpartition(".")[2], self.tables) or "", {})
+            held.update(columns.get(named(column["name"], columns) or "", []))
+        if held:
+            column["labels"] = {"catalogClassification": joined(sorted(held))}
 
 
 def _first_expression(field_or_metric: Any) -> str:
@@ -160,25 +191,34 @@ def _is_key_of(relationship: Any, dataset: Any) -> bool:
     return relationship.from_columns[0] in {field.name for field in dataset.fields}
 
 
-def _foreign_entities(logical: LogicalDraft, dataset: Optional[Any]) -> List[Dict[str, Any]]:
+def _foreign_entities(
+    logical: LogicalDraft, dataset: Optional[Any], primary: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
     """The foreign entities of one expose: one for each relationship whose key it holds.
 
     ``dataset`` is the expose's own dataset in the one-expose-per-dataset shape, where a
     relationship's foreign entity goes on its ``from`` dataset only, and only when that
     dataset has the column (:func:`_is_key_of`). ``None`` is the one expose of the legacy
     shape, which keeps every relationship's.
+
+    An entity's name is unique, also beside the ``primary`` ones, because a reader keeps the
+    first of two: two keys of one table to another are two entities. Only the one expose of a
+    source without a catalog keeps them under one name, as it always did.
     """
-    return [
-        {
-            "name": relationship.to,
-            "type": "foreign",
-            "expr": (
-                relationship.from_columns[0] if relationship.from_columns else relationship.name
-            ),
-        }
-        for relationship in logical.osi.relationships
-        if dataset is None or _is_key_of(relationship, dataset)
-    ]
+    entities: List[Dict[str, Any]] = []
+    names = {str(entity["name"]).casefold() for entity in primary}
+    unique = dataset is not None or logical.source_summary.get("source_kind") == "catalog"
+    for relationship in logical.osi.relationships:
+        if dataset is not None and not _is_key_of(relationship, dataset):
+            continue
+        columns = relationship.from_columns or [relationship.name]
+        name = relationship.to
+        for other in (relationship.name, f"{relationship.name}_{columns[0]}"):
+            if unique and name.casefold() in names:
+                name = other
+        names.add(name.casefold())
+        entities.append({"name": name, "type": "foreign", "expr": columns[0]})
+    return entities
 
 
 def _fluid_semantics(
@@ -222,7 +262,7 @@ def _fluid_semantics(
                     "expr": primary_key,
                 }
             )
-        entities.extend(_foreign_entities(logical, dataset_override))
+        entities.extend(_foreign_entities(logical, dataset_override, entities))
         for field in first_dataset.fields:
             if field.name in first_dataset.primary_key:
                 continue
@@ -734,6 +774,7 @@ def _build_dv2_exposes(
                         logical,
                         column_names=columns,
                         primary_keys=columns,
+                        source_tables=hub.mapped_source_tables or [hub.entity_name],
                     ),
                 },
                 "semantics": _artifact_semantics(
@@ -803,6 +844,7 @@ def _build_dv2_exposes(
                         logical,
                         column_names=columns,
                         primary_keys=[],
+                        source_tables=sat.mapped_source_tables or [sat.entity_name],
                     ),
                 },
                 "semantics": _artifact_semantics(
