@@ -1173,7 +1173,7 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
             fix=(
                 "Land the expose with an acquisition build on DuckDB, which masks at landing, "
                 "use the default fluid apply, which checks the masked columns of what it writes, "
-                "or remove the masking rule."
+                "or, if those columns are not sensitive, remove the masking rule."
             ),
             doc=doc_url(),
             extras={"exposeId": expose_id, "columns": columns},
@@ -1185,10 +1185,70 @@ def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, An
 #: this, and lands through a load job; a GCS bucket or any other gcp resource does not.
 _UNLANDABLE_PLATFORMS = frozenset({"gcp", "azure", "snowflake", "databricks"})
 
+#: Output ports another stage delivers the rows to (``fluid generate vector``, a Kafka sink):
+#: a further output on one of these is a warning (:func:`further_outputs`).
+_DELIVERED_PLATFORMS = frozenset({"pgvector", "kafka", "confluent"})
+
 #: The platforms whose expose may be a local file: this machine, ``aws`` without a bucket, and
 #: ``pgvector`` (``fluid generate vector`` writes that port's DDL, never its rows). On any other
 #: platform only an ``s3://`` path lands where the contract says.
 _LOCAL_FILE_PLATFORMS = _LOCAL_PLATFORMS | {"aws", "pgvector"}
+
+
+def _path_value(raw_path: Any) -> str:
+    """``location.path`` with its ``{{ env.* }}`` resolved, to judge where it leads: a variable
+    can hold a ``gs://`` location, which the local writer would make a file named after. One
+    that is unset stays as written, for the writer to refuse as before."""
+    from fluid_build.util.binding_paths import resolve_env_placeholders
+
+    return lower_scheme(resolve_env_placeholders(str(raw_path or ""), unset="defer"))
+
+
+def _names_no_local_file(raw_path: Any) -> bool:
+    """Whether the local writer can write nothing for ``raw_path``, a further output's or a
+    stage's: a URI as written, or a variable that holds one other than ``s3://``. An ``s3://``
+    location from a variable is copied to the bucket."""
+    if is_remote_uri(str(raw_path or "")):
+        return True
+    value = _path_value(raw_path)
+    return is_remote_uri(value) and not value.startswith("s3://")
+
+
+def _refuse_aws_without_a_path(
+    binding: Mapping[str, Any], loc: Mapping[str, Any], where: str
+) -> None:
+    """Refuse an ``aws`` binding that names a place on AWS and no ``location.path``.
+
+    It became a file under ``runtime/out`` on this machine, with exit 0. A path with no
+    bucket stays a local file on purpose (a contract tried out on a laptop), and so does a
+    binding that names nothing.
+    """
+    named = [key for key in ("bucket", "database", "table") if loc.get(key)]
+    if not named:
+        return
+    fmt = _normalize_format(binding.get("format")) or "unset"
+    keys = ", ".join(f"location.{key}" for key in named)
+    if fmt in FILE_FORMATS or fmt == "unset":
+        fix = (
+            "Add binding.location.path, the prefix inside location.bucket, and name the bucket "
+            "if it is missing: the result is one file under it."
+        )
+    else:
+        fix = (
+            f"This path writes no {fmt} table. Declare binding.format parquet, csv or json with "
+            "a location.bucket and a location.path, or write the table with an engine that can "
+            "(dbt on Athena or Glue, or Spark)."
+        )
+    raise EmbeddedSqlLandingError(
+        what=f"{where}: the binding names no location.path to land the result at",
+        why=(
+            f"It is an aws binding (format {fmt!r}) that names {keys}. Without a path the result "
+            "would be a file on this machine, and the build would report success."
+        ),
+        fix=fix,
+        doc=doc_url(),
+        extras={"platform": "aws", "format": fmt},
+    )
 
 
 def _landing_platform(binding: Mapping[str, Any], where: str) -> str:
@@ -1205,13 +1265,17 @@ def _landing_platform(binding: Mapping[str, Any], where: str) -> str:
     return cloud if cloud in ("local", "aws") else str(platform or "").strip().lower()
 
 
-def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, where: str) -> None:
+def _refuse_unlandable(
+    expose: Mapping[str, Any], path: Any, platform: str, where: str, *, shown: Any = None
+) -> None:
     """Refuse a landing this path would otherwise write to a local file.
 
     The local provider writes whatever ``location.path`` it is given to the
     local filesystem, so a ``gs://`` path became a file named ``gs:/...`` and a
     GCS or other-cloud binding a local file, and the build reported success
-    with nothing where the contract said it would be.
+    with nothing where the contract said it would be. ``shown`` is the path as
+    the message names it, for one whose variables are resolved: the value of a
+    variable is not printed.
     """
     raw_binding = expose.get("binding")
     binding: Mapping[str, Any] = raw_binding if isinstance(raw_binding, Mapping) else {}
@@ -1224,7 +1288,7 @@ def _refuse_unlandable(expose: Mapping[str, Any], path: Any, platform: str, wher
         raise EmbeddedSqlLandingError(
             what=f"{where}: the embedded-SQL path cannot land in a {scheme}:// location",
             why=(
-                f"The binding (platform {platform or 'unset'!r}, format {fmt!r}) names {text}. "
+                f"The binding (platform {platform or 'unset'!r}, format {fmt!r}) names {shown or text}. "
                 "This path writes a local file, an S3 object, or loads a BigQuery table, and "
                 "the local writer would have created a file named after that URI instead."
             ),
@@ -1360,12 +1424,6 @@ def bigquery_landing(
     )
 
 
-#: ``binding.platform`` values whose expose a further output would have to be
-#: written to off this machine: an object store or a warehouse this path
-#: writes only for the first expose, if at all.
-_REMOTE_OUTPUT_PLATFORMS = frozenset({"aws"}) | _UNLANDABLE_PLATFORMS
-
-
 def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> List[str]:
     """Refuse a further output this path cannot land; warn about one another stage delivers.
 
@@ -1375,9 +1433,10 @@ def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Li
     (``LocalProvider._expose_output_spec``). A further output bound to a cloud
     store or a warehouse (a BigQuery table, a ``gs://`` or S3 prefix, another
     platform's binding) is refused: the build would report success with nothing
-    where that contract says. One bound to an output port another stage
-    delivers (pgvector, kafka, ...) is returned as a warning to print: this
-    build does not write it.
+    where that contract says. So is one on any other platform this path does not
+    write to, as the first output is. One bound to an output port another stage
+    delivers (:data:`_DELIVERED_PLATFORMS`) is returned as a warning to print:
+    this build does not write it.
     """
     exposes = _landed_exposes(contract, build)
     first_id = str(exposes[0].get("exposeId") or exposes[0].get("id") or "?") if exposes else "?"
@@ -1388,9 +1447,17 @@ def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Li
         binding: Mapping[str, Any] = raw_binding if isinstance(raw_binding, Mapping) else {}
         raw_loc = binding.get("location")
         loc: Mapping[str, Any] = raw_loc if isinstance(raw_loc, Mapping) else {}
-        platform = str(binding.get("platform") or "").strip().lower()
-        path = str(loc.get("path") or "")
-        if platform in _REMOTE_OUTPUT_PLATFORMS or is_remote_uri(path):
+        platform = _landing_platform(binding, f"expose {extra_id}")
+        path = str(loc.get("path") or "")  # as written: a message shows it
+        elsewhere = platform not in _LOCAL_PLATFORMS | _DELIVERED_PLATFORMS
+        if elsewhere or _names_no_local_file(path):
+            if platform in {"", "local", "aws", "gcp"}:
+                fix = "Land one expose per embedded-SQL build, or give this one its own build."
+            else:
+                fix = (
+                    f"Take it out of this build's outputs. To write to {platform}, use an engine "
+                    "that can, not SQL run on this machine."
+                )
             raise EmbeddedSqlLandingError(
                 what=(
                     f"expose {extra_id}: the embedded-SQL path lands one result, the first "
@@ -1401,11 +1468,13 @@ def further_outputs(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Li
                     f"{platform or 'a remote location'} ({path or 'no path'}), which nothing "
                     "would write: the build would report success without it."
                 ),
-                fix="Land one expose per embedded-SQL build, or give this one its own build.",
+                fix=fix,
                 doc=doc_url(),
                 extras={"exposeId": extra_id, "platform": platform or "unset"},
             )
-        if platform in _LOCAL_PLATFORMS and (path or asks_local_provider_for_iceberg(binding)):
+        # As the local provider reads it, which knows no other spelling of ``local`` here.
+        spelled = _path_value(binding.get("platform")).strip().lower()
+        if spelled in _LOCAL_PLATFORMS and (path or asks_local_provider_for_iceberg(binding)):
             _refuse_local_iceberg(extra, f"expose {extra_id}")
             continue  # written as a local file beside the first expose
         warnings.append(
@@ -1609,7 +1678,7 @@ def refuse_unlandable_stage_exposes(contract: Mapping[str, Any], build: Mapping[
         raw_loc = binding.get("location") if isinstance(binding.get("location"), Mapping) else {}
         platform = str(binding.get("platform") or "").strip().lower()
         path = raw_loc.get("path")
-        if platform in {"", "local"} and not (path and is_remote_uri(str(path))):
+        if platform in {"", "local"} and not _names_no_local_file(path):
             _refuse_local_iceberg(expose, f"expose {expose_id}")
             continue
         raise EmbeddedSqlLandingError(
@@ -1644,8 +1713,9 @@ def object_store_landing(
     ``s3://<bucket>/<path>/`` (``_object_store_uri``), and the file inside it is
     ``<location.table>.<ext>``, else ``<exposeId>.<ext>`` where the runner uses
     the stream (``_file_within_prefix``). A ``path`` that is already an
-    ``s3://`` URI is used as the runner uses it. No bucket, or no path, keeps
-    the local write, as it does in the runner.
+    ``s3://`` URI is used as the runner uses it. No bucket keeps the local write,
+    as it does in the runner. An ``aws`` binding that names a bucket, a database or
+    a table and no path is refused (:func:`_refuse_aws_without_a_path`).
 
     ``None`` for a BigQuery table too, which :func:`bigquery_landing` lands.
     A landing this path cannot perform (another URI scheme, a local file for a
@@ -1669,9 +1739,11 @@ def object_store_landing(
     platform = _landing_platform(binding, where)
     _refuse_unlandable(expose, raw_path, platform, where)
     if not raw_path:
+        if platform == "aws":
+            _refuse_aws_without_a_path(binding, loc, where)
         return None
     names_bucket = platform == "aws" and bool(loc.get("bucket"))
-    if not names_bucket and not is_remote_uri(str(raw_path)):
+    if not names_bucket and not is_remote_uri(_path_value(raw_path)):
         return None  # a local binding: unchanged
 
     path = lower_scheme(str(_resolve_env(raw_path, field_name="location.path", where=where)))
@@ -1685,7 +1757,7 @@ def object_store_landing(
     if is_remote_uri(path):
         # A resolved path that is still a non-S3 URI is refused like one written
         # out: the local provider would write a file named "gs:/..." instead.
-        _refuse_unlandable(expose, path, platform, where)
+        _refuse_unlandable(expose, path, platform, where, shown=raw_path)
         uri = path
     else:
         resolved_loc["bucket"] = _resolve_env(

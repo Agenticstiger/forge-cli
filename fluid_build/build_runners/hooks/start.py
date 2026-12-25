@@ -76,14 +76,20 @@ def _cannot_start(hook: str, build_id: Any, reason: str) -> PreLandHookError:
 def start_pre_land_hooks(ids: Iterable[Any], *, build_id: Any = None) -> List[PreLandHook]:
     """The hooks ``properties.preLand`` names, started, in order.
 
-    ``quality_gate`` is read per row where a build lands its rows, so it has no entry here, and
-    an id this runner does not start is skipped, as a contract may name a hook of a later
+    ``quality_gate`` is read per row where a build lands its rows, so it has no entry here.
+    ``emit_lineage_input`` does nothing, which one warning says. An id this runner does not start is skipped, as a contract may name a hook of a later
     release. A hook that cannot start raises :class:`PreLandHookError`.
     """
     started: List[PreLandHook] = []
     for raw in ids:
         hook_id = str(raw).strip().lower()
         if hook_id == "quality_gate":
+            continue
+        if hook_id == "emit_lineage_input":
+            LOG.warning(
+                "preLand_hook_does_nothing hook=emit_lineage_input: no runner reads it, and the "
+                "run's lineage does not depend on it. Remove it from properties.preLand"
+            )
             continue
         starter = _STARTERS.get(hook_id)
         if starter is None:

@@ -88,6 +88,7 @@ def test_a_scan_that_runs_leaves_no_failure(tmp_path: Path) -> None:
     facets = _facets(tmp_path)
     assert facets["pii_findings"] == {"members": ["email"]}
     assert "pii_scan_failures" not in facets
+    assert facets["pii_scanned_streams"] == ["members"]
 
 
 def test_a_hook_that_raises_over_the_sample_is_named_in_a_warning_and_the_record(
@@ -210,3 +211,45 @@ def test_a_chain_names_the_hook_that_raised_and_changes_nothing_else() -> None:
 
     assert raised.value.fluid_hook == "broken_one"  # type: ignore[attr-defined]
     assert type(raised.value) is KeyError and raised.value.args == ("x",)
+
+
+def test_tokenize_pii_names_the_column_and_changes_no_value(tmp_path, monkeypatch) -> None:
+    """Its name says more than it does: masking at landing is ``policy.privacy.masking``."""
+    monkeypatch.setenv("FLUID_PII_TOKENIZATION_KEY", "k" * 32)
+    assert _run(tmp_path, ["tokenize_pii"]) == 0
+    (landed,) = tmp_path.rglob("*.parquet")
+    values = duckdb.connect().execute(f"SELECT email FROM read_parquet('{landed}')").fetchall()
+    assert values and all("@" in value for (value,) in values)
+
+
+def test_emit_lineage_input_says_that_it_does_nothing(tmp_path, caplog) -> None:
+    with caplog.at_level(logging.WARNING):
+        assert _run(tmp_path, ["emit_lineage_input"]) == 0
+    assert caplog.text.count("preLand_hook_does_nothing hook=emit_lineage_input") == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "labels"),
+    [
+        ("reader@example.com", ["email"]),
+        ("+44 20 7946 0958", ["phone"]),
+        ("4111 1111 1111 1111", ["phone", "credit_card"]),
+        ("card 4111-1111-1111-1111, paid", ["credit_card"]),
+        ("2026-12-24", []),
+        ("4111 1111 1111 1112", ["phone"]),
+    ],
+)
+def test_what_the_built_in_patterns_name(value, labels) -> None:
+    from fluid_build.build_runners.hooks.dlp_scan import _classify_value
+
+    assert _classify_value(value) == labels
+
+
+def test_a_hashed_or_tokenized_value_is_not_named_as_a_card_number() -> None:
+    """The Luhn sum was taken over the digits of any text: it holds for one hash in ten."""
+    import hashlib
+
+    from fluid_build.build_runners.hooks.dlp_scan import _classify_value
+
+    hashes = [hashlib.sha256(str(n).encode()).hexdigest() for n in range(500)]
+    assert [h for h in hashes if _classify_value(h) or _classify_value(h[:32])] == []

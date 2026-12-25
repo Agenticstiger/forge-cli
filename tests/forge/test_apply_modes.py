@@ -236,38 +236,18 @@ class TestDataLossGate:
         )
         assert result.blocked
 
-    def test_gate_reason_mentions_backup_suffix(self):
-        """The error message must tell the operator a backup will be made
-        AND how rollback works. Without this, 'pass --allow-data-loss' feels
-        like asking them to approve destruction without a safety net."""
+    @pytest.mark.parametrize("env", ["prod", "dev", None])
+    def test_gate_reason_says_that_nothing_is_backed_up(self, env):
+        """It told an operator of a ``<target>__backup_<ts>`` that ``fluid rollback`` could
+        restore. No apply makes one: the clouds apply through OpenTofu, which has no CTAS/CLONE
+        step, and the local provider takes no snapshot."""
         result = check_data_loss_gate(
-            ApplyMode.REPLACE,
-            env="prod",
-            target_row_count=100,
-            allow_data_loss=False,
-        )
-        assert "__backup_" in result.reason
-        assert "fluid rollback" in result.reason
-
-    def test_gate_reason_does_not_promise_a_snapshot_the_engine_cannot_take(self):
-        """Only the native apply path plans the pre-flight CLONE and writes
-        ``.fluid/rollback-state.json``. The OpenTofu engine — the default for
-        every cloud provider — has no CTAS/CLONE step, so promising
-        ``<target>__backup_<ts>`` there tells an operator they have a restore
-        point they do not have. The message must say the opposite."""
-        result = check_data_loss_gate(
-            ApplyMode.REPLACE,
-            env="prod",
-            target_row_count=777,
-            allow_data_loss=False,
-            snapshot_available=False,
+            ApplyMode.REPLACE, env=env, target_row_count=777, allow_data_loss=False
         )
         assert result.blocked
-        assert "__backup_<ts> table is created" in result.reason
         assert "NO SNAPSHOT WILL BE TAKEN" in result.reason
+        assert "no <target>__backup_<ts> table is created" in result.reason
         assert "no restore point" in result.reason
-        # The opt-in incantation is still spelled out — this is an honesty
-        # fix, not a removal of the remediation.
         assert "--allow-data-loss" in result.reason
 
     @pytest.mark.parametrize("env_variant", ["dev", "DEV", "  dev  ", "development"])

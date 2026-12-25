@@ -23,7 +23,6 @@ Key Responsibilities:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import contextlib
 import json
 import logging
@@ -40,6 +39,7 @@ from fluid_build._errors import FluidUserError
 from fluid_build.attribution.keys import environment_scoped, set_environment
 from fluid_build.cli.console import cprint, success, warning
 from fluid_build.observability.tracing import traced_stage as _traced_stage
+from fluid_build.util.run_coroutine import run_blocking
 
 from ._apply_cc_report import reports_apply_run
 
@@ -721,7 +721,7 @@ def register(subparsers: argparse._SubParsersAction):
         action="store_true",
         default=False,
         help=(
-            "Required for replaces outside dev or on rows (snapshotted), and OpenTofu "
+            "Required for every replace (nothing is backed up), and OpenTofu "
             "plans that destroy data or drop/rename Databricks columns."
         ),
     )
@@ -2802,6 +2802,7 @@ def _run_simple_apply(
                 results=(
                     result.get("results") if isinstance(result.get("results"), list) else None
                 ),
+                mode=resolved_mode.value if resolved_mode is not None else None,
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("rollback_state_writer_skipped: %s", exc, exc_info=True)
@@ -2949,34 +2950,7 @@ def _run_orchestrated_apply(
     # for the structured log only (DEBUG).
     logger.debug("Starting data product deployment orchestration")
 
-    if asyncio.get_event_loop().is_running():
-        # If we're already in an async context, create a new loop
-        import threading
-
-        result = {}
-        exception = {}
-
-        def run_in_thread():
-            try:
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                result["value"] = loop.run_until_complete(engine.execute_plan())
-            except Exception as e:
-                exception["value"] = e
-            finally:
-                loop.close()
-
-        thread = threading.Thread(target=run_in_thread)
-        thread.start()
-        thread.join()
-
-        if "value" in exception:
-            raise exception["value"]
-
-        execution_result = result["value"]
-    else:
-        # Normal async execution
-        execution_result = asyncio.run(engine.execute_plan())
+    execution_result = run_blocking(engine.execute_plan())
 
     # Generate final report
     _generate_final_report(execution_result, args, context, logger)
@@ -3475,12 +3449,8 @@ def _run_in_project(args, logger: logging.Logger) -> int:
     # unless you can prove the target is empty."
     #
     # Apply-engine resolution is automatic and per-provider — no user switch.
-    # It is resolved HERE, before the gate, because the gate's message
-    # depends on it: only the native path plans the pre-flight zero-copy
-    # CLONE (``providers/*/plan`` ``rollback_snapshot`` markers) and writes
-    # ``.fluid/rollback-state.json``. `tofu` has no CTAS/CLONE step, so on
-    # the cloud path there is no snapshot and no restore point — and the
-    # gate must not promise one it cannot deliver.
+    # It is resolved HERE, before the gate, so that a contract no engine can take is
+    # refused first. No engine takes a snapshot before a replace, and the gate says so.
     from fluid_build.cli._apply_opentofu_engine import (
         apply_via_opentofu,
         resolve_apply_engine,
@@ -3572,7 +3542,6 @@ def _run_in_project(args, logger: logging.Logger) -> int:
         env=args.env,
         target_row_count=None,  # unknown until provider check added
         allow_data_loss=bool(getattr(args, "allow_data_loss", False)),
-        snapshot_available=apply_engine != "opentofu",
     )
     if gate.blocked:
         raise CLIError(

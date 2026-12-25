@@ -19,6 +19,7 @@ import yaml
 from fluid_build.build_runners._embedded_sql_io import (
     ConsumesResolutionError,
     EmbeddedSqlLandingError,
+    further_outputs,
     object_store_landing,
     refuse_unlandable_first_expose,
 )
@@ -188,3 +189,122 @@ class TestATemplatedPlatform:
         contract = _contract("{{ env.LOANS_PLATFORM }}")
         with pytest.raises(ConsumesResolutionError, match="binding.platform needs LOANS_PLATFORM"):
             object_store_landing(contract, contract["builds"][0])
+
+
+class TestAnAwsBindingWithoutAPath:
+    """It became ``runtime/out/<product id>.csv`` on this machine, with exit 0."""
+
+    @pytest.mark.parametrize(
+        "location",
+        [
+            {"bucket": "library-shelves"},
+            {"bucket": "library-shelves", "database": "library", "table": "loans"},
+            {"database": "library", "table": "loans"},
+        ],
+        ids=["bucket", "bucket-and-table", "table"],
+    )
+    @pytest.mark.parametrize("fmt", ["parquet", "iceberg"])
+    def test_it_is_refused_and_told_what_to_add(self, tmp_path, location, fmt):
+        pytest.importorskip("duckdb")
+        contract = _contract("aws")
+        contract["exposes"][0]["binding"].update(format=fmt, location=location)
+        with pytest.raises(EmbeddedSqlLandingError) as refused:
+            object_store_landing(contract, contract["builds"][0])
+        assert "names no location.path to land the result at" in refused.value.what
+        assert ("writes no iceberg table" in refused.value.fix) is (fmt == "iceberg")
+        assert _apply(tmp_path, contract, "amend-and-build") != 0
+        assert not (tmp_path / "runtime" / "out").exists()
+
+    def test_one_that_names_nothing_stays_local(self):
+        assert _lands("aws") == "local"
+        assert _lands("aws", path="out/loans.csv") == "local"
+
+
+class TestATemplatedPath:
+    """The path was judged as it is written, so ``{{ env.LAKE }}`` was a local path always."""
+
+    @pytest.mark.parametrize("platform", ["local", "aws"])
+    @pytest.mark.parametrize(
+        ("value", "lands"),
+        [("gs://shelf/loans", "refused"), ("s3://shelf/loans", "s3"), ("out/loans.csv", "local")],
+    )
+    def test_it_is_judged_by_its_value(self, monkeypatch, platform, value, lands):
+        monkeypatch.setenv("LAKE", value)
+        assert _lands(platform, path="{{ env.LAKE }}") == lands
+
+    def test_a_local_one_may_come_from_any_variable(self, monkeypatch):
+        """Only what leaves the machine is held to the rule on credential-shaped names."""
+        monkeypatch.setenv("TOKEN_FOLDER", "out")
+        assert _lands("local", path="{{ env.TOKEN_FOLDER }}/loans.csv") == "local"
+
+    def test_the_message_shows_the_path_as_written(self, monkeypatch):
+        monkeypatch.setenv("LAKE", "gs://shelf/loans?key=abc123")
+        contract = _two_outputs("local", path="{{ env.LAKE }}")
+        with pytest.raises(EmbeddedSqlLandingError) as refused:
+            further_outputs(contract, contract["builds"][0])
+        assert "{{ env.LAKE }}" in refused.value.why and "abc123" not in str(refused.value.why)
+        contract["exposes"][0]["binding"]["location"]["path"] = "{{ env.LAKE }}"
+        with pytest.raises(EmbeddedSqlLandingError) as refused:
+            object_store_landing(contract, contract["builds"][0])
+        assert "{{ env.LAKE }}" in refused.value.why and "abc123" not in str(refused.value.why)
+
+
+def _two_outputs(platform: Any, **location: Any) -> Dict[str, Any]:
+    contract = _contract("local")
+    contract["builds"][0]["outputs"] = ["loans", "returns"]
+    contract["exposes"].append(
+        {
+            "exposeId": "returns",
+            "kind": "table",
+            "binding": {"platform": platform, "format": "csv", "location": location},
+        }
+    )
+    return contract
+
+
+class TestAFurtherOutput:
+    @pytest.mark.parametrize("platform", ["kubernetes", "postgres", "other", "aws", "gcp"])
+    def test_one_this_path_cannot_write_is_refused(self, platform):
+        """It was one warning, and the build reported success without it."""
+        contract = _two_outputs(platform, path="out/returns.csv")
+        with pytest.raises(EmbeddedSqlLandingError) as refused:
+            further_outputs(contract, contract["builds"][0])
+        assert "expose returns" in refused.value.what and platform in refused.value.why
+        assert ("use an engine" in refused.value.fix) is (platform not in ("aws", "gcp"))
+
+    @pytest.mark.parametrize("platform", ["pgvector", "kafka", "confluent"])
+    def test_a_port_another_stage_delivers_is_a_warning(self, platform):
+        contract = _two_outputs(platform, topic="returns")
+        (warning,) = further_outputs(contract, contract["builds"][0])
+        assert "another stage delivers it" in warning
+
+    @pytest.mark.parametrize("platform", ["local", None])
+    def test_a_local_one_is_written(self, tmp_path, platform):
+        pytest.importorskip("duckdb")
+        contract = _two_outputs(platform, path="out/returns.csv")
+        assert further_outputs(contract, contract["builds"][0]) == []
+        contract["exposes"][1]["contract"] = contract["exposes"][0]["contract"]
+        contract["exposes"][1]["binding"]["platform"] = "local"
+        assert _apply(tmp_path, contract, "amend-and-build") == 0
+        assert (tmp_path / "out" / "returns.csv").exists()
+
+    @pytest.mark.parametrize(
+        ("value", "refused"), [("s3://shelf/r.csv", False), ("gs://s/r", True)]
+    )
+    def test_one_whose_variable_holds_a_uri(self, monkeypatch, value, refused):
+        """An ``s3://`` location from a variable is copied to the bucket, as before."""
+        monkeypatch.setenv("RETURNS_URI", value)
+        contract = _two_outputs("local", path="{{ env.RETURNS_URI }}")
+        if refused:
+            with pytest.raises(EmbeddedSqlLandingError):
+                further_outputs(contract, contract["builds"][0])
+        else:
+            assert further_outputs(contract, contract["builds"][0]) == []
+
+    def test_a_templated_platform_is_judged_by_its_value(self, monkeypatch):
+        contract = _two_outputs("{{ env.RETURNS_PLATFORM }}", path="out/returns.csv")
+        monkeypatch.setenv("RETURNS_PLATFORM", "local")
+        assert further_outputs(contract, contract["builds"][0]) == []
+        monkeypatch.setenv("RETURNS_PLATFORM", "kubernetes")
+        with pytest.raises(EmbeddedSqlLandingError):
+            further_outputs(contract, contract["builds"][0])

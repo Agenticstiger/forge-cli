@@ -46,7 +46,7 @@ Every contract is delivered through an 11-stage pipeline. Each stage is a hard g
 | `create-only` | `CREATE IF NOT EXISTS` + fail-if-exists | — | untouched |
 | `amend` (default) | `ALTER ADD COLUMN IF NOT EXISTS`; views `CREATE OR REPLACE` | — | preserved; new cols NULL |
 | `amend-and-build` | same as `amend` | `dbt run` + `dbt test` | preserved; transforms refreshed |
-| `replace` | auto-snapshot → `CREATE OR REPLACE TABLE` | — | **dropped**; backup retained |
+| `replace` | `CREATE OR REPLACE TABLE` | — | **dropped**; no backup |
 | `replace-and-build` | same as `replace` | `dbt run --full-refresh` | **dropped**; rebuilt |
 
 `--mode reconcile [--build-id <stream>]` runs no `tofu`, no DDL and no build, and refuses a `plan.json`: it keeps the contract's always-on Spark streams running with the config the last apply deployed (the job config it uploaded, and the config hash its runs carry). A stream that died starts again on its checkpoint within `execution.retries.maxAttempts` restarts per rolling hour (5 by default, at most 10); drift, a spent budget or nothing deployed starts nothing and exits 1; a run cancelled through the runtime is left stopped. A keepalive (a scheduler task every few minutes, with `--build-id <stream>`) keeps a stream up; `fluid generate schedule` renders one as an Airflow DAG for a stream that declares `execution.retries`. A plain `fluid apply` restarts a dead stream under the same budget. EMR Serverless and EMR on EKS retry failed runs themselves, so forge never restarts a FAILED run there; Glue's job is emitted with MaxRetries 0, so forge restarts Glue streams as it does EMR on EC2 and local ones. Code: `build_runners/spark/_reconcile.py`, `cli/_spark_apply.py::reconcile_only`.

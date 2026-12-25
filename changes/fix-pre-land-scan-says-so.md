@@ -1,0 +1,22 @@
+### Changed
+
+- **`fluid verify` shows what a PII scan found.** For an acquisition build that names `dlp_scan` or
+  `tokenize_pii` in `preLand`, it lists the landed columns that look like PII, the streams that could
+  not be scanned, and whether the last run scanned at all. These are notes: the scan reads a sample
+  and goes by patterns, so they change no exit code and no report.
+- `emit_lineage_input` in `preLand` does nothing, and a build that names it now gets a warning.
+
+### Fixed
+
+- **The texts on `tokenize_pii` say that it scans.** Its description told that the hook replaces
+  values. In a build it names the columns that look like PII, and the rows land as they are. To land
+  a column masked, declare `policy.privacy.masking`.
+- The PII scan no longer names a date as a phone number, nor a hash or a token as a card number.
+- The refusal of a masked expose by an inline-SQL build advises to remove the masking rule only if
+  the columns are not sensitive.
+
+### Upgrade notes
+
+- A build that names `tokenize_pii` in `preLand` has always landed the values as they are. If you
+  relied on it to replace them, look at what the build landed, and declare `policy.privacy.masking`
+  for those columns.

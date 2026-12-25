@@ -253,7 +253,7 @@ class JenkinsTemplate(BasePipelineTemplate):
       ``--mode amend-and-build`` with the contract's build id, publish to
       a list of catalogs, schedule-sync DAGs to the scheduler).
     * **Destructive replace** (apply ``--mode replace`` +
-      ``ALLOW_DATA_LOSS=true``). Auto-snapshot before drop.
+      ``ALLOW_DATA_LOSS=true``). Nothing is backed up before the drop.
 
     The chain: stage 1 bundles the contract with ``--env``; stages 2, 3,
     5, 6 and 9 read that bundle; stage 6 plans for the APPLY_MODE stage 7

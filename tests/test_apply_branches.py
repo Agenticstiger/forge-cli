@@ -618,12 +618,35 @@ class TestApplyRunComplex:
         result = run(args, logging.getLogger("test"))
         assert result == 0
 
-    @patch("asyncio.run")
-    @patch("asyncio.get_event_loop")
     @patch("fluid_build.cli.apply.FluidOrchestrationEngine")
     @patch("fluid_build.cli.apply.FluidPlanGenerator")
     @patch("fluid_build.cli.apply.load_contract_with_overlay")
-    def test_complex_success(self, mock_load, mock_plangen, _mock_engine_cls, mock_loop, mock_arun):
+    def test_complex_runs_where_no_event_loop_was_set(self, mock_load, mock_plangen, mock_engine):
+        """``asyncio.get_event_loop()`` raises there, as it always does on Python 3.14."""
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from fluid_build.cli.apply import run
+
+        mock_load.return_value = {
+            "name": "test",
+            "version": "1.0",
+            "infrastructure": {"provider": "aws"},
+        }
+        mock_plan = MagicMock()
+        mock_plan.phases = []
+        mock_plangen.return_value.generate_execution_plan.return_value = mock_plan
+        done = AsyncMock(return_value={"success": True, "phases_executed": 2})
+        mock_engine.return_value.execute_plan = done
+        asyncio.set_event_loop(None)
+        assert run(_make_simple_args(), logging.getLogger("test")) == 0
+        done.assert_awaited_once()
+
+    @patch("asyncio.run")
+    @patch("fluid_build.cli.apply.FluidOrchestrationEngine")
+    @patch("fluid_build.cli.apply.FluidPlanGenerator")
+    @patch("fluid_build.cli.apply.load_contract_with_overlay")
+    def test_complex_success(self, mock_load, mock_plangen, _mock_engine_cls, mock_arun):
         from fluid_build.cli.apply import run
 
         mock_load.return_value = {
@@ -635,8 +658,6 @@ class TestApplyRunComplex:
         mock_plan.phases = []
         mock_plangen.return_value.generate_execution_plan.return_value = mock_plan
 
-        # Mock the event loop check
-        mock_loop.return_value.is_running.return_value = False
         mock_arun.return_value = {"success": True, "phases_executed": 2}
 
         args = _make_simple_args()
@@ -644,11 +665,10 @@ class TestApplyRunComplex:
         assert result == 0
 
     @patch("asyncio.run")
-    @patch("asyncio.get_event_loop")
     @patch("fluid_build.cli.apply.FluidOrchestrationEngine")
     @patch("fluid_build.cli.apply.FluidPlanGenerator")
     @patch("fluid_build.cli.apply.load_contract_with_overlay")
-    def test_complex_failure(self, mock_load, mock_plangen, _mock_engine_cls, mock_loop, mock_arun):
+    def test_complex_failure(self, mock_load, mock_plangen, _mock_engine_cls, mock_arun):
         from fluid_build.cli.apply import run
 
         mock_load.return_value = {"name": "test", "version": "1.0", "sources": [{"type": "kafka"}]}
@@ -656,7 +676,6 @@ class TestApplyRunComplex:
         mock_plan.phases = []
         mock_plangen.return_value.generate_execution_plan.return_value = mock_plan
 
-        mock_loop.return_value.is_running.return_value = False
         mock_arun.return_value = {"success": False, "error": "deploy failed"}
 
         args = _make_simple_args()
