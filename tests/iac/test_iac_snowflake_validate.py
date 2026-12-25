@@ -54,7 +54,7 @@ _FULL_CONTRACT: Dict[str, Any] = {
                 "platform": "snowflake",
                 "format": "snowflake_table",
                 "location": {"database": "FULL_DB", "schema": "FULL_SC", "table": "EVENTS"},
-                "principals": {"group:analysts": "ANALYST"},
+                "principals": {"group:analysts": "ANALYST", "role:ANALYST": "ANALYST"},
             },
             "policy": {
                 "authz": {
@@ -66,7 +66,7 @@ _FULL_CONTRACT: Dict[str, Any] = {
                             "mask": "last_four",
                         }
                     ],
-                    "rowFilters": [{"principal": "group:analysts", "where": "LABEL = 'open'"}],
+                    "rowFilters": [{"principal": "group:analysts", "where": "AMOUNT > 0"}],
                 }
             },
             "contract": {

@@ -119,7 +119,7 @@ _SAMPLE_CONTRACTS = {
                     "platform": "snowflake",
                     "format": "snowflake_table",
                     "location": {"database": "DEMO_DB", "schema": "PUBLIC", "table": "EVENTS"},
-                    "principals": {"group:analysts": "ANALYST"},
+                    "principals": {"group:analysts": "ANALYST", "role:ANALYST": "ANALYST"},
                 },
                 "policy": {
                     "authz": {
@@ -131,7 +131,7 @@ _SAMPLE_CONTRACTS = {
                                 "mask": "last_four",
                             }
                         ],
-                        "rowFilters": [{"principal": "group:analysts", "where": "MSG = 'open'"}],
+                        "rowFilters": [{"principal": "group:analysts", "where": "ID > 0"}],
                     }
                 },
                 "contract": {

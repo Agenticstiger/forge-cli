@@ -285,7 +285,7 @@ def policy_contract(
                     "mask": "last_four",
                 }
             ],
-            "rowFilters": [{"principal": "group:volunteers", "where": "LABEL = 'NORTH'"}],
+            "rowFilters": [{"principal": "group:volunteers", "where": "AMOUNT > 0"}],
         }
     }
     return contract
