@@ -275,6 +275,7 @@ def _apply_via_opentofu(
         shown = _shown_for_review(
             eng, changes, tables=tables, removals=runner.planned_removals(plan)
         )
+        plan, changes, shown, known = _plan_keeping_layouts(eng, plan, changes, shown)
         # A live Iceberg table the plan would update in place is left as it is, unless
         # --allow-iceberg-update (``_apply_table_hold``), whatever brought it in.
         held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
@@ -285,6 +286,8 @@ def _apply_via_opentofu(
         plan, changes, shown = _plan_holding_tables(
             eng, logger, held, adoption, plan, changes, shown
         )
+        _table_layout.check(eng.plugin, _read(shown), known)
+        _table_layout.say(logger, known)
         _same_objects.say_moves(runner.planned_moves(plan))
         _maintained.say_forgotten(
             eng.plugin, eng.contract, eng.actions, runner.planned_forgets(plan)
@@ -363,6 +366,30 @@ def _tables_through_import_blocks(
         imported.addresses.remove(address)
     _table_adoption.write_import_blocks(eng.module_path, tables)
     return tables, found.owners
+
+
+def _plan_keeping_layouts(
+    eng: _Engine, plan: Any, changes: Dict[str, int], shown: Any
+) -> Tuple[Any, Dict[str, int], Any, Mapping[str, Any]]:
+    """``(plan, changes, shown, known)`` the run goes on with: the same plan, or, when it would
+    replace a table of this product only because the state holds no record of its partition
+    keys, the plan made again without the reference to the trigger that records them
+    (``_apply_table_layout``). Before every other review: the table is then held or updated
+    like any other. ``known`` are those tables, for the check of the plan the run ends with."""
+    known = _table_layout.known(eng.plugin, eng.contract, _read(shown))
+    if not _table_layout.follow(eng.module_path, known):
+        return plan, changes, shown, known
+    again = runner.tofu_plan(eng.workdir, out_file=_WORKDIR_PLAN, env=eng.env)
+    if not again.ok:
+        raise _plan_failure(eng.plugin, eng.contract, again, eng.workdir, eng.env)
+    changes = runner.change_summary(again)
+    cprint(
+        f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
+        "(again: partitioned tables the state had no record of kept)"
+    )
+    shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    _table_layout.check(eng.plugin, shown, known)
+    return again, changes, shown, known
 
 
 def _plan_holding_tables(
@@ -1183,12 +1210,15 @@ def _plan_with_opentofu(
             "plan_tofu_show_failed",
             {"error": f"`tofu show -json {_WORKDIR_PLAN}` failed in {eng.workdir}"},
         )
+    plan, changes, shown, known = _plan_keeping_layouts(eng, plan, changes, shown)
     held = _table_hold.to_hold(args, _table_hold.planned_updates(eng.plugin, eng.module, shown))
     # Before the data-loss reading, and before any file is written next to plan.json.
     adoption = _table_adoption.check_plan(
         eng.plugin, eng.module, tables, shown, logger, held=held, owners=found.owners
     )
     plan, changes, shown = _plan_holding_tables(eng, logger, held, adoption, plan, changes, shown)
+    _table_layout.check(eng.plugin, shown, known)
+    _table_layout.say(logger, known)
     _same_objects.say_moves(runner.planned_moves(plan))
     _maintained.say_forgotten(eng.plugin, eng.contract, eng.actions, runner.planned_forgets(plan))
     governed = _maintained.check_owner(
@@ -1253,6 +1283,8 @@ def _plan_with_opentofu(
         **({"governedTables": sorted(governed)} if governed else {}),
         # Under planDigest too: the live Iceberg tables it updates in place, as asked.
         **_table_hold.record_field(updated),
+        # And the tables it keeps though the state had no record of their partition keys.
+        **_table_layout.record_field(known),
         "target": target,
     }
 
@@ -1660,6 +1692,7 @@ def _apply_bound_plan(
     removals = runner.saved_plan_removals(shown)
     if _same_objects.may_find(eng.plugin, removals):
         _same_objects.check(eng.plugin, shown)
+    _table_layout.check_bound(eng.plugin, shown, record)
     _same_objects.say_moves(_same_objects.moves_in(shown))
     _maintained.say_forgotten(
         eng.plugin, eng.contract, eng.actions, runner.saved_plan_forgets(shown)

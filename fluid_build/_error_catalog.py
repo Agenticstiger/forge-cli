@@ -809,6 +809,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         None,
     ),
+    "table_layout_not_kept": (
+        [
+            "Nothing was applied: the table and its partitions are as they were",
+            "Make the plan again; for a saved plan, run 'fluid plan --tofu' again",
+        ],
+        None,
+    ),
     "same_object_destroyed": (
         [
             "Nothing was applied: the live access grants, tags and filters are as they were",

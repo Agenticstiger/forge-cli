@@ -10,11 +10,17 @@ removal and names no reason, and the only word of the data-loss gate was its fla
 plugin names each such table, what the replacement takes away and how to keep the table
 (:class:`ReplacedLayout`), and the engine puts that into the gate's message
 (``cli/_apply_table_layout.py``).
+
+The ``terraform_data`` also fires when it is created, though the table has the layout it
+holds: the state was lost, and with it the record. Such a table is kept
+(:class:`KnownLayout`): the plan is made again without the reference to the trigger, which is
+then only created.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Tuple
 
 
 @dataclass(frozen=True)
@@ -32,3 +38,16 @@ class ReplacedLayout:
     #: The ``terraform_data`` whose record in the state is all that is wrong, ``""`` when the
     #: layouts differ.
     record: str = ""
+
+
+@dataclass(frozen=True)
+class KnownLayout:
+    """One live table that has the layout its new trigger is about to record."""
+
+    address: str
+    #: The table, as the plugin names it (AWS: ``<database>.<table>``).
+    table: str
+    #: The ``terraform_data`` the plan creates.
+    trigger: str
+    #: The layout: ``(column, type)`` of each partition key, in order.
+    keys: Tuple[Tuple[str, str], ...]

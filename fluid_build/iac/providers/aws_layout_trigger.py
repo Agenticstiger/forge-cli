@@ -6,16 +6,18 @@
 ``aws._partition_table`` puts a table's partition keys into a ``terraform_data`` and names it
 in the table's ``replace_triggered_by``. OpenTofu replaces the table when that trigger is
 updated, and also when it is created: after the state was lost, the table is found and
-imported, and the trigger is new.
+imported, and the trigger is new. Then the table is replaced though its keys are the
+contract's, so :func:`known_layouts` finds it, and the plan is made again without the
+reference (``cli/_apply_table_layout.py``).
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.util.excerpt import excerpt
 
-from ..table_layout import ReplacedLayout
+from ..table_layout import KnownLayout, ReplacedLayout
 from .aws_layout import partition_trigger
 
 _TABLE = "aws_glue_catalog_table"
@@ -29,6 +31,59 @@ Keys = Tuple[Tuple[str, str], ...]
 def replaced_layouts(plan: Mapping[str, Any]) -> List[ReplacedLayout]:
     """Each live Glue table the plan replaces because its layout trigger fires."""
     return [_described(address, before, after) for address, before, after in _replaced(plan)]
+
+
+def known_layouts(
+    plan: Mapping[str, Any], made_by_forge: Callable[[Mapping[str, Any]], bool]
+) -> Dict[str, KnownLayout]:
+    """``{address: known}`` of each live Glue table the plan replaces only because its trigger
+    is not in the state. All of it is read from the plan, which shows the table as Glue has
+    it: the plan creates the trigger, the table's keys are the declared ones by name, type and
+    order, it has the declared name, database and location, and it carries this product's marker
+    (``made_by_forge``, of its values). A table of which one of these is not shown is left out,
+    and stays replaced. The location is one of them, as the marker does not say which
+    environment made the table: kept, a table of another one would be moved to this one's."""
+    changes = changes_by_address(plan)
+    found: Dict[str, KnownLayout] = {}
+    for address, before, after in _replaced(plan):
+        trigger = trigger_address(address)
+        live = partition_keys(before)
+        if (
+            live
+            and live == partition_keys(after)
+            and _same_place(before, after)
+            and _created(changes.get(trigger))
+            and made_by_forge(before) is True
+        ):
+            found[address] = KnownLayout(address, _named(before), trigger, live)
+    return found
+
+
+def unkept_layouts(plan: Mapping[str, Any], known: Mapping[str, KnownLayout]) -> List[str]:
+    """One line for each ``known`` table that ``plan`` does not keep: it must hold or import
+    the table, with these partition keys and one location before and after, and only create its
+    trigger."""
+    changes = changes_by_address(plan)
+    lines: List[str] = []
+    for address, entry in sorted(known.items()):
+        detail = (changes.get(address) or {}).get("change") or {}
+        actions = [str(action) for action in detail.get("actions") or []]
+        before, after = partition_keys(detail.get("before")), partition_keys(detail.get("after"))
+        if actions not in (["no-op"], ["update"]):
+            lines.append(f"{entry.table}: the plan would {'/'.join(actions) or 'leave it out'}")
+        elif before != entry.keys or after != entry.keys:
+            lines.append(f"{entry.table}: its partition keys are not the ones it had")
+        elif not _same_place(detail.get("before"), detail.get("after")):
+            lines.append(f"{entry.table}: the plan would move it to another location")
+        elif not _created(changes.get(entry.trigger)):
+            lines.append(f"{entry.table}: the plan does not record its partition keys")
+    return lines
+
+
+def _created(change: Optional[Mapping[str, Any]]) -> bool:
+    """Does the plan create this resource, of which the state holds nothing?"""
+    detail = change["change"] if change else {}
+    return list(detail.get("actions") or []) == ["create"] and detail.get("before") is None
 
 
 def _replaced(plan: Mapping[str, Any]) -> List[Tuple[str, Mapping[str, Any], Mapping[str, Any]]]:

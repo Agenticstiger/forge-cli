@@ -13,15 +13,19 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pytest
 
 from fluid_build.cli import _apply_opentofu_engine as engine
+from fluid_build.cli import _apply_table_layout as table_layout
 from fluid_build.cli._common import CLIError
+from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, inject_digests
+from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.providers.aws_layout_trigger import (
     partition_keys,
     replaced_layouts,
+    unkept_layouts,
 )
 from tests.iac.test_iac_kept_parameters_engine import _contract
 from tests.iac.test_iac_table_adoption_engine import (  # noqa: F401 - the fixture
@@ -297,20 +301,349 @@ def test_a_plan_that_cannot_be_read_back_keeps_the_gate_as_it_was(held, tmp_path
     assert held["apply"] == 0
 
 
+REPLACED = _plan(REGION)
+KEPT = _plan(REGION, actions=("no-op",), reason=None)
+
+
+def _references(module: Dict[str, Any]) -> List[str]:
+    """The addresses that name the table's trigger in ``replace_triggered_by``."""
+    return sorted(
+        f"{kind}.{name}"
+        for kind, blocks in module["resource"].items()
+        for name, body in blocks.items()
+        if TRIGGER in ((body.get("lifecycle") or {}).get("replace_triggered_by") or [])
+    )
+
+
+def test_a_table_the_state_has_no_record_of_is_kept(held, tmp_path, capfd):
+    held["shown"] = [REPLACED, KEPT]
+    grants = [{"principal": "arn:aws:iam::123456789012:role/reader", "permissions": ["SELECT"]}]
+    contract = _contract()
+    contract["exposes"][0]["binding"]["governance"] = {"lakeFormation": {"grants": grants}}
+
+    assert engine.apply_via_opentofu(_args(tmp_path, contract=contract), _LOG) == 0
+
+    first, again = held["plans"]
+    named = _references(first)
+    assert TABLE in named and len(named) > 1, "the table and its Lake Formation grant"
+    assert _references(again) == []
+    assert TRIGGER.partition(".")[2] in again["resource"]["terraform_data"]
+    kind, name = TABLE.split(".")
+    ignored = first["resource"][kind][name]["lifecycle"]["ignore_changes"]
+    assert again["resource"][kind][name]["lifecycle"] == {"ignore_changes": ignored}
+    assert held["apply"] == 1
+    out = " ".join(capfd.readouterr().out.split())
+    assert "(again: partitioned tables the state had no record of kept)" in out
+    assert "sales.orders is kept, not replaced: its partition keys are the contract's" in out
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        _plan(DAY_REGION, REGION_DAY),
+        _plan((("region", "int"),)),
+        _plan(()),
+        _plan((), ()),
+        _plan([{"name": "region"}]),
+        _plan(REGION, parameters={}),
+        _plan(REGION, parameters={**MARKER, "fluid_product_id": "someone.else"}),
+        _plan(REGION, parameters={"fluid_product_id": MARKER["fluid_product_id"]}),
+        _plan(REGION, trigger=("update",), recorded={"input": {}}),
+        _plan(REGION, trigger=("delete", "create"), recorded={"input": {}}),
+        _plan(REGION, reason="replace_because_cannot_update"),
+        _plan(REGION, at=(HERE, "s3://lake/moved/")),
+        _plan(REGION, at=(HERE, "s3://other/orders/")),
+        _plan(REGION, at=(HERE, None)),
+        _plan(REGION, at=(None, None)),
+        _plan(REGION, names=("orders", "orders_2")),
+        {"resource_changes": _plan(REGION)["resource_changes"][1:]},
+        None,
+    ],
+    ids=[
+        "order",
+        "type",
+        "no live keys",
+        "no keys",
+        "keys unread",
+        "no marker",
+        "another product",
+        "id without marker",
+        "other record",
+        "record made again",
+        "another reason",
+        "another path",
+        "another bucket",
+        "declared location not shown",
+        "no location shown",
+        "another name",
+        "trigger not shown",
+        "plan unread",
+    ],
+)
+def test_a_table_of_which_one_condition_is_not_seen_stays_replaced(plan):
+    assert table_layout.known(get_iac_plugin("aws"), CONTRACT, plan) == {}
+
+
+def test_a_hook_that_raises_keeps_nothing(monkeypatch):
+    plugin = get_iac_plugin("aws")
+    assert table_layout.known(plugin, CONTRACT, REPLACED)
+
+    def fails(*_a: Any) -> bool:
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(type(plugin), "table_made_by_forge", fails)
+    assert table_layout.known(plugin, CONTRACT, REPLACED) == {}
+
+
+def test_a_provider_without_the_capability_keeps_nothing():
+    assert table_layout.known(object(), CONTRACT, REPLACED) == {}
+    assert table_layout.replaced(object(), REPLACED) == []
+
+
+@pytest.mark.parametrize(
+    "again, says",
+    [
+        (REPLACED, "sales.orders: the plan would delete/create"),
+        (_plan(DAY_REGION, actions=("update",), reason=None), "are not the ones it had"),
+        (_plan(REGION, DAY_REGION, actions=("update",), reason=None), "are not the ones it had"),
+        (_plan(REGION, actions=("no-op",), reason=None, trigger=("no-op",)), "does not record"),
+        (
+            _plan(REGION, actions=("update",), reason=None, at=(HERE, "s3://lake/moved/")),
+            "would move it to another location",
+        ),
+        ({"resource_changes": []}, "the plan would leave it out"),
+        (None, "could not be read back"),
+    ],
+    ids=[
+        "replaced",
+        "live keys moved",
+        "keys change in place",
+        "no record",
+        "moved",
+        "left out",
+        "unread",
+    ],
+)
+def test_a_plan_made_again_that_is_not_shown_to_keep_it_is_refused(held, tmp_path, again, says):
+    held["shown"] = [REPLACED, again]
+
+    with pytest.raises(CLIError) as raised:
+        _run(tmp_path, allow_data_loss=True)
+
+    assert raised.value.event == "table_layout_not_kept"
+    assert says in raised.value.context["error"]
+    assert held["apply"] == 0
+
+
+def test_the_plan_is_checked_again_after_the_other_reviews(held, tmp_path):
+    """Live parameters the contract does not write are kept by one more plan: that is the one
+    applied, so it is the one that must keep the table."""
+    extra = {**MARKER, "owner": "finance"}
+    updated = _plan(REGION, actions=("update",), reason=None, parameters=extra)
+    updated["resource_changes"][1]["change"]["after"]["parameters"] = dict(MARKER)
+    held["shown"] = [_plan(REGION, parameters=extra), updated, REPLACED]
+
+    with pytest.raises(CLIError) as raised:
+        _run(tmp_path)
+
+    assert raised.value.event == "table_layout_not_kept"
+    assert len(held["plans"]) == 3 and held["apply"] == 0
+
+
+def test_a_saved_plan_records_the_tables_it_keeps_and_its_apply_checks_them():
+    plugin = get_iac_plugin("aws")
+    known = table_layout.known(plugin, CONTRACT, REPLACED)
+    record = json.loads(json.dumps(table_layout.record_field(known)))
+
+    table_layout.check_bound(plugin, KEPT, record)
+    table_layout.check_bound(plugin, REPLACED, {})
+    for plan in (REPLACED, None):
+        with pytest.raises(CLIError) as raised:
+            table_layout.check_bound(plugin, plan, record)
+        assert raised.value.event == "table_layout_not_kept"
+    with pytest.raises(CLIError):
+        table_layout.check_bound(plugin, KEPT, {"keptLayouts": ["edited"]})
+
+
+def test_a_kept_table_may_still_be_updated_in_place():
+    plugin = get_iac_plugin("aws")
+    known = table_layout.known(plugin, CONTRACT, REPLACED)
+    assert unkept_layouts(_plan(REGION, actions=("update",), reason=None), known) == []
+
+
+def test_a_diff_keeps_it_as_the_apply_does_and_leaves_the_module(held, tmp_path, monkeypatch):
+    from fluid_build.cli import _diff_state
+
+    held["shown"] = [_plan(REGION, actions=("no-op",), reason=None, trigger=("no-op",))]
+    assert _run(tmp_path) == 0
+    module = next((tmp_path / ".fluid").rglob("main.tf.json"))
+    module.with_name("terraform.tfstate").write_text('{"resources": [1]}', encoding="utf-8")
+    held["plans"].clear()
+
+    def detailed(workdir, *, out_file, env=None):
+        held["plans"].append(json.loads(module.read_text(encoding="utf-8")))
+        module.with_name(out_file).write_bytes(b"saved plan")
+        return engine.runner.TofuResult("plan-detailed", 2, "", "")
+
+    monkeypatch.setattr(engine.runner, "tofu_plan_detailed", detailed)
+    before = module.read_bytes()
+    args = _args(tmp_path, contract=_contract())
+    held["shown"] = [REPLACED, KEPT]
+
+    report = _diff_state.check_state_drift(_contract(), _args(tmp_path, contract=_contract()), _LOG)
+
+    assert report.checked, report.detail
+    first, again = held["plans"]
+    assert TABLE in _references(first) and _references(again) == []
+    assert module.read_bytes() == before
+
+    held["shown"] = [REPLACED, REPLACED]
+    report = _diff_state.check_state_drift(_contract(), args, _LOG)
+    assert not report.checked and not report.has_drift
+    assert "does not keep a live table" in (report.detail or "")
+
+
 def _saved(tmp_path: Path) -> Dict[str, Any]:
     args = _args(tmp_path, contract=_contract())
     return engine.plan_with_opentofu(args, _LOG, _contract(), str(tmp_path / "plan.json"))
 
 
+def test_the_saved_plan_is_the_second_one_and_its_record_binds_the_table(held, tmp_path):
+    held["shown"] = [REPLACED, KEPT]
+
+    record = _saved(tmp_path)
+
+    first, again = held["plans"]
+    assert TABLE in _references(first) and _references(again) == []
+    assert record["keptLayouts"] == [
+        {
+            "address": TABLE,
+            "table": "sales.orders",
+            "trigger": TRIGGER,
+            "partitionKeys": [["region", "string"]],
+        }
+    ]
+    assert record["changes"] == {"add": 1, "change": 0, "remove": 0}
+
+
+def test_a_saved_plan_that_does_not_keep_the_table_is_not_written(held, tmp_path):
+    held["shown"] = [REPLACED, REPLACED]
+
+    with pytest.raises(CLIError) as raised:
+        _saved(tmp_path)
+
+    assert raised.value.event == "table_layout_not_kept"
+    assert not (tmp_path / "plan.tfplan").exists()
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_the_apply_of_a_saved_plan_refuses_one_that_does_not_keep_it(held, tmp_path, flag):
+    held["shown"] = [REPLACED, KEPT]
+    contract = _contract()
+    bound = {"contract": contract, "actions": [], TOFU_PLAN_FIELD: _saved(tmp_path)}
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(inject_digests(bound)), encoding="utf-8")
+    args = _args(tmp_path, no_verify_plan_binding=False, allow_data_loss=flag)
+    args.contract = str(plan)
+    held["shown"] = REPLACED
+
+    with pytest.raises(CLIError) as raised:
+        engine.apply_via_opentofu(args, _LOG)
+
+    assert raised.value.event == "table_layout_not_kept"
+    assert held["apply"] == 0
+    held["shown"] = KEPT
+    assert engine.apply_via_opentofu(args, _LOG) == 0
+    assert held["apply"] == 1
+
+
 def test_plan_tofu_says_why_a_table_is_replaced_and_how_to_keep_it(held, tmp_path, capfd):
     held["shown"] = [_plan(DAY_REGION)]
 
-    _saved(tmp_path)
+    record = _saved(tmp_path)
 
+    assert "keptLayouts" not in record
     out = " ".join(capfd.readouterr().out.split())
     assert "`fluid apply` will refuse it unless given --allow-data-loss" in out
     assert "(day date, region string), and the contract declares (region string)" in out
     assert "To keep sales.orders, set partitionBy" in out
+
+
+def test_the_apply_after_a_build_keeps_it_too(held, tmp_path):
+    held["shown"] = [REPLACED, KEPT]
+    args = _args(tmp_path, contract=_contract())
+
+    assert engine.apply_via_opentofu(args, _LOG, contract=_contract(), redeclare=True) == 0
+
+    assert _references(held["plans"][-1]) == []
+    assert held["apply"] == 1
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_only_the_plan_made_again_is_judged_and_applied(held, tmp_path, monkeypatch, caplog, flag):
+    """Each plan writes its own bytes: the ones applied are the second plan's, and with
+    ``--allow-data-loss`` no destroy of the first one is let through and audited."""
+    runner = engine.runner
+    planning, applied, judged = runner.tofu_plan, [], []
+
+    def plan(workdir, *, out_file="tfplan", env=None):
+        result = planning(workdir, out_file=out_file, env=env)
+        (Path(workdir) / out_file).write_bytes(f"plan {len(held['plans'])}".encode())
+        return result
+
+    def apply(workdir, *, plan_file="tfplan", env=None):
+        applied.append((Path(workdir) / plan_file).read_bytes())
+        return runner.TofuResult("apply", 0, "", "")
+
+    gate = engine._enforce_gates
+
+    def enforce(args, logger, provider, changes, data_changes, *rest, **more):
+        judged.append((dict(data_changes), more["replaced"]))
+        return gate(args, logger, provider, changes, data_changes, *rest, **more)
+
+    monkeypatch.setattr(runner, "tofu_plan", plan)
+    monkeypatch.setattr(runner, "tofu_apply", apply)
+    monkeypatch.setattr(engine, "_enforce_gates", enforce)
+    held["shown"] = [REPLACED, KEPT]
+
+    with caplog.at_level(logging.WARNING):
+        assert _run(tmp_path, allow_data_loss=flag) == 0
+
+    assert applied == [b"plan 2"]
+    assert judged == [({"add": 1, "change": 0, "remove": 0}, None)]
+    assert "opentofu_destructive_gate_override" not in caplog.text
+
+
+def test_a_plan_that_cannot_be_made_again_applies_nothing(held, tmp_path, monkeypatch):
+    runner = engine.runner
+    planning = runner.tofu_plan
+
+    def plan(workdir, *, out_file="tfplan", env=None):
+        if held["plans"]:
+            return runner.TofuResult("plan", 1, "", "Error: no")
+        return planning(workdir, out_file=out_file, env=env)
+
+    monkeypatch.setattr(runner, "tofu_plan", plan)
+    held["shown"] = [REPLACED]
+
+    with pytest.raises(CLIError) as raised:
+        _run(tmp_path, allow_data_loss=True)
+
+    assert raised.value.event == "opentofu_plan_failed"
+    assert held["apply"] == 0
+
+
+def test_a_second_cause_of_the_replacement_stops_the_run(held, tmp_path):
+    """OpenTofu names one reason. Where it names the trigger though something else forces the
+    replacement too, the plan made again still replaces the table, and no flag applies it."""
+    still = _plan(REGION, reason="replace_because_cannot_update")
+    held["shown"] = [REPLACED, still]
+
+    with pytest.raises(CLIError) as raised:
+        _run(tmp_path, allow_data_loss=True)
+
+    assert raised.value.event == "table_layout_not_kept"
+    assert held["apply"] == 0
 
 
 def test_the_flag_still_lets_the_replacement_through(held, tmp_path):
