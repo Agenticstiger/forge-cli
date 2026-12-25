@@ -242,10 +242,22 @@ def root_version_fits(version: str, value: Any) -> bool:
     not a string its definition accepts (a source document's own version may be free
     text, such as a date). The definition is read from the schema, not restated.
     """
-    if not root_declares(version, "version") or not isinstance(value, str):
+    return _version_fits(version, value, _declared_properties(version))
+
+
+def expose_version_fits(version: str, value: Any) -> bool:
+    """Would an expose ``version`` of ``value`` pass this bundled FLUID schema? True for a schema
+    that cannot be read: then the validator names the version."""
+    declared = _declared_properties(version, "$defs", "expose")
+    return declared is None or _version_fits(version, value, declared)
+
+
+def _version_fits(version: str, value: Any, properties: Optional[Mapping[str, Any]]) -> bool:
+    """Whether ``value`` suits the ``version`` that ``properties`` of the schema declare."""
+    declared = (properties or {}).get("version")
+    if declared is None or not isinstance(value, str):
         return False
     schema = _bundled_schema(version) or {}
-    declared = schema["properties"]["version"]
     ref = declared.get("$ref") if isinstance(declared, Mapping) else None
     if isinstance(ref, str) and ref.startswith("#/$defs/"):
         declared = (schema.get("$defs") or {}).get(ref.rsplit("/", 1)[-1])
@@ -266,11 +278,14 @@ def place_version(
 
     It goes to the root when the schema has a root ``version`` and the value suits it,
     and to the round-trip bucket otherwise. A root version the document already
-    carried (``restored``, from the round-trip extras) wins when it fits: the source
-    version then only goes to the bucket.
+    carried (``restored``, from the round-trip extras) wins: at the root when it fits, and
+    else in the bucket. The source version goes to the bucket beside one at the root.
     """
     if root_version_fits(declared_version, restored):
         doc["version"] = restored
+    elif restored:
+        bucket["version"] = restored
+        return
     elif root_version_fits(declared_version, version):
         doc["version"] = version
         return
@@ -390,7 +405,7 @@ def to_document(fluid: Mapping[str, Any], odcs: Mapping[str, Any]) -> Dict[str, 
     # The contract's own version has a root home only where the declared schema has
     # one (and the value suits it); everywhere else it rides in the bucket.
     stated = own_version(work, metadata.pop("version", None))
-    place_version(doc, bucket, str(doc["fluidVersion"]), stated, work.get("version"))
+    place_version(doc, bucket, str(doc["fluidVersion"]), stated, work.pop("version", None))
 
     # Remaining non-FLUID metadata keys (tenant, dataProduct, ...) → bucket.
     # Asked per declared version, because ``team`` has a home only from 0.7.6:
@@ -639,6 +654,9 @@ def _normalize_expose(
     work["contract"] = contract
 
     entry: Dict[str, Any] = {}
+    # The record can hold an ODPS port's version, which is free text (``1``, ``2024-01``).
+    if "version" in work and not expose_version_fits(declared_version, work["version"]):
+        entry["version"] = work.pop("version")
     if expose_pt:
         entry["expose"] = expose_pt
     if field_buckets:
@@ -884,6 +902,8 @@ def _rehydrate_expose(
 
     if isinstance(entry.get("expose"), Mapping):
         work[PASSTHROUGH_KEY] = dict(entry["expose"])
+    if "version" in entry:
+        work.setdefault("version", entry["version"])
 
     # Undo the schema-required repairs ``to_document`` applied, so the export
     # pipeline sees the expose exactly as the source document described it.

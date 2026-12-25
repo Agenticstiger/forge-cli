@@ -58,6 +58,18 @@ FALLBACK_ODCS_VERSION = "1.0.0"
 #: Where ``_restore`` hands it to ``normalize.to_document`` on the intermediate document.
 IMPORT_DEFAULTED_VERSION_KEY = "_defaulted_version"
 
+#: The key inside the extras value that says the contract has the document's ``tags`` twice, at its
+#: root and in ``metadata``. Only what is in ``metadata`` is recorded otherwise, and the document
+#: has one list. It says where they stand and never which, so an edited list stays the edited one.
+TAGS_IN_BOTH_KEY = "tagsInBoth"
+#: Where ``_restore_document`` hands it on, on the intermediate document.
+IMPORT_TAGS_IN_BOTH_KEY = "_tags_in_both"
+
+#: What an ODPS import parked on the contract. An ODPS export puts it back on the metadata and the
+#: exposes before it renders the ODCS files, and it belongs to the ODPS document alone: FLUID has
+#: no such key, so a contract read from the ODCS file would not validate with it.
+_ODPS_STATE_KEY = "odps_passthrough"
+
 # Root keys the ODCS document reproduces on its own. ``fluidVersion`` and
 # ``kind`` are absent: ODCS has no field for either (its own ``kind`` is always
 # "DataContract"), so both only survive by riding along.
@@ -92,6 +104,7 @@ _ROOT_ALWAYS = frozenset({"fluidVersion"})
 _METADATA_MAPPED = frozenset(
     {
         PASSTHROUGH_KEY,
+        _ODPS_STATE_KEY,
         "dataProduct",
         "description",
         "domain",
@@ -103,7 +116,7 @@ _METADATA_MAPPED = frozenset(
 )
 
 # Expose keys reproduced by the schema / servers mappers.
-_EXPOSE_MAPPED = frozenset({PASSTHROUGH_KEY, "contract", "exposeId", "id"})
+_EXPOSE_MAPPED = frozenset({PASSTHROUGH_KEY, _ODPS_STATE_KEY, "contract", "exposeId", "id"})
 
 # Column keys reproduced by the schema mapper. ``type`` rides along because the
 # ODCS pair (logicalType, physicalType) is a *normalising* projection —
@@ -284,10 +297,12 @@ def _collect(fluid: Mapping[str, Any], baseline: Mapping[str, Any]) -> Dict[str,
     extras: Dict[str, Any] = {}
 
     root = _delta(fluid, baseline, _ROOT_MAPPED, _ROOT_ALWAYS)
+    metadata = _as_mapping(fluid.get("metadata"))
     if root:
         extras["root"] = root
+    if fluid.get("tags") and fluid["tags"] == metadata.get("tags"):
+        extras[TAGS_IN_BOTH_KEY] = True
 
-    metadata = _as_mapping(fluid.get("metadata"))
     md = _delta(metadata, _as_mapping(baseline.get("metadata")), _METADATA_MAPPED)
     if md:
         extras["metadata"] = md
@@ -491,12 +506,31 @@ def _restore_document(fluid: MutableMapping[str, Any], extras: Mapping[str, Any]
     if isinstance(metadata_extra, Mapping):
         metadata = fluid.setdefault("metadata", {})
         if isinstance(metadata, dict):
-            for key, value in metadata_extra.items():
-                metadata[key] = copy.deepcopy(value)
+            # An earlier version recorded the ODPS state too.
+            kept = {k: v for k, v in metadata_extra.items() if k != _ODPS_STATE_KEY}
+            metadata.update(copy.deepcopy(kept))
+    if extras.get(TAGS_IN_BOTH_KEY) is True:
+        fluid[IMPORT_TAGS_IN_BOTH_KEY] = True
+
+
+def _place_tags(fluid: MutableMapping[str, Any]) -> None:
+    """Put the document's ``tags``, now at the root of ``fluid``, where the contract had them."""
+    metadata = fluid.get("metadata")
+    in_both = fluid.pop(IMPORT_TAGS_IN_BOTH_KEY, False)
+    if not isinstance(metadata, dict) or "tags" not in metadata:
+        return
+    if in_both:
+        if fluid.get("tags"):
+            metadata["tags"] = copy.deepcopy(fluid["tags"])
+        else:
+            del metadata["tags"]
+    elif metadata["tags"] and metadata["tags"] == fluid.get("tags"):
+        del fluid["tags"]
 
 
 def _restore(ctx: ImportCtx, extras: Mapping[str, Any]) -> None:
     _restore_document(ctx.fluid, extras)
+    _place_tags(ctx.fluid)
     exposes_extra = extras.get("exposes")
     if not isinstance(exposes_extra, Mapping):
         return
@@ -520,9 +554,9 @@ def _assign(target: Dict[str, Any], entries: Mapping[str, Any], merged: frozense
 
 def _restore_expose(expose: Dict[str, Any], entry: Mapping[str, Any]) -> None:
     """Splice one expose's blob entry (its own keys, ``contract`` and ``fields``) back."""
-    _assign(
-        expose, {k: v for k, v in entry.items() if k not in ("fields", "contract")}, _EXPOSE_MERGED
-    )
+    # An earlier version recorded the ODPS state too.
+    apart = ("fields", "contract", _ODPS_STATE_KEY)
+    _assign(expose, {k: v for k, v in entry.items() if k not in apart}, _EXPOSE_MERGED)
     contract = expose.setdefault("contract", {})
     if not isinstance(contract, dict):
         return

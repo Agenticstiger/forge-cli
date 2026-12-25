@@ -331,22 +331,14 @@ def _build_input_ports(
     input_ports = list(authored_ports)
     seen_names = {port["name"] for port in input_ports}
 
-    # An input port an ODPS import parked says what the document said. A build restored beside
-    # it was published without its connection, so the port derived from it would say less.
-    imported = {
-        expect.get("id")
-        for expect in fluid.get("expects") or []
-        if isinstance(expect, Mapping)
-        and PASSTHROUGH_KEY in expect
-        and not get_expect_passthrough(expect).get(BESIDE_LINEAGE)
-    }
-
     # Path 2 — builds[].properties.source (SDP source streams)
-    for canonical in builds_to_canonical_input_ports(
+    canonicals = builds_to_canonical_input_ports(
         fluid, default_version=default_version, logger=logger
-    ):
+    )
+
+    for canonical in _not_said_by_an_import(fluid, canonicals):
         name = canonical["name"]
-        if name in seen_names or name in imported:
+        if name in seen_names:
             continue
         seen_names.add(name)
         port: Dict[str, Any] = {
@@ -366,7 +358,7 @@ def _build_input_ports(
         input_ports.append(port)
 
     # Path 3: expects[] (FLUID 0.7.1 legacy, and the input ports an ODPS import parked)
-    _add_expected_ports(input_ports, fluid, ctx, product_id)
+    _add_expected_ports(input_ports, fluid, ctx, product_id, canonicals)
 
     return input_ports, authored_ports
 
@@ -376,14 +368,22 @@ PortKey = Tuple[str, str, str]
 #: On a parked input port that ``consumes`` also states: it holds only what the
 #: document said beyond them, and is no port of its own once they no longer state it.
 BESIDE_LINEAGE = "beside_lineage"
+#: On a parked input port that is a source stream of a build: which one (:func:`stream_of_port`).
+#: The port goes when no build reads it.
+OF_A_BUILD = "of_a_build"
 #: The option an export lists such a leftover in, for the provider to report.
 UNPLACED_OPTION = "unplaced"
 
 
 def _add_expected_ports(
-    input_ports: List[Dict[str, Any]], fluid: Mapping[str, Any], ctx: ExportCtx, product_id: str
+    input_ports: List[Dict[str, Any]],
+    fluid: Mapping[str, Any],
+    ctx: ExportCtx,
+    product_id: str,
+    canonicals: Sequence[Mapping[str, Any]],
 ) -> None:
-    """Add the ports of ``expects[]`` to ``input_ports``, which holds what the lineage gave."""
+    """Add the ports of ``expects[]`` to ``input_ports``, which holds what the lineage gave.
+    ``canonicals`` are the source streams the builds read."""
     names = {port["name"] for port in input_ports}
     placed: Dict[PortKey, List[Dict[str, Any]]] = {}
     for port in input_ports:
@@ -403,14 +403,86 @@ def _add_expected_ports(
         # Imported: the same port is the one with its name, version and contract. One name can
         # carry several versions, so a name alone pairs nothing.
         partners = placed.get(port_key(expected))
-        if partners:
+        lost = _builds_of(expect, canonicals) == []
+        if partners and not lost:
             _add_what_the_document_said(partners.pop(0), expected)
-        elif get_expect_passthrough(expect).get(BESIDE_LINEAGE):
+        elif lost or get_expect_passthrough(expect).get(BESIDE_LINEAGE):
             ctx.options.setdefault(UNPLACED_OPTION, []).append(
                 f"inputPorts[{expected['name']}] version {expected['version']}"
             )
         else:
             input_ports.append(expected)
+
+
+def _not_said_by_an_import(
+    fluid: Mapping[str, Any], canonicals: Sequence[Mapping[str, Any]]
+) -> List[Mapping[str, Any]]:
+    """``canonicals`` without those an input port parked by an ODPS import stands for.
+
+    That port says what the document said. A build restored beside it was published without its
+    connection, so the port derived from it would say less."""
+    names: set = set()
+    said: List[Mapping[str, Any]] = []
+    for expect in fluid.get("expects") or []:
+        if not isinstance(expect, Mapping) or PASSTHROUGH_KEY not in expect:
+            continue
+        builds = _builds_of(expect, canonicals)
+        if get_expect_passthrough(expect).get(BESIDE_LINEAGE) or builds == []:
+            continue
+        names.add(expect.get("id"))
+        said += builds or []
+    return [c for c in canonicals if c["name"] not in names and not any(c is one for one in said)]
+
+
+def stream_of_port(
+    port: Mapping[str, Any], canonicals: Sequence[Mapping[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    """What :data:`OF_A_BUILD` holds for ``port``, a port of an imported document: the kind and the
+    stream an export made it of, ``None`` as the stream for a source that names none. ``None`` for
+    a port that is of none of ``canonicals``, which are the ports the restored builds give."""
+    stated = {
+        item.get("property"): item.get("value")
+        for item in port.get("customProperties") or []
+        if isinstance(item, Mapping) and isinstance(item.get("property"), str)
+    }
+    kind, name = stated.get("sourceKind"), port.get("name")
+    streams = [name, None] if name == stated.get("sourceSystem") else [name]
+    for stream in streams:
+        found = {"kind": kind, "stream": stream}
+        contract_id = port.get("contractId")
+        if any(_reads(canonical, found, name, contract_id) for canonical in canonicals):
+            return found
+    return None
+
+
+def _reads(
+    canonical: Mapping[str, Any], stream: Mapping[str, Any], name: Any, contract_id: Any
+) -> bool:
+    """Whether the build that gives ``canonical`` reads ``stream``, of which a port ``name`` with
+    ``contract_id`` was made. A published build no longer states its database, so only one that
+    does state it can be told to read another: by the name of the port of a whole source, else by
+    the contract id, unless somebody gave the port one of its own."""
+    kind, own = canonical["kind"], None if canonical["whole_source"] else canonical["name"]
+    if kind != stream.get("kind") or own != stream.get("stream"):
+        return False
+    if canonical["database"] is None:
+        return True
+    if own is None:
+        return bool(canonical["name"] == name)
+    derived = str(contract_id).startswith(f"{kind}://")
+    return not derived or canonical["contract_id"] == contract_id
+
+
+def _builds_of(
+    expect: Mapping[str, Any], canonicals: Sequence[Mapping[str, Any]]
+) -> Optional[List[Mapping[str, Any]]]:
+    """Those of ``canonicals`` the parked port ``expect`` was made of: none once its build is gone,
+    and ``None`` for a port that is of no build."""
+    stream = get_expect_passthrough(expect).get(OF_A_BUILD)
+    if not isinstance(stream, Mapping):
+        return None
+    name, contract_id = expect.get("id"), expect.get("contractId")
+    return [c for c in canonicals if _reads(c, stream, name, contract_id)]
 
 
 def port_key(port: Mapping[str, Any]) -> PortKey:

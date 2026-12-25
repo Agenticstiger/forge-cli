@@ -19,19 +19,32 @@ from typing import Any, Dict, List, NamedTuple, Optional
 from fluid_build.forge.product_types import LAYER_TO_PRODUCT_TYPE
 from fluid_build.providers.odcs.mappers.extras import (
     IMPORT_DEFAULTED_VERSION_KEY,
+    IMPORT_TAGS_IN_BOTH_KEY,
     recorded_document,
 )
 from fluid_build.providers.odcs.mappers.team import _team_to_owner
-from fluid_build.util.contract import consumes_to_canonical_ports
+from fluid_build.util.contract import (
+    builds_to_canonical_input_ports,
+    consumes_to_canonical_ports,
+)
 
 from .mappers.base import expect_passthrough
-from .mappers.ports import BESIDE_LINEAGE, consume_ports, port_key, port_objects
+from .mappers.ports import (
+    BESIDE_LINEAGE,
+    OF_A_BUILD,
+    consume_ports,
+    port_key,
+    port_objects,
+    stream_of_port,
+)
 from .mappers.product import _odps_type_from_classification
 
 LOG = logging.getLogger(__name__)
 
 #: Facts about the ODCS document itself, not blocks of the contract: siblings may differ in them.
-_PER_DOCUMENT = frozenset({"fluidVersion", IMPORT_DEFAULTED_VERSION_KEY, "version"})
+_PER_DOCUMENT = frozenset(
+    {"fluidVersion", IMPORT_DEFAULTED_VERSION_KEY, IMPORT_TAGS_IN_BOTH_KEY, "version"}
+)
 
 
 class Record(NamedTuple):
@@ -118,11 +131,14 @@ def apply_records(
         # No document states the contract's version, so the recorded one is the only one.
         if blocks.get("version"):
             metadata["version"] = blocks["version"]
+        _settle_tags_of_files(fluid, recorded, records[0].odcs.get("tags"))
     else:
         beside = next(record.odcs for record in records if record.blocks)
         _settle_tags(fluid, metadata, recorded, beside.get("tags"))
         _settle_team(recorded, odps.get("team"), beside.get("team"))
         _settle_product_type(metadata, recorded, odps.get("type"))
+        # First: the stubs and the document's ports pair up only until some are dropped.
+        _mark_build_ports(fluid, odps, default_port_version)
         _settle_input_ports(fluid, odps, default_port_version)
     for key, value in recorded.items():
         # The owner and the roster read from the document's team are the recorded ones with
@@ -162,10 +178,25 @@ def _settle_tags(
 ) -> None:
     """Put the document's ``tags`` where the contract had them: in ``metadata`` when the tags the
     export wrote (``exported``) are recorded from there, else at the root."""
+    in_both = fluid.pop(IMPORT_TAGS_IN_BOTH_KEY, False)
     if "tags" in recorded and recorded["tags"] == exported:
         del recorded["tags"]
+        if in_both and metadata.get("tags"):
+            fluid["tags"] = list(metadata["tags"])
     elif metadata.get("tags"):
         fluid.setdefault("tags", metadata.pop("tags"))
+
+
+def _settle_tags_of_files(
+    fluid: MutableMapping[str, Any], recorded: MutableMapping[str, Any], stated: Any
+) -> None:
+    """Put ``stated``, the ``tags`` of the first of some ODCS files, in both places where the
+    contract had the same ones in both."""
+    if not fluid.pop(IMPORT_TAGS_IN_BOTH_KEY, False):
+        return
+    recorded.pop("tags", None)
+    if stated:
+        fluid["tags"], recorded["tags"] = list(stated), list(stated)
 
 
 def _settle_team(recorded: MutableMapping[str, Any], stated: Any, exported: Any) -> None:
@@ -213,6 +244,20 @@ def _settle_product_type(
             stated,
             recorded.pop("layer"),
         )
+
+
+def _mark_build_ports(
+    fluid: Mapping[str, Any], odps: Mapping[str, Any], default_port_version: str
+) -> None:
+    """Mark each parked input port that is a source stream of a restored build, so that it goes
+    with the build."""
+    streams = builds_to_canonical_input_ports(fluid, default_version=default_port_version)
+    for expect, port in zip(
+        fluid.get("expects") or [], port_objects(odps, "inputPorts"), strict=True
+    ):
+        stream = stream_of_port(port, streams)
+        if stream is not None:
+            expect_passthrough(expect)[OF_A_BUILD] = stream
 
 
 def _settle_input_ports(
