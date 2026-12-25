@@ -86,7 +86,7 @@ from fluid_build.forge.core.bundle import _slug, build_manifest, validate_manife
 from fluid_build.forge.core.standards_versions import StandardsVersions
 from fluid_build.util.contract import REFERENCE_PATTERNS, build_pattern
 from fluid_build.util.own_files import write_bytes, write_text
-from fluid_build.util.safe_yaml import DuplicateKeyError, load_yaml_safe
+from fluid_build.util.safe_yaml import DuplicateKeyError
 
 if TYPE_CHECKING:
     from fluid_build.spark.compiler import SparkJob

@@ -479,7 +479,8 @@ def _check_plan(
         or plan.get("bundleDigest") != pinned.get("bundle_digest")
     ):
         problems.append(
-            f"plan.json: its digests are not the ones the identity names. {SEAL_AGAIN}."
+            "plan.json: its digests are not those of what it holds, or not the ones the identity "
+            f"names. {SEAL_AGAIN}."
         )
 
 

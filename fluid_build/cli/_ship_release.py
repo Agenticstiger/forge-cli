@@ -448,7 +448,7 @@ def _plan_digests(root: Path) -> Dict[str, str]:
     try:
         checked_plan_digest(plan)
     except (TypeError, ValueError, RecursionError) as exc:  # a PlanBindingError is a ValueError
-        why = "its planDigest is not the digest of what it holds. Plan again."
+        why = "its digests are not those of what it holds. Plan again."
         if getattr(exc, "kind", None) == PLAN_TEXT_UNBOUND:
             why = str(exc)
         raise ReleaseError(f"{st.PLAN_PATH} cannot be sealed: {why}") from None

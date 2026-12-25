@@ -753,6 +753,7 @@ def test_f10_the_plan_of_the_raw_contract_and_of_its_bundle_are_one_plan(
     assert differing <= {
         "bindingMode",
         "bundleDigest",
+        "contentDigest",  # it covers bindingMode
         "contract_metadata",
         "generated_at",
         "planDigest",
