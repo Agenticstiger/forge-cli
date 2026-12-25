@@ -214,6 +214,7 @@ def test_the_check_makes_nothing(places: Tuple[Path, Path]) -> None:
 
 def _from_intent(output: Path) -> int:
     from fluid_build.cli.forge_data_model import run_from_intent_command
+    from fluid_build.copilot.cost import reset_run_tracker
 
     Path("intent.yaml").write_text(INTENT, encoding="utf-8")
     args: Dict[str, Any] = {
@@ -231,6 +232,7 @@ def _from_intent(output: Path) -> int:
         "llm_endpoint": None,
         "emit_model_doc": False,
     }
+    reset_run_tracker()  # one record for the process: another test may have left a call in it
     return run_from_intent_command(argparse.Namespace(**args), LOG)
 
 
