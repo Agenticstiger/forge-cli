@@ -2,11 +2,11 @@
 
 - **A `binding.location.bucket` written as an address is refused, with the name to write.**
   `s3://lake`, `gs://lake`, `abfss://lake@...`, `arn:aws:s3:::lake`, `lake/raw` and a name with
-  a space at an end passed `fluid validate`, and forge put its own scheme in front: a Glue table
-  or a sink pointed at `s3://s3://lake/...`. `fluid validate` now reports it
-  (`contract_bucket_is_an_address`), and `fluid plan`, `fluid apply` and `fluid generate iac`
-  stop (`bucket_is_an_address`). A `{{ env.NAME }}` is judged by its value where the variable is
-  set, and `fluid validate` leaves it alone.
+  a space at an end passed `fluid validate`, and forge put its own scheme in front: a sink
+  pointed at `s3://s3://lake/...`. For a Glue table, `fluid generate iac` already stopped.
+  `fluid validate` now reports it (`contract_bucket_is_an_address`), and `fluid plan`,
+  `fluid apply` and `fluid generate iac` stop (`bucket_is_an_address`). A `{{ env.NAME }}` is
+  judged by its value where the variable is set, and `fluid validate` leaves it alone.
 
 ### Upgrade notes
 

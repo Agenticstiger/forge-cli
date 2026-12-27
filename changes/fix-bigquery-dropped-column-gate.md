@@ -3,7 +3,8 @@
 - **A column taken out of a BigQuery contract no longer goes with its data without a word.** The
   apply ran `ALTER TABLE ... DROP COLUMN`, and the data-loss gate did not stop it, because the plan
   shows a change and no removal. `fluid apply` now stops and names the table and its columns, and
-  `fluid plan --tofu` says so. `--allow-data-loss` lets the drop through, as on the other clouds.
+  `fluid plan --tofu` says that the apply will stop, without the names. `--allow-data-loss` lets the
+  drop through, as on the other clouds.
 
 ### Upgrade notes
 

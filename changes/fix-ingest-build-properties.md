@@ -3,8 +3,8 @@
 - **A dlt, Meltano or Airbyte build runs with its own properties.** In a contract with several
   builds these three engines read `properties.dlt`, `properties.meltano`, `properties.airbyte`, and
   for Meltano `properties.delivery` and `properties.quality`, from the first build, whichever build
-  ran. The second build could load the first one's source. Two builds of different engines under
-  the same `id`, or both without one, landed in the first one's expose; each lands in its own now.
+  ran. The second build could load the first one's source. Two builds of different engines, both
+  without an `id`, landed in the first one's expose; each lands in its own now.
 
 ### Upgrade notes
 
@@ -28,5 +28,4 @@
   none.
 - An ingest build without an `id` whose `outputs` name no expose is refused, as one with an `id` is.
   It landed in the first expose of the contract.
-- Two builds of one of these engines with the same `id`, or both without one, no longer run: give
-  each an `id` of its own.
+- Two builds of one of these engines without an `id` no longer run: give each an `id` of its own.

@@ -13,8 +13,10 @@
   it. It does the same when a second table of the name joins the contract later, or leaves it.
 - The table that was missing is created. If it exists in BigQuery already, `fluid apply` adopts it,
   and gives it the row access policies of the contract, which it did not have: look who could read it.
-  Adopting a table that the contract partitions plans its replacement, which the data-loss gate
-  refuses: do not pass `--allow-data-loss` for it unless its rows can go.
+  A table that the contract partitions, or that has a decimal with a precision, is adopted only if
+  its labels name this product and nothing of its rows, columns or partitioning would change.
+  Otherwise the data-loss gate stops, and names each difference and what to do. `--allow-data-loss`
+  does not help there: the provider refuses to delete a table that was just taken into the state.
 - If you apply the module of `fluid generate iac` yourself, run the `tofu state mv` commands it prints
   before you plan. Without them `tofu apply` keeps the live table, its rows and its row access
   policies, but fails, since they exist already, and a grant on the table alone can be lost until the

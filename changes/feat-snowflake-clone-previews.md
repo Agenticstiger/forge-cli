@@ -79,9 +79,9 @@
   a grant on it.
 - `create` reads every object of the preview, and each table and view on the source as well. With
   `--reviewer-role` that takes a few seconds per table, so a schema with hundreds of tables takes
-  many minutes. It also reads every grant the running role holds, so with a role that owns many
-  objects it takes minutes even for a small product: 581 seconds when measured, for about 14
-  objects.
+  many minutes. It also reads every grant the running role holds, so with a role that holds many
+  grants it takes minutes even for a small product: for about 14 objects and about 3,000 grants,
+  296 seconds in the statements when measured, 247 of them in the one that lists the grants.
 - The preview's copies of masking and row access policies are owned by the role that owns
   them in the source. When that is the running role, `create` warns: that role could change
   them in the preview.
