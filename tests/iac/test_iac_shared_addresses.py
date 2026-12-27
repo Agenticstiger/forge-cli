@@ -9,8 +9,9 @@ last one, so a second expose replaced the live table of the first, or renamed it
 
 from __future__ import annotations
 
+import importlib.util
 import json
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import pytest
 import yaml
@@ -21,6 +22,23 @@ from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.governance_validation import validate_governance
 
 pytestmark = [pytest.mark.unit]
+
+
+@pytest.fixture(autouse=True)
+def _nothing_asks_aws(no_ambient_aws_identity: None, monkeypatch: pytest.MonkeyPatch):
+    """No test here reaches AWS, whoever is signed in: no identity of this machine, and a call that
+    is tried all the same fails, and fails the test when the command swallows the error."""
+    asked: List[str] = []
+
+    def refuse(*args: Any, **_kwargs: Any) -> Any:
+        asked.append(str(getattr(args[-1], "url", args[-1]) if args else "a client"))
+        raise AssertionError("AWS was asked")
+
+    monkeypatch.setattr("fluid_build.cli._default_bucket._aws", refuse)
+    if importlib.util.find_spec("botocore") is not None:
+        monkeypatch.setattr("botocore.httpsession.URLLib3Session.send", refuse)
+    yield
+    assert asked == []
 
 
 def _expose(name: str, platform: str, form: str, **location: Any) -> Dict[str, Any]:

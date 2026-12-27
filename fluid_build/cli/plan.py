@@ -1301,11 +1301,31 @@ def _gate_contract_for_plan_or_apply(
     # Gate 6 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
     # contract never reaches the local planner (it lists abstract actions), and apply would
     # write a plain file and report success, so both stop here, as ``fluid validate`` does.
+    # So do two objects at one OpenTofu address: ``apply`` asks AWS about a bucket before it
+    # writes the module, and a contract that cannot be applied needs no sign-in to hear it.
     if local_iceberg and command in ("plan", "apply"):
+        _refuse_shared_addresses(contract)
         _refuse_local_iceberg(contract)
         if local_masking:
             _refuse_local_masking(contract)
             _refuse_code_beside_sql(contract)
+
+
+def _refuse_shared_addresses(contract: Dict[str, Any]) -> None:
+    """Refuse two objects of the contract at one OpenTofu address, in the words of the emitters
+    (``iac/shared_addresses.py``). A packaging block that cannot be read has its own refusal."""
+    from fluid_build.iac.packaging import PackagingError
+    from fluid_build.iac.shared_addresses import CLOUDS, shared_address_refusals
+
+    for cloud in CLOUDS:
+        try:
+            found = shared_address_refusals(contract, cloud)
+        except PackagingError:
+            return
+        if found:
+            from fluid_build.cli._apply_opentofu_engine import _binding_error
+
+            raise _binding_error(found[0])
 
 
 def refuse_sink_changes(contract: Any) -> None:
