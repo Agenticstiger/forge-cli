@@ -99,6 +99,80 @@ def generate_profiles(
     )
 
 
+def misplaced_tables(contract: Dict[str, Any], build: Dict[str, Any]) -> Dict[str, str]:
+    """The Databricks exposes whose model does not get the name of its table, each with why.
+
+    dbt can build a model in more than one place: that of the profile, of a Databricks job, or of
+    another target. So a table name that another Databricks expose has in another catalog or schema
+    is given to no model, wherever the project builds. Any other name is given only where the
+    generated profile names the catalog and schema of the table, as it could be the table of
+    somebody whom the contract does not know. The names are compared as the contract writes them,
+    so two variables are two places. A place that only the environment names is not judged. A table
+    without a name in its binding has that of its expose."""
+    from fluid_build.iac.provider_match import is_cloud
+    from fluid_build.util.contract import get_expose_id
+
+    tables, named = {}, set()
+    for expose in contract.get("exposes") or []:
+        binding = expose.get("binding") if isinstance(expose, dict) else None
+        location = binding.get("location") if isinstance(binding, dict) else None
+        if not isinstance(location, dict) or not is_cloud(binding, "databricks"):
+            continue
+        if location.get("table") or str(binding.get("format")).endswith("_table"):
+            expose_id = str(get_expose_id(expose))
+            place = [contract_jinja(location.get(key))[0] for key in ("database", "schema")]
+            tables[expose_id] = (place, str(location.get("table") or expose_id).strip().lower())
+            if location.get("table"):
+                named.add(expose_id)
+    profile = [
+        resolve_catalog_expr(contract, build),
+        resolve_schema_expr(contract, build, platform="databricks"),
+    ]
+    found = {}
+    for expose_id, (place, table) in tables.items():
+        if expose_id not in named:
+            continue
+        here = [_written(part or "") for part in place]
+        twin = next(
+            (
+                (other, elsewhere)
+                for other, (elsewhere, name) in tables.items()
+                if name == table and [_written(part or "") for part in elsewhere] != here
+            ),
+            None,
+        )
+        if twin:
+            found[expose_id] = (
+                f"exposes[{twin[0]}] declares a table of the same name in {_shown(twin[1])}, and "
+                "dbt can build a model in more than one place (the profile, a job, another "
+                "target). Give one of the two tables another name"
+            )
+        elif any(
+            a and b and _written(a) != _written(b) for a, b in zip(profile, place, strict=True)
+        ):
+            found[expose_id] = (
+                f"the generated profile names {_shown(profile)}, and the table is in "
+                f"{_shown(place)}. The profile takes the catalog and schema of the first "
+                "Databricks expose unless execution.runtime.resources of the build names them, "
+                "for all of its models"
+            )
+    return found
+
+
+def _shown(place: List[Optional[str]]) -> str:
+    return ".".join(part for part in place if part) or "the place that the environment names"
+
+
+def _written(name: str) -> Tuple[str, List[Tuple[str, Optional[str]]]]:
+    """A catalog or schema for a comparison: its text without regard to case, and each variable
+    with its default."""
+    variables = []
+    for call in _ENV_VAR_JINJA_RE.finditer(name):
+        default = _ENV_VAR_DEFAULT_RE.search(call[0])
+        variables.append((call[1], default[1].lower() if default else None))
+    return _ENV_VAR_JINJA_RE.sub("{}", name).lower(), variables
+
+
 def resolve_schema_expr(
     contract: Dict[str, Any],
     build: Dict[str, Any],

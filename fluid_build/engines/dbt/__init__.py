@@ -19,7 +19,7 @@ from ..registry import register_engine
 from ._capabilities import LEGACY, DbtCapabilities
 from .catalogs_yml import generate_catalogs_yml
 from .models import generate_models
-from .profiles import generate_profiles
+from .profiles import generate_profiles, misplaced_tables
 from .project_yml import generate_project_yml
 from .schema_yml import generate_schema_yml
 from .sources import generate_sources, generate_sources_from_logical_model
@@ -204,6 +204,7 @@ class DbtEngine(TransformationEngine):
                 ),
                 own_place=own_place,
                 left=left,
+                misplaced=misplaced_tables(contract, build) if adapter == "databricks" else {},
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
