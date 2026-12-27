@@ -125,12 +125,13 @@ class BuilderAgent(BaseStageAgent):
                         else _empty_select(columns, source_name=source)
                     ),
                     outputs=[hub.hub_table_name],
+                    metadata=_placeholder(columns, source_name=source),
                 )
             )
         for link in dv2.links:
             depends_on = list(link.hubs_involved)
+            columns = []
             if link.join_keys:
-                columns = []
                 for join_key in link.join_keys:
                     columns.append((join_key.column1, "varchar"))
                     columns.append((join_key.column2, "varchar"))
@@ -150,6 +151,7 @@ class BuilderAgent(BaseStageAgent):
                     sql=sql,
                     depends_on=depends_on,
                     outputs=[link.link_table_name],
+                    metadata=_placeholder(columns),
                 )
             )
         for satellite in dv2.satellites:
@@ -172,6 +174,7 @@ class BuilderAgent(BaseStageAgent):
                     ),
                     depends_on=[satellite.parent_hub],
                     outputs=[satellite.satellite_table_name],
+                    metadata=_placeholder(columns, source_name=source),
                 )
             )
         return TransformPlan(builds=builds)
@@ -198,6 +201,7 @@ class BuilderAgent(BaseStageAgent):
                         else _empty_select(columns, source_name=source_name)
                     ),
                     outputs=[dimension.name],
+                    metadata=_placeholder(columns, source_name=source_name),
                 )
             )
         for fact in dimensional.facts:
@@ -223,6 +227,7 @@ class BuilderAgent(BaseStageAgent):
                     ),
                     depends_on=[dimension.name for dimension in dimensional.dimensions],
                     outputs=[fact.name],
+                    metadata=_placeholder(columns, source_name=source_name),
                 )
             )
         return TransformPlan(builds=builds)
@@ -241,8 +246,22 @@ class BuilderAgent(BaseStageAgent):
         )
 
 
-def _empty_select(columns: List[tuple[str, str]], *, source_name: str | None = None) -> str:
-    """Return deterministic, zero-row SQL that dbt can run without external sources."""
+def _placeholder(
+    columns: List[tuple[str, str]], *, source_name: str | None = None
+) -> Dict[str, Any]:
+    """The metadata of a build whose SQL is, or can fall back to, :func:`_empty_select`: that text
+    and its columns, for an engine that writes its own placeholder there (``engines/dbt``)."""
+    about = f" of {source_name}" if source_name else ""
+    return {
+        "placeholder": {
+            "sql": _empty_select(columns, source_name=source_name),
+            "columns": _columns_once(columns),
+            "todo": f"Write the transformation{about}",
+        }
+    }
+
+
+def _columns_once(columns: List[tuple[str, str]]) -> List[tuple[str, str]]:
     deduped: list[tuple[str, str]] = []
     seen: set[str] = set()
     for column_name, sql_type in columns:
@@ -251,12 +270,14 @@ def _empty_select(columns: List[tuple[str, str]], *, source_name: str | None = N
             continue
         seen.add(normalized.lower())
         deduped.append((normalized, sql_type))
-    if not deduped:
-        deduped.append(("placeholder", "integer"))
+    return deduped or [("placeholder", "integer")]
 
+
+def _empty_select(columns: List[tuple[str, str]], *, source_name: str | None = None) -> str:
+    """Return deterministic, zero-row SQL that dbt can run without external sources."""
     select_lines = [
         f"    cast(null as {sql_type}) as {_quote_identifier(column_name)}"
-        for column_name, sql_type in deduped
+        for column_name, sql_type in _columns_once(columns)
     ]
     prefix = f"-- Source hint: {source_name}\n" if source_name else ""
     return f"{prefix}select\n" + ",\n".join(select_lines) + "\nwhere false"

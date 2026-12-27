@@ -226,9 +226,14 @@ def run(args: Any, logger: logging.Logger) -> int:
                 logical_model=logical_model,
             )
             gate_failures = 0
+            by_folder = {str(b.get("id") or f"build_{i}"): b for i, b in selected_builds}
             for output_dir, files, engine_name in results:
                 if files:
                     _print_summary(output_dir, files, engine_name)
+                    if engine_name == "dbt":
+                        _name_left_over_files(
+                            contract, by_folder[output_dir.name], output_dir, files, own_folder=True
+                        )
                     if _should_run_dbt_gate(args, engine_name):
                         if not _run_dbt_parse_gate(output_dir, logger):
                             gate_failures += 1
@@ -250,6 +255,8 @@ def run(args: Any, logger: logging.Logger) -> int:
             cprint("No files generated.")
             return 0
         _print_summary(output_dir, files, engine_name)
+        if engine_name == "dbt":
+            _name_left_over_files(contract, build, output_dir, files, own_folder=False)
         if _should_run_dbt_gate(args, engine_name):
             if not _run_dbt_parse_gate(output_dir, logger):
                 return 1
@@ -667,6 +674,7 @@ def _generate_single_build(
                     "layer": spec.layer,
                     "depends_on": spec.depends_on,
                     "outputs": spec.outputs,
+                    "placeholder": spec.metadata.get("placeholder"),
                 }
                 for spec in physical.transform_plan.builds
             ],
@@ -715,6 +723,9 @@ def _generate_single_build(
             },
         )
 
+    if engine_name == "dbt" and logical_model is not None:
+        _refuse_own_source(files, logical_model.source_summary, contract, build, logger)
+
     if output_dir.exists() and not getattr(args, "overwrite", False):
         if any(output_dir.iterdir()):
             raise CLIError(
@@ -732,27 +743,101 @@ def _generate_single_build(
         file_path = output_dir / rel_path
         file_path.parent.mkdir(parents=True, exist_ok=True)
         file_path.write_text(content, encoding="utf-8")
-    if engine_name == "dbt":
-        _name_left_over_files(contract, build, output_dir, files, own_folder=all_builds)
     return output_dir, files, engine_name
+
+
+def _model_names(files: Dict[str, str]) -> List[str]:
+    return [Path(path).stem for path in _dbt_sql_model_paths(files)]
+
+
+def _models_without_sql(files: Dict[str, str]) -> List[str]:
+    """The models that hold the placeholder, also as the way out of one that reads its source."""
+    from fluid_build.engines.dbt._placeholder import CALL
+
+    return sorted(Path(path).stem for path in _dbt_sql_model_paths(files) if CALL in files[path])
+
+
+def _models_that_read_their_source(files: Dict[str, str]) -> List[str]:
+    """Those of ``_models_without_sql`` that select from a source table when it exists (a layout
+    forged from DDL): the placeholder is their ``else``."""
+    from fluid_build.engines.dbt._placeholder import CALL
+
+    return sorted(
+        Path(path).stem
+        for path in _dbt_sql_model_paths(files)
+        if "{% else %}" in files[path].partition(CALL)[0] and CALL in files[path]
+    )
+
+
+def _shown(names: Any) -> str:
+    names = list(names)
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+def _refuse_own_source(
+    files: Dict[str, str],
+    summary: Any,
+    contract: Dict[str, Any],
+    build: Dict[str, Any],
+    logger: logging.Logger,
+) -> None:
+    """Refuse a project with a model that builds a table the contract was forged from: dbt would
+    replace the source, also with a select that reads it."""
+    from fluid_build.engines.dbt._relations import full_name, models_of_their_own_source
+    from fluid_build.engines.dbt._types import adapter_for_build
+    from fluid_build.util.contract import build_pattern
+
+    written = (
+        {}
+        if build_pattern(build) == "hybrid-reference"
+        else set(_model_names(files)) - set(_models_without_sql(files))
+    )
+    certain, possible = models_of_their_own_source(
+        files, summary or {}, contract, adapter_for_build(build, contract), written=written
+    )
+    if possible:
+        logger.warning(
+            "dbt_model_may_be_its_source: only dbt fills in where these models build, and with the "
+            "place this contract was forged from they would replace their source: %s.",
+            _shown(possible),
+        )
+    if not certain:
+        return
+    raise CLIError(
+        1,
+        "dbt_model_is_its_source",
+        {
+            "error": (
+                f"{len(certain)} dbt model(s) would build a table that this contract was forged "
+                "from, so dbt would replace the source: "
+                f"{_shown([full_name(source) for source in certain.values()])}. "
+                "This project is not written."
+            ),
+            "hint": (
+                "Give the exposes a schema of the product's own in binding.location (on BigQuery "
+                "the dataset, on Glue the database) and run the command again. If the contract "
+                "only describes tables that others fill, it needs no dbt project."
+            ),
+        },
+    )
 
 
 def _name_left_over_files(
     contract: Any, build: Any, output_dir: Path, files: Dict[str, str], *, own_folder: bool
 ) -> None:
-    """Name the generated files in the project for exposes this build does not write."""
+    """Name the generated models in the project that this run did not write; none is deleted."""
     from fluid_build.engines.dbt._exposes import left_over_files
 
     for path, writer in left_over_files(contract, build, output_dir, files, own_folder=own_folder):
         if writer is None:
             cprint_literal(
-                f"Warning: an earlier run generated {output_dir / path}, for an expose this "
-                "project does not write, and dbt still reads it. Delete the file, unless you "
-                "have put work of your own into it."
+                f"Warning: an earlier run generated {output_dir / path}. This run did not write "
+                "it, and dbt still builds it. Delete the file, unless you have put work of your "
+                "own into it."
             )
         else:
             cprint_literal(
-                f"Note: {output_dir / path} is for an expose that build '{writer}' writes. If "
+                f"Note: {output_dir / path} is a model that build '{writer}' writes. If "
                 "that build has a dbt project of its own, delete the file and generate again."
             )
 
@@ -1000,6 +1085,18 @@ def _print_summary(output_dir: Path, files: Dict[str, str], engine_name: str) ->
             for f in file_names:
                 cprint(f"    {f}")
 
+    reading = _models_that_read_their_source(files) if engine_name == "dbt" else []
+    if reading:
+        cprint_literal(
+            f"\n{len(reading)} model(s) select from their source table, and build an empty table or "
+            f"view where it does not exist: {', '.join(reading)}"
+        )
+    empty = sorted(set(_models_without_sql(files)) - set(reading)) if engine_name == "dbt" else []
+    if empty:
+        cprint_literal(
+            f"\n{len(empty)} model(s) have no SQL yet and build an empty table or view: "
+            f"{', '.join(empty)}"
+        )
     cprint("\nTip: To regenerate after editing the contract: fluid generate transformation")
 
 

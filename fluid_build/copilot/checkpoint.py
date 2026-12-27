@@ -711,13 +711,22 @@ class FileCheckpointStore:
 _DEFAULT_SAVER: Optional[CheckpointStore] = None
 
 
-def get_default_saver(workspace_root: Optional[Path] = None) -> CheckpointStore:
-    """Return the process-wide :class:`CheckpointStore` singleton.
+def open_saver(workspace_root: Optional[Path] = None) -> CheckpointStore:
+    """Open the :class:`CheckpointStore` of ``workspace_root``, for a reader of that folder.
 
     Honours ``FLUID_COPILOT_CHECKPOINT``:
 
     * ``"0"`` / ``"false"`` / ``"off"`` / ``"no"`` → :class:`NullCheckpointStore`.
     * anything else (or unset) → :class:`FileCheckpointStore`.
+    """
+    raw = os.environ.get("FLUID_COPILOT_CHECKPOINT", "").strip().lower()
+    if raw in {"0", "false", "off", "no"}:
+        return NullCheckpointStore()
+    return FileCheckpointStore(workspace_root=workspace_root)
+
+
+def get_default_saver(workspace_root: Optional[Path] = None) -> CheckpointStore:
+    """Return the process-wide :class:`CheckpointStore` singleton (:func:`open_saver`).
 
     ``workspace_root`` is consulted on first call only; the singleton
     sticks for the rest of the process. Tests that need a different
@@ -725,13 +734,8 @@ def get_default_saver(workspace_root: Optional[Path] = None) -> CheckpointStore:
     directly rather than going through this accessor.
     """
     global _DEFAULT_SAVER
-    if _DEFAULT_SAVER is not None:
-        return _DEFAULT_SAVER
-    raw = os.environ.get("FLUID_COPILOT_CHECKPOINT", "").strip().lower()
-    if raw in {"0", "false", "off", "no"}:
-        _DEFAULT_SAVER = NullCheckpointStore()
-    else:
-        _DEFAULT_SAVER = FileCheckpointStore(workspace_root=workspace_root)
+    if _DEFAULT_SAVER is None:
+        _DEFAULT_SAVER = open_saver(workspace_root)
     return _DEFAULT_SAVER
 
 
@@ -781,6 +785,7 @@ __all__ = [
     "CheckpointStore",
     "FileCheckpointStore",
     "NullCheckpointStore",
+    "open_saver",
     "get_default_saver",
     "reset_default_saver",
     "langgraph_method_shape",

@@ -1457,6 +1457,27 @@ def _persist_dbt_run_record(
         return None
 
 
+def _placeholders_stopped(project_dir: Path, *, since: float) -> List[str]:
+    """What each generated placeholder said that stopped its model in the run that began at
+    ``since``: the one sentence, without the lines dbt puts around it."""
+    from fluid_build.engines.dbt._placeholder import SENTENCE
+
+    from .artifacts import parse_run_results, run_results_path
+
+    try:
+        if run_results_path(project_dir).stat().st_mtime < since - 1:
+            return []  # of an earlier run
+    except OSError:
+        return []
+    results = parse_run_results(project_dir)
+    return [
+        line.strip()
+        for node in (results.error_nodes if results else [])
+        for line in (node.message or "").splitlines()
+        if SENTENCE in line
+    ]
+
+
 def _runs_from_release() -> bool:
     """Whether this ``fluid apply`` runs the project of a sealed release."""
     from fluid_build._contract_loader import applied_release
@@ -1893,6 +1914,8 @@ def execute_dbt_build(
                     else:
                         failed_runs += 1
                         console_error(f"Run {i + 1} failed with exit code {result.returncode}")
+                        for said in _placeholders_stopped(project_dir, since=start_time):
+                            console_error(literal_error_text(said))
 
                         if no_output:
                             if result.stdout:

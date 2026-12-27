@@ -164,7 +164,24 @@ def jinja_shape(text: str) -> List[str]:
 def select_statements(sql: str) -> list:
     """The statements of a model's SQL once dbt has rendered it for DuckDB, as sqlglot reads them."""
     adapter = SimpleNamespace(quote=lambda name: '"' + name.replace('"', '""') + '"')
-    stubs = {"adapter": adapter, "config": lambda **_: "", "ref": str, "source": lambda *_: "src"}
+
+    class Config:
+        """dbt's ``config``: called for the settings, and asked for one."""
+
+        def __call__(self, **_: Any) -> str:
+            return ""
+
+        def get(self, _: str) -> str:
+            return "table"
+
+    stubs = {
+        "adapter": adapter,
+        "config": Config(),
+        "ref": str,
+        "source": lambda *_: "src",
+        "this": "town.own.orders",
+        "fluid_placeholder": lambda *_, **__: "",
+    }
     rendered = jinja2.Environment().from_string(sql).render(**stubs)
     return [statement for statement in sqlglot.parse(rendered, read="duckdb") if statement]
 
@@ -218,35 +235,41 @@ def test_a_column_name_that_is_one_identifier_is_written_as_it_is(text: str) -> 
     assert jinja_shape(mart) == jinja_shape(hybrid(column="abc")["models/marts/orders.sql"])
 
 
-def test_a_plain_contract_is_written_as_before() -> None:
+def test_a_plain_contract_without_sql_is_written_so() -> None:
     files = multi_stage(
         {"name": "stg_orders", "outputs": ["orders_clean"]},
         {"name": "mart_sales", "dependsOn": ["stg_orders"]},
     )
+    check = (
+        "-- This is a placeholder and selects no row. Delete the next line together with it.\n"
+        "{{ fluid_placeholder(this, config.get('materialized')) }}\n"
+    )
     assert files == {
         "models/staging/orders_clean.sql": (
             f"{_HEADER}{{{{ config(materialized='view') }}}}\n\n"
-            "select\n    *\n    -- TODO: Add transformation logic for stage 'stg_orders'\n\n"
-            "-- TODO: Add source references\n"
+            "-- TODO: Write the transformation of stage 'stg_orders'\n"
+            f"{check}select\n    1 as placeholder\nlimit 0\n"
         ),
         "models/marts/mart_sales.sql": (
             f"{_HEADER}{{{{ config(materialized='table') }}}}\n\n"
             "-- depends on: {{ ref('orders_clean') }}\n"
-            "select\n    *\n    -- TODO: Add transformation logic for stage 'mart_sales'\n\n"
-            "from {{ ref('orders_clean') }}\n"
+            "-- TODO: Write the transformation of stage 'mart_sales'\n"
+            f"{check}select\n    *\nfrom {{{{ ref('orders_clean') }}}}\nlimit 0\n"
         ),
     }
     assert hybrid() == {
         "models/staging/stg_raw_orders.sql": (
             f"{_HEADER}{{{{ config(materialized='view') }}}}\n\n"
+            "-- The next line keeps dbt from putting this view in the place of a table.\n"
+            "{{ fluid_placeholder(this, config.get('materialized'), own_rows=true) }}\n"
             "select\n    *\n    -- TODO: Add column cleaning and standardization\n\n"
             "from {{ source('raw', 'raw_orders') }}\n"
         ),
         "models/marts/orders.sql": (
             f"{_HEADER}{{{{ config(materialized='table') }}}}\n\n"
-            "select\n    cast(null as varchar) as id\n\n"
-            "from {{ ref('stg_raw_orders') }}\n\n"
-            "-- TODO: Add transformation logic (joins, aggregations, filters)\n"
+            "-- TODO: Write the transformation (joins, aggregations, filters)\n"
+            f"{check}select\n    cast(null as varchar) as id\n"
+            "from {{ ref('stg_raw_orders') }}\nlimit 0\n"
         ),
     }
     assert embedded("m") == {

@@ -121,6 +121,7 @@ class DbtEngine(TransformationEngine):
 
         adapter = _types.adapter_for_build(build, contract)
 
+        from . import _placeholder
         from ._exposes import models_beside, not_of
 
         absent = not_of(contract, build)
@@ -133,6 +134,8 @@ class DbtEngine(TransformationEngine):
             elsewhere=absent,
         )
         files.update(model_files)
+        if any("fluid_placeholder(" in text for text in model_files.values()):
+            files[_placeholder.MACRO_PATH] = _placeholder.MACRO
 
         # The model names this generation actually wrote. Both schema.yml and
         # semantic_models.yml name their entries after the *expose*, while the

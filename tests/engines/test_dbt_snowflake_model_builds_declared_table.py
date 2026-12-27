@@ -394,7 +394,9 @@ def test_a_layout_model_named_after_the_table_is_pinned_through_the_project_file
     assert GUARD in files
 
 
-def _guard_raises(database: Any, schema: Any, identifier: Any) -> Optional[str]:
+def _guard_raises(
+    database: Any, schema: Any, identifier: Any, *, execute: bool = True
+) -> Optional[str]:
     jinja2 = pytest.importorskip("jinja2")
     macro = generate_schema_yml(_contract(), adapter="snowflake")[GUARD]
     raised: List[str] = []
@@ -410,12 +412,19 @@ def _guard_raises(database: Any, schema: Any, identifier: Any) -> Optional[str]:
     try:
         template.render(
             relation=relation,
+            execute=execute,
             modules=SimpleNamespace(re=re),
             exceptions=SimpleNamespace(raise_compiler_error=raise_compiler_error),
         )
     except RuntimeError:
         pass
     return raised[0] if raised else None
+
+
+def test_the_run_time_check_waits_until_dbt_runs() -> None:
+    """While dbt parses a model with Jinja in it, the relation has the model's name, no alias."""
+    assert _guard_raises("TOWN", "LENDING", "hub_books", execute=False) is None
+    assert _guard_raises("TOWN", "LENDING", "hub_books") is not None
 
 
 def _schema_name(schema: Optional[str], node: Any) -> str:
