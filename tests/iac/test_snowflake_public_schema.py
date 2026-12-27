@@ -17,7 +17,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import pytest
 
@@ -28,9 +28,11 @@ from fluid_build.cli import _apply_same_objects as same_objects
 from fluid_build.cli import main
 from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD, inject_digests
 from fluid_build.iac import get_iac_plugin
+from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import assemble_tofu_document, build_module, render_tofu_json
 from fluid_build.iac.naming import safe_ident
 from fluid_build.iac.providers import snowflake_retention
+from fluid_build.iac.providers.snowflake_public import removed_addresses
 from fluid_build.iac.same_objects import SameObjects
 from fluid_build.iac.transition import detect_ownership_transitions
 
@@ -105,7 +107,7 @@ def _schemas(module: Dict[str, Any]) -> Dict[str, Any]:
     return module.get("resource", {}).get("snowflake_schema", {})
 
 
-def _state(address: str, name: str = "PUBLIC", **values: Any) -> Dict[str, Any]:
+def _state(address: str, name: Optional[str] = "PUBLIC", **values: Any) -> Dict[str, Any]:
     kind, _, resource = address.partition(".")
     return {
         "address": address,
@@ -145,9 +147,9 @@ def test_a_declared_address_is_never_forgotten() -> None:
         _expose(database="A_B", schema="PUBLIC"),
         _expose(database="A", schema="B_PUBLIC", table="OTHER", expose_id="other"),
     )
-    module = _module(contract)
-    assert list(_schemas(module)) == [_key("A", "B_PUBLIC")]
-    assert "removed" not in module
+    with pytest.raises(UnsupportedBindingError):
+        _module(contract)
+    assert removed_addresses(contract) == []
 
 
 def test_public_stays_the_tag_home_beside_a_second_schema() -> None:
@@ -376,9 +378,10 @@ def test_reconcile_and_the_same_objects_pass_list_no_address_twice(tmp_path) -> 
     assert sorted(listed) == sorted(forgotten)
 
 
-def test_the_state_of_a_failed_create_is_read_by_its_name(tmp_path, monkeypatch) -> None:
+def test_the_state_of_a_failed_create_is_read_by_its_id(tmp_path, monkeypatch) -> None:
     """The shape ``tofu show -json`` gives a tainted resource, as :func:`forget_in_state`
-    reads it. What the provider stores after a failed create only a live run shows."""
+    reads it. After a failed create the provider stores the id and leaves the name and the
+    database empty."""
     shown = {
         "values": {
             "root_module": {
@@ -389,7 +392,11 @@ def test_the_state_of_a_failed_create_is_read_by_its_name(tmp_path, monkeypatch)
                         "type": "snowflake_schema",
                         "name": "failed",
                         "tainted": True,
-                        "values": {"database": "LIBRARY_DB", "name": "PUBLIC"},
+                        "values": {
+                            "database": None,
+                            "name": None,
+                            "id": '"LIBRARY_DB"."PUBLIC"',
+                        },
                     }
                 ]
             }
@@ -632,3 +639,32 @@ def test_the_block_forgets_without_destroying(tmp_path, tainted) -> None:
     assert [c["change"]["actions"] for c in changes] == [["forget"]]
     tofu("apply", "-input=false", "-no-color", "p")
     assert tofu("state", "list").strip() == ""
+
+
+@pytest.mark.parametrize(
+    ("name", "identity", "is_public"),
+    [
+        (None, '"LIBRARY_DB"."PUBLIC"', True),
+        (None, '"odd "" name"."PUBLIC"', True),
+        (None, '"LIBRARY_DB"."public"', False),
+        (None, '"LIBRARY_DB"."B_PUBLIC"', False),
+        (None, '"LIBRARY_DB"."CIRC"', False),
+        (None, '"LIBRARY_DB"."x""."PUBLIC"', False),
+        (None, "", False),
+        (None, None, False),
+        ("CIRC", '"LIBRARY_DB"."PUBLIC"', False),
+        ("PUBLIC", '"LIBRARY_DB"."CIRC"', True),
+    ],
+)
+def test_a_schema_whose_create_failed_is_known_by_its_id(name, identity, is_public) -> None:
+    """A name that is set decides alone; without one the whole id does."""
+    values = {} if identity is None else {"id": identity}
+    failed = _state("snowflake_schema.failed", name, **values)
+    module = _module(_contract(_expose(schema="CIRC")))
+    assert bool(_plugin().reconcile_state(module, [failed])) is is_public
+
+
+def test_the_guard_knows_a_failed_public_by_its_id(monkeypatch) -> None:
+    contract = _contract(packaging=_shared("schema"))
+    failed = _state(_PUBLIC_ADDRESS, None, id='"LIBRARY_DB"."PUBLIC"')
+    _guarded(monkeypatch, contract, [failed])

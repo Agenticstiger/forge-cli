@@ -25,6 +25,9 @@ from .snowflake_apply_hints import Diagnostic, address_of, managed_type, text_of
 PUBLIC = "PUBLIC"
 _SCHEMA_TYPE = "snowflake_schema"
 
+#: The id of a schema ``PUBLIC``: a quoted database name, then ``"PUBLIC"``.
+_PUBLIC_ID = re.compile(r'"(?:[^"]|"")+"\."PUBLIC"')
+
 
 def _placed(contract: Mapping[str, Any]) -> Iterator[Tuple[str, str, str, Any]]:
     """``(schema key, database, schema, placement)`` of each Snowflake expose that names a
@@ -78,11 +81,15 @@ def removed_addresses(contract: Mapping[str, Any]) -> List[str]:
 
 
 def _is_public_object(resource: Mapping[str, Any]) -> bool:
-    return (
-        resource.get("mode", "managed") == "managed"
-        and resource.get("type") == _SCHEMA_TYPE
-        and (resource.get("values") or {}).get("name") == PUBLIC
-    )
+    """Whether the state object is a schema ``PUBLIC``: by its name, and by its whole id when it
+    has none, which is how the provider stores a schema whose create failed."""
+    if resource.get("mode", "managed") != "managed" or resource.get("type") != _SCHEMA_TYPE:
+        return False
+    values = resource.get("values") or {}
+    name = values.get("name")
+    if name is not None:
+        return name == PUBLIC
+    return _PUBLIC_ID.fullmatch(str(values.get("id") or "")) is not None
 
 
 def forget_in_state(
