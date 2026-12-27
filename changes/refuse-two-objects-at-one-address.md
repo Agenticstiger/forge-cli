@@ -9,7 +9,8 @@
   On AWS the plan replaced the Glue table in both cases, and the gate stops that too. This is read
   from plans, not from a real account. `fluid validate`, `fluid plan`, `fluid apply` and
   `fluid generate iac` now name both objects and stop before anything is planned, as they do on
-  Databricks.
+  Databricks. So do `fluid generate flink`, and `fluid diff` for a contract with managed Flink
+  builds. `fluid apply` stops before it asks AWS anything, so no sign-in is needed to see it.
 - The check covers what the module writes for the exposes on Snowflake (databases, schemas, tables,
   views, warehouses), AWS (Glue databases and tables, S3 buckets, Kinesis streams, Redshift external
   schemas) and Google Cloud (Cloud Storage buckets, Pub/Sub topics and subscriptions). Two exposes on
