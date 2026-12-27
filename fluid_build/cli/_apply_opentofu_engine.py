@@ -385,7 +385,7 @@ def _plan_keeping_layouts(
     changes = runner.change_summary(again)
     cprint(
         f"  tofu plan: +{changes['add']} ~{changes['change']} -{changes['remove']} "
-        "(again: partitioned tables the state had no record of kept)"
+        "(again: tables whose layout the state had no record of kept)"
     )
     shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
     _table_layout.check(eng.plugin, shown, known)
@@ -901,10 +901,17 @@ def _review_plan(
     # count above never sees (``~`` in the summary, not ``-``), and, for a plugin that asks,
     # a new resource that deletes rows (``+``).
     lost_in_place = _in_place_changes(
-        eng.plugin, changes, eng.workdir, eng.env, shown, contract=eng.contract, saved=saved
+        eng.plugin,
+        changes,
+        eng.workdir,
+        eng.env,
+        shown,
+        contract=eng.contract,
+        saved=saved,
+        after_build=after_build,
     )
     removed_policies = policy_removal.policy_removals(eng, changes, shown)
-    layouts = _table_layout.replaced(eng.plugin, _read(shown))
+    layouts = _table_layout.replaced(eng.plugin, _read(shown), eng.contract)
     replaced = (
         _table_layout.explain(layouts, data_dir.hand_command(eng.workdir, eng.env))
         if layouts
@@ -4055,6 +4062,7 @@ def _in_place_changes(
     shown: Any = _UNREAD,
     contract: Any = None,
     saved: bool = False,
+    after_build: bool = False,
 ) -> List[str]:
     """What the plan's in-place updates do to existing data, one line per change.
 
@@ -4073,12 +4081,18 @@ def _in_place_changes(
     plan that only adds, as well, and with a callable only for a ``contract`` it answers
     yes for (:func:`_reviewed`).
 
+    ``contract_data_changes(plan, contract, after_build=...)`` says the same where the plan
+    alone does not show it: BigQuery drops a removed column, and hides a table's columns while
+    a policy tag in them is new. ``after_build``: the apply that follows a build in the same
+    run, where a column the build has just written is not a loss that may stop it.
+
     What the cloud refuses as it is now deletes nothing, and a plugin leaves it out. For a
     ``saved`` plan, applied when the cloud may have changed, its ``plan_changes_refused_now``
     adds it.
     """
     review = getattr(plugin, "plan_data_changes", None)
-    if not callable(review):
+    by_contract = getattr(plugin, "contract_data_changes", None)
+    if not callable(review) and not callable(by_contract):
         return []
     on_change, on_add = _reviewed(plugin, contract)
     if not (
@@ -4091,7 +4105,15 @@ def _in_place_changes(
         return ["the saved plan could not be read back, so a dropped column cannot be ruled out"]
     try:
         later = getattr(plugin, "plan_changes_refused_now", None) if saved else None
-        return [*review(shown), *(later(shown) if callable(later) else ())]
+        return [
+            *(review(shown) if callable(review) else ()),
+            *(
+                by_contract(shown, contract or {}, after_build=after_build)
+                if callable(by_contract)
+                else ()
+            ),
+            *(later(shown) if callable(later) else ()),
+        ]
     except UnsupportedBindingError as exc:
         raise CLIError(
             1,

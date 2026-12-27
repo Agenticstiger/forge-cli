@@ -229,10 +229,11 @@ def test_a_decimal_made_bare_is_an_in_place_update_the_gate_passes(
 def test_adopting_a_table_with_parameterised_decimals_plans_its_replacement(
     tmp_path, fake, tofu_env  # noqa: F811
 ):
-    """A known limit, which the partitioning trigger shares: a table adopted into an empty
-    state (``fluid apply`` imports what ``discover_imports`` names, never a
-    ``terraform_data``) gets the marker created beside it, and that create replaces the
-    table even though it already holds the declared precision and scale."""
+    """What the module alone does: a table adopted into an empty state (``fluid apply`` imports
+    what ``discover_imports`` names, never a ``terraform_data``) gets the marker created beside
+    it, and that create replaces the table even though it already holds the declared precision
+    and scale. ``fluid apply`` plans again without it, and keeps the table
+    (``test_iac_gcp_layout_after_lost_state.py``)."""
     _live(_contract(), tmp_path, fake, tofu_env)
     workdir = str(tmp_path)
     forgotten = runner.tofu_state_rm(

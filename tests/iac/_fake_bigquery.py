@@ -41,6 +41,8 @@ _ROW_POLICY_RE = re.compile(
 _TABLE_IAM_RE = re.compile(
     r"^/bigquery/v2/projects/([^/]+)/datasets/([^/]+)/tables/([^/:]+):(getIamPolicy|setIamPolicy)$"
 )
+_QUERY_RE = re.compile(r"^/bigquery/v2/projects/[^/]+/queries$")
+_DROP_COLUMN_RE = re.compile(r"ALTER TABLE `([^`]+)` DROP COLUMN `[^`]+`(?:, DROP COLUMN `[^`]+`)*")
 
 #: What BigQuery puts on a dataset created without ``access`` (BigQuery
 #: documentation, "Dataset access": the project's basic roles and the creator).
@@ -80,6 +82,8 @@ class FakeBigQuery:
         #: A table's IAM policy (``bindings``), by table.
         self.table_iam: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         self.requests: List[Tuple[str, str]] = []
+        #: The SQL statements it was sent.
+        self.queries: List[str] = []
         self._lock = threading.Lock()
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -177,7 +181,23 @@ class FakeBigQuery:
         match = _DATASET_RE.match(path)
         if match:
             return self._dataset(method, *match.groups(), body)
+        if method == "POST" and _QUERY_RE.match(path):
+            return self._query(str(body.get("query") or ""))
         return self._not_found(path)
+
+    def _query(self, text: str) -> Tuple[int, Dict[str, Any]]:
+        """``ALTER TABLE ... DROP COLUMN``, which the provider runs for a column gone from the
+        schema: the one statement known here."""
+        self.queries.append(text)
+        named = _DROP_COLUMN_RE.fullmatch(text.strip())
+        table = self.tables.get(tuple(named.group(1).split("."))) if named else None
+        if named is None or table is None:
+            return 400, {"error": {"code": 400, "message": f"not known here: {text}"}}
+        gone = re.findall(r"DROP COLUMN `([^`]+)`", text)
+        fields = table["schema"]["fields"]
+        table["schema"]["fields"] = [f for f in fields if f["name"] not in gone]
+        self._stamp(table)
+        return 200, {"kind": "bigquery#queryResponse", "jobComplete": True}
 
     def _dataset(self, method: str, project: str, dataset: str, body: Dict[str, Any]) -> Any:
         if method == "POST" and not dataset:
