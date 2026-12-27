@@ -118,7 +118,12 @@ def look_at(files: Iterable[Tuple[Path, str]], *, devices: bool = False) -> List
 
 
 def shown(paths: Iterable[Path], limit: int = 5) -> str:
-    names = [_clean(path) for path in paths]
+    """The files, for a sentence. An error is laid out in a box, which breaks a long path at any
+    character: the name of a file stands before its folder, so that it stays in one piece."""
+    names = [
+        f"{_clean(path.name)} in {_clean(path.parent)}" if path.is_absolute() else _clean(path)
+        for path in paths
+    ]
     return ", ".join(names[:limit]) + (
         f", and {len(names) - limit} more" if len(names) > limit else ""
     )
@@ -253,11 +258,17 @@ def _way_past(path: Path, out: Optional[str], named: Optional[Path]) -> str:
     if path == named:
         flag = (out or "").split(" ")[0]
         if os.path.islink(path):
-            real = shown([Path(os.path.realpath(path))])
+            real = _clean(_from_here(os.path.realpath(path)))
             return f"{shown([path])} is a link: name the file it leads to, {flag} {real}"
         if os.path.isdir(path):
             return f"{shown([path])} is a directory: name a file in it with {flag}."
     return "Remove it yourself" + (f", or name another place with {out}." if out else ".")
+
+
+def _from_here(path: str) -> str:
+    """``path`` as it can be typed after a flag: from the working folder when it is below it."""
+    here = os.path.join(os.path.realpath(os.curdir), "")
+    return path[len(here) :] if path.startswith(here) else path
 
 
 def label(state: str, force: bool) -> str:

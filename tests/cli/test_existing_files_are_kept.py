@@ -216,7 +216,7 @@ def test_one_file_with_other_content_stops_the_whole_command(
     assert _files(folder) == before
     said = _Said(capsys)
     assert "refusing to overwrite 1 existing file(s)" in said
-    assert made[-1].name in said and "--force" in said
+    assert made[-1].name in said.raw and "--force" in said  # the name in one piece
 
 
 @pytest.mark.parametrize("name", COMMANDS)
@@ -463,6 +463,20 @@ def test_the_scan_names_a_way_on_that_works(folder: Path, capsys: pytest.Capture
 
     said = _Said(capsys)
     assert "Move it away, or pass --force" in said and "--dir" not in said
+
+
+@pytest.mark.parametrize("state", ["different", "special", "inaccessible"])
+def test_the_name_of_a_file_is_in_one_piece_however_long_its_folder_is(state: str) -> None:
+    """The box of an error is 100 columns wide and breaks a longer path at any character."""
+    from fluid_build.cli import _existing_files
+    from fluid_build.cli._errors import FluidUserError
+
+    name = "contract.main_shelves.fluid.yaml"
+    for length in range(1, 140):
+        path = Path("/" + "f" * length) / name
+        with pytest.raises(FluidUserError) as refused:
+            _existing_files.refuse([_existing_files.Planned(path, "", state)], force=False)
+        assert name in refused.value.render(), length
 
 
 def test_two_contracts_of_one_run_with_one_name_are_refused(folder: Path) -> None:
