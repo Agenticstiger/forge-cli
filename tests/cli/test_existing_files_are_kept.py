@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -162,6 +163,23 @@ def _run(argv: List[str]) -> int:
         return int(stopped.code or 0)
 
 
+def _squeezed(text: str) -> str:
+    """``text`` without colours, the frame of a box and white space, in lower case: a box or a
+    console breaks a long line anywhere, also inside a name."""
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+    return re.sub(r"[\s│╭╮╰╯─]", "", text).lower()
+
+
+class _Said:
+    """What a command has printed since the last look: ``"a sentence" in said``."""
+
+    def __init__(self, capsys: pytest.CaptureFixture) -> None:
+        self.raw = "".join(capsys.readouterr())
+
+    def __contains__(self, sentence: str) -> bool:
+        return _squeezed(sentence) in _squeezed(self.raw)
+
+
 def _files(folder: Path) -> Dict[str, bytes]:
     """The files in ``folder``, without the records of a run (``.fluid``)."""
     return {
@@ -196,9 +214,9 @@ def test_one_file_with_other_content_stops_the_whole_command(
     assert _run(COMMANDS[name][1]) == 1
 
     assert _files(folder) == before
-    said = " ".join(capsys.readouterr())
+    said = _Said(capsys)
     assert "refusing to overwrite 1 existing file(s)" in said
-    assert made[-1].name in "".join(said.split()).replace("│", "") and "--force" in said
+    assert made[-1].name in said and "--force" in said
 
 
 @pytest.mark.parametrize("name", COMMANDS)
@@ -225,9 +243,9 @@ def test_force_overwrites_and_says_what(
 
     after = _files(folder)
     assert set(after) == set(first) and MINE.encode() not in after.values()
-    said = "".join(capsys.readouterr().out.split()).lower()
+    said = _Said(capsys)
     assert "replace" in said
-    assert all(path.name.lower() in said for path in made)
+    assert all(path.name in said for path in made)
 
 
 @pytest.mark.parametrize("name", NAMED)
@@ -244,8 +262,8 @@ def test_a_link_is_refused_with_force_too_and_the_message_names_the_file(
         capsys.readouterr()
         assert _run([*NAMED[name], *extra]) == 1
         assert _files(folder) == before
-        said = "".join(" ".join(capsys.readouterr()).replace("│", " ").split())
-        assert "isalink:namethefileitleadsto" in said and "real.yaml" in said
+        said = _Said(capsys)
+        assert "is a link: name the file it leads to" in said and "real.yaml" in said
 
 
 @pytest.mark.parametrize("name", [name for name in NAMED if name != "singer"])
@@ -280,7 +298,7 @@ def test_a_dry_run_says_what_would_be_refused_and_writes_nothing(
     assert _run([*COMMANDS[name][1], "--dry-run"]) == 0
 
     assert _files(folder) == before
-    assert "refused without --force" in " ".join(capsys.readouterr().out.split())
+    assert "refused without --force" in _Said(capsys)
 
 
 @pytest.mark.parametrize(
@@ -301,16 +319,13 @@ def test_nothing_that_may_cost_something_is_asked_for_a_file_that_is_there(
     paid = ["--llm-provider", "openai"] if command[0] == "from-ddl" else ["--source", "glue"]
     argv = [*_MODEL, *command, *paid]
 
-    def said() -> str:
-        return " ".join(" ".join(capsys.readouterr()).replace("│", " ").split())
-
     assert _run([*argv, "-o", "mine.fluid.yaml"]) == 1
-    assert "which may cost something, so nothing was asked" in said()
+    assert "which may cost something, so nothing was asked" in _Said(capsys)
 
     # What --force would not replace either is not asked for.
     (folder / "link.yaml").symlink_to(folder / "mine.fluid.yaml")
     assert _run([*argv, "-o", "link.yaml", "--force"]) == 1
-    assert "link.yaml is a link: name the file it leads to" in said()
+    assert "link.yaml is a link: name the file it leads to" in _Said(capsys)
 
 
 @pytest.mark.parametrize(
@@ -328,14 +343,14 @@ def test_a_scaffold_replaces_nothing(
     assert _run(["forge", *argv, "--target-dir", "p", "--non-interactive", "--yes"]) == 1
 
     assert _files(folder) == before
-    assert "contract.fluid.yaml already exists in p" in " ".join(capsys.readouterr().out.split())
+    assert "contract.fluid.yaml already exists in p" in _Said(capsys)
 
 
 def test_init_takes_force_for_discover_only(folder: Path, capsys: pytest.CaptureFixture) -> None:
     assert _run(["init", "p", "--blank", "--yes", "--force"]) == 1
 
     assert _files(folder) == {}
-    assert "--force applies to `fluid init --discover`" in " ".join(capsys.readouterr())
+    assert "--force applies to `fluid init --discover`" in _Said(capsys)
 
 
 def test_a_template_does_not_replace_a_readme(folder: Path, capsys: pytest.CaptureFixture) -> None:
@@ -344,7 +359,7 @@ def test_a_template_does_not_replace_a_readme(folder: Path, capsys: pytest.Captu
     argv = ["forge", "--template", "starter", "--target-dir", "p", "--non-interactive", "--yes"]
 
     assert _run([*argv, "--dry-run"]) == 0
-    assert "README.md already exists in p" in " ".join(capsys.readouterr().out.split())
+    assert "README.md already exists in p" in _Said(capsys)
     assert _run(argv) == 1
     assert _files(folder) == before
 
@@ -386,7 +401,7 @@ def test_the_file_a_review_replaced_is_said_to_be_replaced(
 
     assert _run([*_DDL, "--review", "--force"]) == 0
 
-    said = " ".join(capsys.readouterr().out.split())
+    said = _Said(capsys)
     assert "Replaced logical sidecar mine.fluid.yaml.model.json" in said
     assert "Wrote contract mine.fluid.yaml" in said
 
@@ -403,7 +418,7 @@ def test_a_review_that_names_a_new_file_over_another_says_what_was_written(
 
     assert _run([*_DDL, "--emit-ddl-dir", "ddl", "--review"]) == 1
 
-    said = " ".join(" ".join(capsys.readouterr()).split())
+    said = _Said(capsys)
     assert "hub_lendings.sql" in said and "Nothing was written" not in said
     assert "Only mine.fluid.yaml.model.json, which you have just edited, was written" in said
     assert (folder / "ddl" / "hub_lendings.sql").read_text(encoding="utf-8") == MINE
@@ -414,7 +429,7 @@ def test_what_lies_beside_the_contract_is_called_by_its_name(
     folder: Path, capsys: pytest.CaptureFixture
 ) -> None:
     _made(folder, "from-ddl")
-    said = " ".join(capsys.readouterr().out.split())
+    said = _Said(capsys)
     assert "Wrote dimensional variant variants/mine.star.model.json" in said
     assert "Wrote logical sidecar mine.fluid.yaml.model.json" in said
     assert "Wrote DDL file ddl/" in said
@@ -434,7 +449,7 @@ def test_a_link_among_the_ddl_files_is_refused_and_no_traceback(
     assert _run([*COMMANDS["from-ddl"][1], "--force"]) == 1
 
     assert _files(folder) == before
-    said = " ".join(" ".join(capsys.readouterr()).split())
+    said = _Said(capsys)
     assert "not regular files" in said
     assert "name another place with --output or --emit-ddl-dir or" in said
 
@@ -446,7 +461,7 @@ def test_the_scan_names_a_way_on_that_works(folder: Path, capsys: pytest.Capture
 
     assert _run(COMMANDS["folder-scan"][1]) == 1
 
-    said = " ".join(" ".join(capsys.readouterr()).replace("│", " ").split())
+    said = _Said(capsys)
     assert "Move it away, or pass --force" in said and "--dir" not in said
 
 
