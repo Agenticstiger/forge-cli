@@ -31,7 +31,7 @@ COLUMNS: List[Dict[str, Any]] = [
     {
         "name": "tenant_operator",
         "type": "STRING",
-        "validationRules": [{"type": "enum", "constraint": "ZAIN | OOREDOO | ISP"}],
+        "validationRules": [{"type": "enum", "constraint": "MNO_A | MNO_B | ISP"}],
     },
     {
         "name": "country_code",
@@ -124,7 +124,7 @@ class TestTypes:
 
     def test_valid_values_reads_the_columns_enum_split_on_pipes(self):
         check = _one(_rule("valid_values", "tenant_operator"))
-        assert (check.kind, check.values) == ("accepted_values", ("ZAIN", "OOREDOO", "ISP"))
+        assert (check.kind, check.values) == ("accepted_values", ("MNO_A", "MNO_B", "ISP"))
 
     def test_valid_values_reads_the_columns_regex(self):
         check = _one(_rule("valid_values", "country_code"))
