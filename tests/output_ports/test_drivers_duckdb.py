@@ -18,8 +18,9 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.output_ports.mcp.drivers import build_driver
+from fluid_build.output_ports.mcp.drivers.base import UnsupportedBindingError
 from fluid_build.output_ports.mcp.drivers.duckdb import DuckDBDriver
-from fluid_build.output_ports.mcp.query_compiler import compile_semantic_query
+from fluid_build.output_ports.mcp.query_compiler import compile_semantic_query, duckdb_catalog
 
 from ._fixtures import make_expose, write_customer_csv
 
@@ -351,3 +352,90 @@ def test_db_file_unrestricted_when_no_readable_paths(tmp_path):
     expose = _expose_with_db_file(str(anywhere))
     driver = DuckDBDriver(expose=expose, contract={"exposes": [expose]})
     assert driver._db_file == anywhere.resolve()
+
+
+# ---------------------------------------------------------------------
+# The file keys no contract schema has in ``binding.location``: read from
+# ``binding.properties``, held to the same --readable-paths, by one function.
+# The drivers are built directly here, without the check of `serve`.
+# ---------------------------------------------------------------------
+def _driver(tmp_path, *, properties=None, location=None):
+    (tmp_path / "allowed").mkdir(exist_ok=True)
+    binding = {
+        "platform": "local",
+        "format": "other",
+        "location": {"table": "loans", **(location or {})},
+        "properties": properties or {},
+    }
+    expose = make_expose(binding=binding)
+    allowed = ((tmp_path / "allowed").resolve(),)
+    return build_driver(expose=expose, contract={"exposes": [expose]}, readable_paths=allowed)
+
+
+def _named(key, *files):
+    return {key: [str(file) for file in files] if key == "attach" else str(files[-1])}
+
+
+@pytest.mark.parametrize("place", ["properties", "location"])
+@pytest.mark.parametrize("key", ["dbFile", "attach"])
+def test_a_file_key_is_held_to_the_readable_paths(tmp_path, monkeypatch, place, key):
+    inside, outside = tmp_path / "allowed" / "a.duckdb", tmp_path / "outside" / "b.duckdb"
+    for file in (inside, outside):
+        file.parent.mkdir(exist_ok=True)
+        file.write_bytes(b"")
+    link = tmp_path / "allowed" / "link.duckdb"
+    link.symlink_to(outside)
+
+    read = _driver(tmp_path, **{place: _named(key, inside)})
+    assert [*read._attach, *filter(None, [read._db_file])] == [inside.resolve()]
+    for file in (outside, link, tmp_path / "allowed" / ".." / "outside" / "b.duckdb"):
+        # An entry of ``attach`` is refused wherever it stands in the list.
+        for files in ([inside, file], [file, inside]) if key == "attach" else ([file],):
+            with pytest.raises(UnsupportedBindingError) as refused:
+                _driver(tmp_path, **{place: _named(key, *files)})
+            said = str(refused.value)
+            assert said.startswith(f"binding.{place}.{key} ")
+            assert said.endswith("is outside --readable-paths")
+            assert file is not link or "outside/b" not in said, "where a link leads is not said"
+
+    monkeypatch.chdir(tmp_path / "allowed")
+    relative = _driver(tmp_path, **{place: _named(key, Path("a.duckdb"))})
+    assert [*relative._attach, *filter(None, [relative._db_file])] == [inside.resolve()]
+
+
+def test_the_key_in_properties_counts_and_the_other_is_not_read(tmp_path):
+    (tmp_path / "allowed").mkdir()
+    inside, outside = tmp_path / "allowed" / "a.duckdb", tmp_path / "b.duckdb"
+    for key in ("dbFile", "attach"):
+        both = _driver(tmp_path, properties=_named(key, inside), location=_named(key, outside))
+        assert [*both._attach, *filter(None, [both._db_file])] == [inside.resolve()]
+        assert duckdb_catalog(both.expose) == ("a" if key == "dbFile" else "memory")
+        with pytest.raises(UnsupportedBindingError, match=f"binding.properties.{key} "):
+            _driver(tmp_path, properties=_named(key, outside), location=_named(key, inside))
+
+
+@pytest.mark.parametrize(
+    ("properties", "said"),
+    [
+        ({"dbFile": ["a.duckdb"]}, "binding.properties.dbFile must be a path"),
+        ({"attach": "a.duckdb"}, "binding.properties.attach must be a list of paths"),
+        ({"attach": [7]}, "attach entries must be non-empty strings"),
+    ],
+)
+def test_a_file_key_of_another_type_is_refused(tmp_path, properties, said):
+    """The schema takes anything in ``properties``."""
+    with pytest.raises(UnsupportedBindingError, match=said):
+        _driver(tmp_path, properties=properties)
+
+
+def test_a_database_file_named_in_properties_is_read(tmp_path):
+    file = tmp_path / "allowed" / "library.duckdb"
+    file.parent.mkdir()
+    connection = duckdb.connect(str(file))
+    connection.execute("CREATE TABLE loans AS SELECT 'Garden' AS title")
+    connection.close()
+    driver = _driver(tmp_path, properties={"dbFile": str(file)})
+    try:
+        assert driver._connect().execute("SELECT title FROM loans").fetchall() == [("Garden",)]
+    finally:
+        driver.close()

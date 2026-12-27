@@ -206,7 +206,7 @@ def attach_to_mcp_subparsers(sp: argparse._SubParsersAction) -> None:
         help=(
             "Comma-separated filesystem roots the server may read from. "
             "Every filesystem reference in the served binding "
-            "(location.path, location.attach, location.dbFile) must resolve "
+            "(location.path, properties.dbFile, properties.attach) must resolve "
             "under one of them or the tool call fails with "
             "UnsupportedBindingError. Symlinks are resolved before the check. "
             "Defaults to the directory of the contract argument."
@@ -425,6 +425,13 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.flush()
         return 2
     contract = load_contract_with_overlay(str(contract_path), args.env, logger)
+    contract_refusal = _contract_refusal(contract, logger, command="mcp output-port serve")
+    if contract_refusal is not None:
+        sys.stderr.write(
+            mask_printed(f"fluid mcp output-port: refusing to serve: {contract_refusal}\n")
+        )
+        sys.stderr.flush()
+        return 1
     expose = find_expose(contract, getattr(args, "expose_id", None) or None)
     # Only printed and logged below (the server takes ``expose``), so it is masked once here.
     expose_id = mask_name(str(expose.get("exposeId")))
@@ -614,6 +621,50 @@ def _consumer_refusal(args: Any, contract: Any, expose_id: str) -> Optional[str]
     )
 
 
+#: What the drivers read from ``binding.location`` and no contract version allows there: where it
+#: is said instead.
+_SAID_ELSEWHERE = {
+    "dbFile": "name dbFile in binding.properties",
+    "attach": "name attach in binding.properties",
+    "outputLocation": "set ATHENA_OUTPUT_LOCATION instead of outputLocation",
+    "output_location": "set ATHENA_OUTPUT_LOCATION instead of output_location",
+}
+
+
+def _contract_refusal(contract: Any, logger: logging.Logger, *, command: str) -> Optional[str]:
+    """Why ``contract`` does not pass the schema check, or ``None`` when it does.
+
+    The function that ``fluid plan`` and ``fluid apply`` call for it, offline: what the gateway
+    enforces is what the contract says in the words of its schema. Without the two refusals about
+    what the local provider would write, since nothing is written. A text and not an error,
+    because standard output belongs to the MCP client."""
+    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
+
+    try:
+        _gate_contract_for_plan_or_apply(
+            contract, logger, command=command, local_iceberg=False, local_masking=False
+        )
+    except CLIError as exc:
+        said = exc.context.get("errors") or [
+            exc.context.get("error") or exc.context.get("message") or exc.event
+        ]
+        return "\n".join(
+            [
+                "this contract does not pass the schema check:",
+                *(f"  - {reason}" for reason in said),
+                *(
+                    f"  {way_on[0].upper()}{way_on[1:]}."
+                    for key, way_on in _SAID_ELSEWHERE.items()
+                    if any(
+                        "binding.location: " in reason and f"'{key}'" in reason for reason in said
+                    )
+                ),
+                "  Run `fluid validate` for the full report.",
+            ]
+        )
+    return None
+
+
 def _run_list(args, logger: logging.Logger) -> int:
     from fluid_build.output_ports.mcp import list_exposes
     from fluid_build.util.masked_values import mask_printed
@@ -700,7 +751,8 @@ def _build_doctor_report(
     )
 
     expose_id = str(expose.get("exposeId"))
-    binding = expose.get("binding") or {}
+    held = expose.get("binding")
+    binding = held if isinstance(held, Mapping) else {}
     semantics = expose.get("semantics") or {}
     has_semantics = bool(
         semantics.get("metrics") or semantics.get("measures") or semantics.get("dimensions")
@@ -717,12 +769,21 @@ def _build_doctor_report(
         "semanticsPresent": has_semantics,
         "checks": [],
     }
+    refusal = _contract_refusal(contract, logger, command="mcp output-port doctor")
+    if refusal is not None:
+        report["status"] = "fail"
+    report["checks"].append(
+        {
+            "name": "contract_valid",
+            "status": "ok" if refusal is None else "fail",
+            "detail": refusal or "passes its schema",
+        }
+    )
     from fluid_build.output_ports.mcp import resolve_expose_paths
 
-    expose_for_driver = resolve_expose_paths(expose, contract_dir=contract_path.parent)
     try:
         driver = build_driver(
-            expose=expose_for_driver,
+            expose=resolve_expose_paths(expose, contract_dir=contract_path.parent),
             contract=contract,
             logger=logger,
             readable_paths=readable_paths,

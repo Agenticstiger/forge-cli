@@ -85,6 +85,7 @@ from typing import (
 )
 
 from fluid_build.forge_datamodel import semantics_builder as _semantics_builder
+from fluid_build.output_ports.mcp._expose_utils import driver_setting
 from fluid_build.output_ports.mcp.auth import PRINCIPAL_ATTR
 from fluid_build.providers._access_grants import ReaderRuleError, every_row_readers
 from fluid_build.providers._row_filters import (
@@ -4254,12 +4255,9 @@ def _outermost_selects(tree: Any) -> List[Any]:
 
 def duckdb_catalog(expose: Mapping[str, Any]) -> str:
     """The catalog DuckDB gives the database a binding opens: the file name of
-    ``binding.location.dbFile`` up to its first dot (``warehouse`` for
-    ``warehouse.duckdb``), or ``memory`` when the binding opens none, as the DuckDB
-    driver opens it."""
-    binding = expose.get("binding") if isinstance(expose, Mapping) else None
-    location = binding.get("location") if isinstance(binding, Mapping) else None
-    db_file = location.get("dbFile") if isinstance(location, Mapping) else None
+    its ``dbFile`` up to its first dot (``warehouse`` for ``warehouse.duckdb``), or
+    ``memory`` when the binding opens none, as the DuckDB driver opens it."""
+    db_file, _ = driver_setting(expose, "dbFile")
     if isinstance(db_file, str) and db_file and db_file != ":memory:":
         # The driver opens the resolved path, and DuckDB names a database after its
         # file name up to the first dot (``data`` for ``data.v1.duckdb``).

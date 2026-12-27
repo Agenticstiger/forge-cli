@@ -117,7 +117,7 @@ def test_a_copy_of_the_expose_after_the_original_is_refused(serve, tmp_path) -> 
         built["exposes"].append(copy_of)
 
     _rewrite(tmp_path, add_public_copy)
-    rc, err, started = serve(consumer="partner_portal", expose_id="members")
+    rc, err, started = serve(consumer="partner_portal", expose_id="members", checked=False)
     assert rc == 1
     assert "consumer_expose_ambiguous" in err and "members" in err
     assert started == []
@@ -136,9 +136,10 @@ def test_a_second_consumer_flag_is_refused_by_name_before_anything_is_bound() ->
     assert parser.parse_args(["output-port", "serve", "c.yaml"]).consumer is None
 
 
-def test_a_consumer_that_states_neither_field_is_served_beside_a_malformed_other_entry(
+def test_the_clearance_check_lets_a_consumer_pass_beside_a_malformed_other_entry(
     serve, tmp_path
 ) -> None:
+    """The check of the contract, which comes first, refuses the malformed entry."""
     rc_plain, err_plain, started_plain = serve()
     before = len(started_plain)
 
@@ -146,7 +147,8 @@ def test_a_consumer_that_states_neither_field_is_served_beside_a_malformed_other
         built["consumers"].append({"name": "other", "type": "ml", "audience": "sideways"})
 
     _rewrite(tmp_path, add_malformed)
-    rc_named, err_named, started = serve(consumer="legacy_board")
+    assert serve(consumer="legacy_board")[0] == 1
+    rc_named, err_named, started = serve(consumer="legacy_board", checked=False)
     assert (rc_plain, rc_named) == (0, 0)
     assert err_named == err_plain
     assert len(started) == before + 1
@@ -179,7 +181,7 @@ def test_an_expose_id_that_is_masked_for_printing_is_still_found_for_the_clearan
     _rewrite(tmp_path, _rename_dues)
 
     with caplog.at_level("INFO", logger="test"):
-        rc, err, started = serve(consumer="front_desk", expose_id=MASKED_ID)
+        rc, err, started = serve(consumer="front_desk", expose_id=MASKED_ID, checked=False)
     assert rc == 0
     assert "consumer_" not in err
     assert len(started) == 1
@@ -189,7 +191,7 @@ def test_an_expose_id_that_is_masked_for_printing_is_still_found_for_the_clearan
     assert CREDENTIAL not in "".join(f"{r.getMessage()} {r.exposeId}" for r in caplog.records)
 
     started.clear()
-    rc, err, started = serve(consumer="partner_portal", expose_id=MASKED_ID)
+    rc, err, started = serve(consumer="partner_portal", expose_id=MASKED_ID, checked=False)
     assert rc == 1
     assert "consumer_above_clearance" in err
     assert CREDENTIAL not in err

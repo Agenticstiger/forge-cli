@@ -41,17 +41,22 @@ def test_a_clearance_on_an_older_contract_is_refused_before_the_transport_starts
     tmp_path, monkeypatch, capsys, version
 ):
     serve = _serve(tmp_path, monkeypatch, capsys, version)
-    rc, err, started = serve(consumer="newsletter")
+    rc, err, started = serve(consumer="newsletter", checked=False)
     assert rc == 1
     assert "0.7.7 preview schema: set the contract's fluidVersion to 0.7.7 to use it" in err
     assert "'audience'" in err and "'clearance'" in err
     assert started == []
 
 
-def test_a_consumer_that_states_neither_field_is_served_on_an_older_contract(
+def test_the_clearance_check_lets_a_consumer_without_either_field_pass_on_an_older_contract(
     tmp_path, monkeypatch, capsys
 ):
-    rc, err, started = _serve(tmp_path, monkeypatch, capsys, "0.7.6")(consumer="legacy_board")
+    """The check of the contract, which comes first, refuses this one: its other consumers use
+    fields that 0.7.6 does not have."""
+    assert _serve(tmp_path, monkeypatch, capsys, "0.7.6")(consumer="legacy_board")[0] == 1
+    rc, err, started = _serve(tmp_path, monkeypatch, capsys, "0.7.6")(
+        consumer="legacy_board", checked=False
+    )
     assert rc == 0 and "consumer_" not in err
     assert len(started) == 1
 

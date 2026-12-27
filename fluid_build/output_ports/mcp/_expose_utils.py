@@ -70,6 +70,22 @@ def find_expose(contract: Mapping[str, Any], expose_id: Optional[str]) -> Mappin
     )
 
 
+def driver_setting(expose: Mapping[str, Any], key: str) -> Tuple[Any, str]:
+    """A setting of the DuckDB driver that no contract schema names (``dbFile``, ``attach``), and
+    where it stands.
+
+    ``binding.properties`` takes any key in every contract version, so a contract that passes its
+    schema says it there. ``binding.location``, where it was read alone before, still answers for
+    a caller that builds a driver without the check of ``serve``. The first place that has the
+    key counts, and nothing is read from the other."""
+    binding = expose.get("binding") if isinstance(expose, Mapping) else None
+    for place in ("properties", "location"):
+        held = binding.get(place) if isinstance(binding, Mapping) else None
+        if isinstance(held, Mapping) and held.get(key) is not None:
+            return held[key], f"binding.{place}.{key}"
+    return None, f"binding.properties.{key}"
+
+
 def resolve_expose_paths(
     expose: Mapping[str, Any], *, contract_dir: Optional[Path]
 ) -> Mapping[str, Any]:

@@ -758,9 +758,9 @@ def test_startup_refuses_a_policy_every_call_would_refuse(expose, reason):
 
 
 def test_serve_refuses_a_policy_that_is_not_a_mapping_before_anything_reads_it(tmp_path):
-    """The row-filter check runs before the rest of ``serve`` reads the expose's policy,
-    so a policy that is not a mapping stops the gateway with the reason instead of an
-    AttributeError further on."""
+    """The contract is checked before ``serve`` reads the expose's policy, so a policy that
+    is not a mapping stops the gateway with the reason instead of an AttributeError
+    further on. (The row-filter check behind it refuses one as well.)"""
     import os
     import subprocess
     import sys
@@ -812,8 +812,9 @@ def test_serve_refuses_a_policy_that_is_not_a_mapping_before_anything_reads_it(t
         timeout=60,
     )
     output = proc.stdout + proc.stderr
-    assert proc.returncode == 2, output
-    assert "is not a mapping" in output and "Traceback" not in output
+    assert proc.returncode == 1, output
+    assert "exposes[0].policy" in output and "fluid validate" in output
+    assert "Traceback" not in output and proc.stdout == ""
 
 
 # ---------------------------------------------------------------------
