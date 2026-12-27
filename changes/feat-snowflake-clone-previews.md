@@ -63,7 +63,7 @@
   database or schema cannot be previewed, and objects in schemas the contract does not bind
   are not copied.
 - A product bound to a schema named PUBLIC cannot be previewed: every new database has one from
-  the start, so Snowflake refuses to clone the product's into it.
+  the start. `create` refuses it from the contract itself, before it asks Snowflake anything.
 - A cloned view, task or procedure keeps its text: one that names the source database reads
   (or writes) the source. `create` lists the views that do. Tasks are cloned suspended.
 - A semantic view is cloned with its schema and still reads the source's tables, so a change made
