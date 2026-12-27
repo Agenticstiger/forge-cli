@@ -686,33 +686,38 @@ def landed_expose(ctx: Any, engine: Optional[str] = None) -> Dict[str, Any]:
     return exposes[0] if exposes else {}
 
 
+def _landing_build(ctx: Any, engine: Optional[str]) -> Optional[Mapping[str, Any]]:
+    """The build this run executes, by the same rule as :func:`own_build_properties`, so that a
+    run never has one build's settings and another one's expose. Without an ``engine``, or with
+    one that no build of that id has, only an id the contract gives tells it."""
+    from .kafka_connect.iceberg_sink_validation import builds_run_as
+
+    build_id = getattr(ctx, "build_id", None)
+    found = builds_run_as(ctx.contract, build_id, engine) if engine else []
+    if not found and build_id not in (None, "unknown"):
+        found = builds_run_as(ctx.contract, build_id, None)
+    return found[0] if found else None
+
+
 def landed_exposes(ctx: Any, engine: Optional[str] = None) -> List[Dict[str, Any]]:
     """The exposes this build lands: the ones its ``outputs`` resolve to.
 
     ``build_output_exposes`` is the one place that maps a build to its exposes; its typed
     ``BuildOutputsError`` (``build_output_unknown_expose``, ``build_outputs_undeclared``)
     propagates. A build the contract does not list, or a contract with no exposes, keeps
-    ``exposes[0]`` (nothing when there is none).
-
-    Builds of two engines may run under one id, or without one: ``engine`` tells them apart, so
-    that a build never lands in the other's expose. One without an id and without ``outputs``
-    keeps ``exposes[0]`` too.
+    ``exposes[0]`` (nothing when there is none). So does the only build of a contract when it has
+    neither an id nor ``outputs``; beside another build, which expose is its own would be a guess.
     """
     from fluid_build.util.contract import build_output_exposes, get_builds
 
     exposes = _contract_exposes(ctx)
-    build_id = getattr(ctx, "build_id", None)
-    builds = [
-        b
-        for b in get_builds(ctx.contract)
-        if isinstance(b, dict) and b.get("id", "unknown" if b.get("outputs") else None) == build_id
-    ]
-    own = [b for b in builds if str(b.get("engine") or "").strip().lower() == engine]
-    build = next(iter(own or builds), None)
+    build = _landing_build(ctx, engine)
     if build is not None:
-        resolved = build_output_exposes(ctx.contract, build)
-        if resolved:
-            return resolved
+        alone = len(get_builds(ctx.contract)) == 1 and not build.get("id")
+        if build.get("outputs") or not alone:
+            resolved = build_output_exposes(ctx.contract, build)
+            if resolved:
+                return resolved
     # A data profile holds statistics, never a build's rows, so it is never the fallback.
     return [e for e in exposes if e.get("kind") != "data_profile"][:1]
 

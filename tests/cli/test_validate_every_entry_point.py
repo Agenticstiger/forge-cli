@@ -11,6 +11,7 @@ the schema and asks for a permission no Snowflake grant has, which ``fluid apply
 from __future__ import annotations
 
 import copy
+import importlib
 import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List
@@ -234,6 +235,8 @@ def test_without_a_path_nothing_beside_the_process_is_read_and_a_warning_says_so
     def reads(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("a file beside the process was looked for")
 
+    # It takes ``index_contract_paths`` by name: imported first below, it would keep the stand-in.
+    importlib.import_module("fluid_build.build_runners._reference_files")
     monkeypatch.setattr("fluid_build.compute_policy.locate", reads)
     monkeypatch.setattr("fluid_build.forge.product_types._iter_fluid_yaml", reads)
     monkeypatch.setattr("fluid_build.util.upstream_discovery.index_contract_paths", reads)
