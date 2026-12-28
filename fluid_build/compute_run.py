@@ -182,15 +182,18 @@ def _listed_or_refused(
 
 
 def _from_contract(
-    contract: Mapping[str, Any], build: Mapping[str, Any], made: BuildCompute
+    contract: Mapping[str, Any], build: Mapping[str, Any], made: BuildCompute, flagged: bool = False
 ) -> Tuple[Optional[BuildCompute], bool]:
     """``(the decision or None, whether the field is a deprecated one)``. A value that is no
-    warehouse name is refused; the message holds the field, never the value."""
+    warehouse name is refused, unless ``--warehouse`` decides (``flagged``); the message holds
+    the field, never the value."""
     own = cp.contract_warehouse(contract, build)
     if own is None:
         return None, False
     warehouse = _text(own.value)
     if not cp._WAREHOUSE_NAME.fullmatch(warehouse):
+        if flagged:
+            return made, own.deprecated
         raise cp.ComputePolicyError(
             "compute-warehouse-unusable",
             f"Build {spell(made.build)}: what {own.where} holds is not a warehouse name "
@@ -219,7 +222,7 @@ def _by_policy(
 ) -> BuildCompute:
     named = _class_of(build, made.build)
     if named is None:
-        own, deprecated = _from_contract(contract, build, made)
+        own, deprecated = _from_contract(contract, build, made, flagged)
         if own is not None:
             if deprecated and not flagged:
                 _listed_or_refused(policy, environment, made.build, own.source, own.warehouse)
@@ -230,10 +233,17 @@ def _by_policy(
                 f"it names no computeClass and {policy.source} has no defaultClass. Set "
                 "snowflake.defaultClass there.",
             )
-    klass, env = cp.resolve(policy, named, environment)
+    if named is None and flagged:
+        # --warehouse decides, so an environment the policy does not list stops nothing. The
+        # timeouts are the default class's in every environment.
+        klass = policy.snowflake_classes[str(policy.snowflake_default_class)]
+        warehouse = klass.warehouses.get(environment or policy.default_environment or "", "")
+    else:
+        klass, env = cp.resolve(policy, named, environment)
+        warehouse = klass.warehouses[env]
     return replace(
         made,
-        warehouse=klass.warehouses[env],
+        warehouse=warehouse,
         source=f"{'compute class' if named else 'default class'} {klass.name}",
         class_name=klass.name,
         statement_timeout=klass.statement_timeout_seconds,
@@ -249,10 +259,23 @@ def _plan_rows(plan_data: Mapping[str, Any]) -> Optional[Dict[str, Mapping[str, 
     return {str(row.get("build")): row for row in rows if isinstance(row, Mapping)}
 
 
-def _refuse_unresolved(plan_data: Mapping[str, Any]) -> None:
+def _is_older_plan(plan_data: Mapping[str, Any]) -> bool:
+    """A plan of fluid 0.55.0 or earlier, which knew no warehouse to record. Later ones have a
+    ``contentDigest``, under the ``planDigest`` too, and record what a policy answered."""
+    from fluid_build.forge.core.plan_digest import CONTENT_DIGEST_FIELD
+
+    return CONTENT_DIGEST_FIELD not in plan_data and _plan_rows(plan_data) is None
+
+
+#: What ``--warehouse`` answers for, where a build names no class: the policy is sound, and has no
+#: warehouse for this environment. :func:`_by_plan` refuses a build that names one.
+_NO_ENVIRONMENT = ("compute-environment-none", "compute-environment-unmapped")
+
+
+def _refuse_unresolved(plan_data: Mapping[str, Any], flagged: bool) -> None:
     attribution = plan_data.get("attribution")
     kind = attribution.get("computeUnresolved") if isinstance(attribution, Mapping) else None
-    if kind is not None:
+    if kind is not None and not (flagged and kind in _NO_ENVIRONMENT):
         raise cp.ComputePolicyError(
             "compute-plan-unrecorded",
             "The plan records no warehouse, because the compute policy could not answer when it "
@@ -267,6 +290,7 @@ def _by_plan(
     build: Mapping[str, Any],
     made: BuildCompute,
     environment: Optional[str],
+    flagged: bool,
 ) -> Optional[BuildCompute]:
     named = _class_of(build, made.build)
     row = (rows or {}).get(made.build)
@@ -280,7 +304,7 @@ def _by_plan(
             )
         if rows is None:
             return None
-        own, _deprecated = _from_contract(contract, build, made)
+        own, _deprecated = _from_contract(contract, build, made, flagged)
         return own or _fallback(made, "the plan records no default class for it.")
     warehouse, timeout = row.get("warehouse"), row.get("statementTimeoutSeconds")
     queued = row.get("statementQueuedTimeoutSeconds")
@@ -347,7 +371,8 @@ def _flagged(
     or a release records is named beside it when it is another warehouse."""
     base = chosen or made
     line = f"Build {spell(made.build)}: running on {spell(flag)}, from --warehouse"
-    if recorded and chosen is not None and chosen.warehouse.upper() != flag.upper():
+    known = chosen.warehouse.upper() if chosen is not None else ""
+    if recorded and chosen is not None and known not in ("", flag.upper()):
         line += f", not on {spell(chosen.warehouse)} from {chosen.source}"
     return replace(
         base, warehouse=flag, source="--warehouse", warnings=(line + ".",), line=line + "."
@@ -390,7 +415,7 @@ def prepare_run(
     is_plan = plan_data is not None
     is_bundle = not is_plan and str(source).lower().endswith((".tgz", ".tar.gz"))
     if is_plan:
-        _refuse_unresolved(plan_data)
+        _refuse_unresolved(plan_data, flag is not None)
         rows = _plan_rows(plan_data)
     elif is_bundle:
         from fluid_build.compute_snapshot import read_bundle_policy
@@ -401,6 +426,7 @@ def prepare_run(
 
     from fluid_build.providers.snowflake.util.config import query_tag
 
+    older = is_plan and _is_older_plan(plan_data)
     tag = query_tag(contract, environment)
     lookup_environment = environment
     decided: Dict[int, BuildCompute] = {}
@@ -409,8 +435,16 @@ def prepare_run(
             build=_build_id(contract, build), runner=kind, warehouse="", source="", query_tag=tag
         )
         chosen: Optional[BuildCompute] = None
-        if is_plan:
-            chosen = _by_plan(rows, contract, build, made, lookup_environment)
+        named = _class_of(build, made.build) if older else None
+        if named is not None:
+            log.warning(
+                "compute: Build %s: compute class %s is not applied, because the plan was made by "
+                "an older fluid, which records no warehouse. Plan again to apply it.",
+                spell(made.build),
+                spell(named),
+            )
+        elif is_plan:
+            chosen = _by_plan(rows, contract, build, made, lookup_environment, flag is not None)
         elif policy is not None:
             chosen = _by_policy(policy, contract, build, made, lookup_environment, flag is not None)
         elif not is_bundle and _class_of(build, made.build) is not None:
