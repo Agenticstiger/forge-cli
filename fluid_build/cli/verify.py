@@ -21,7 +21,7 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build._errors import spell
 from fluid_build.attribution.keys import command_environment, environment_scoped
@@ -79,34 +79,51 @@ def _hydrate_dotenv_into_environ(project_root: Path, environment: Optional[str])
     hydrate_dotenv(project_root, environment=environment)
 
 
-def _is_reference_only(contract: Mapping[str, Any], expose_id: Any, expose: Any) -> bool:
-    """Whether a pipeline outside forge-cli writes the expose, so that a missing or an empty
-    table is not a failure: no build of the contract writes it, or reference builds alone do
+def _written_pattern(build: Mapping[str, Any]) -> Optional[str]:
+    """``build_pattern`` for a build that names a ``pattern``, ``None`` for one that has the
+    default."""
+    return build_pattern(build) if build.get("pattern") else None
+
+
+def _is_reference_only(
+    contract: Mapping[str, Any],
+    expose_id: Any,
+    expose: Any,
+    pattern_of: Callable[[Mapping[str, Any]], Optional[str]] = build_pattern,
+) -> bool:
+    """Whether a pipeline outside forge-cli writes the expose, so that a missing table is not a
+    failure: no build of the contract writes it, or reference builds alone do
     (``builds_writing_expose``: a build that names no ``outputs`` may write every expose).
 
     Per expose, not per contract: one reference build says nothing of the table another build
     writes. A topic no build writes is not one: ``fluid apply`` creates the topic itself. Nor is
     an expose no build names beside a forge-cli build that does not say what it writes
     (:func:`_misplaced`), nor any expose of a contract whose ``builds`` cannot be read.
-    A build without a ``pattern`` has the default one (``util.contract.build_pattern``).
+    A build without a ``pattern`` has the default one (``util.contract.build_pattern``). forge-cli
+    may run that build all the same, so a table that is there and empty is excused only with
+    ``pattern_of=_written_pattern``: for a reference pattern that the contract writes down.
     """
     builds = contract.get("builds") or []
     if not isinstance(builds, list) or not all(isinstance(build, Mapping) for build in builds):
         return False
     writers = builds_writing_expose(expose_id, builds)
-    if any(build_pattern(build) not in REFERENCE_PATTERNS for build in writers):
+    if any(pattern_of(build) not in REFERENCE_PATTERNS for build in writers):
         return False
     if any(isinstance(build.get("outputs"), list) for build in writers):
         return True  # a reference build names the expose
     if not writers and isinstance(expose, Mapping) and _is_kafka_topic(expose.get("binding")):
         return False
-    return not any(_misplaced(contract, build) for build in builds)
+    return not any(_misplaced(contract, build, pattern_of) for build in builds)
 
 
-def _misplaced(contract: Mapping[str, Any], build: Mapping[str, Any]) -> bool:
+def _misplaced(
+    contract: Mapping[str, Any],
+    build: Mapping[str, Any],
+    pattern_of: Callable[[Mapping[str, Any]], Optional[str]] = build_pattern,
+) -> bool:
     """Whether a forge-cli build's ``outputs`` leave open which expose it writes: the list is
     empty, or names something the contract does not expose (a misspelled id)."""
-    if build_pattern(build) in REFERENCE_PATTERNS:
+    if pattern_of(build) in REFERENCE_PATTERNS:
         return False
     outputs = build.get("outputs")
     exposed = [
@@ -120,7 +137,7 @@ def _misplaced(contract: Mapping[str, Any], build: Mapping[str, Any]) -> bool:
 
 
 def _print_reference_only(exposes: Sequence[Any], total: int) -> None:
-    """Say which exposes are not held to a table that is there and filled."""
+    """Say which exposes are not held to a table that is there."""
     if not exposes:
         return
     names = "every expose" if len(exposes) == total else _named([str(e) for e in exposes])
@@ -2558,6 +2575,12 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
         for expose_id, expose in exposes_to_verify.items()
         if _is_reference_only(contract, expose_id, expose)
     }
+    # One that is there without rows is excused for fewer builds: the row count and the freshness.
+    may_be_empty_ids = {
+        expose_id
+        for expose_id, expose in exposes_to_verify.items()
+        if _is_reference_only(contract, expose_id, expose, _written_pattern)
+    }
     _print_reference_only(
         [e for e in exposes_to_verify if e in reference_only_ids], len(exposes_to_verify)
     )
@@ -2719,7 +2742,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 expose=expose_config,
                 contract=contract,
                 workdir=anchor_dir,
-                reference_only=expose_name in reference_only_ids,
+                reference_only=expose_name in may_be_empty_ids,
             )
 
             results[expose_name] = result
@@ -2807,7 +2830,7 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
                 contract=contract,
                 workdir=Path(contract_path).resolve().parent,
                 options=options_from_args(args),
-                reference_only=expose_name in reference_only_ids,
+                reference_only=expose_name in may_be_empty_ids,
                 freshness_critical=not getattr(args, "warn_only", False),
             )
         elif _is_object_store_binding(expose_config.get("binding")):

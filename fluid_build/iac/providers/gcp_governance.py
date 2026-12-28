@@ -915,7 +915,7 @@ def refuse_shared_policy_tags(contract: Mapping[str, Any]) -> None:
     from .gcp import BIGQUERY_TABLE, _bq_table_name, resolve_gcp_target
 
     cid = safe_ident(contract.get("id") or contract.get("name") or "product")
-    seen: Dict[str, Tuple[Tuple[str, ...], str]] = {}
+    seen: Dict[str, List[Tuple[Tuple[str, str, str], str]]] = {}
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue
@@ -930,13 +930,15 @@ def refuse_shared_policy_tags(contract: Mapping[str, Any]) -> None:
             continue  # refused for itself, with its own words
         place = (str(loc.get("project") or ""), dataset, table)
         for group in groups:
-            first = seen.setdefault(group.key, (place, _where(exposure, index)))
-            if first[0] != place:
+            others = seen.setdefault(group.key, [])
+            for other, there in others:
+                if _one_table(other, place):
+                    continue
                 raise UnsupportedBindingError(
                     "column-restriction-names-meet",
-                    f"{_where(exposure, index)} and {first[1]} restrict the column "
+                    f"{_where(exposure, index)} and {there} restrict the column "
                     f"{group.columns[0]!r} of two tables, {'.'.join(filter(None, place))!r} and "
-                    f"{'.'.join(filter(None, first[0]))!r}, whose names give one BigQuery policy "
+                    f"{'.'.join(filter(None, other))!r}, whose names give one BigQuery policy "
                     "tag, and a tag has one list of readers.",
                     (
                         "Rename one of the tables or datasets, so that the names differ in more "
@@ -945,6 +947,13 @@ def refuse_shared_policy_tags(contract: Mapping[str, Any]) -> None:
                         "different names.",
                     ),
                 )
+            others.append((place, _where(exposure, index)))
+
+
+def _one_table(one: Tuple[str, str, str], other: Tuple[str, str, str]) -> bool:
+    """Whether two ``(project, dataset, table)`` can be one table: an expose that leaves its
+    project out may mean the one that the other names."""
+    return one[1:] == other[1:] and (not one[0] or not other[0] or one[0] == other[0])
 
 
 def refuse_mixed_dataset_encryption(contract: Mapping[str, Any]) -> None:

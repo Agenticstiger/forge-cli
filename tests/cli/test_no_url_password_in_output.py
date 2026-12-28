@@ -241,6 +241,34 @@ _REPORTS: List[Case] = [
     _case(
         "odps-export", "rejected", "odps", "export", C, "--out", "odps.json", copies=["odps.json"]
     ),
+    _case(
+        "odps-draft-report",
+        "rejected",
+        "odps",
+        "export",
+        C,
+        "--spec",
+        "odps-4.3-draft",
+        "--out",
+        "odps.json",
+        "--report",
+        "mapping.yaml",
+        copies=["odps.json"],
+    ),
+    _case(
+        "odps-draft-report-ids",
+        "ids",
+        "odps",
+        "export",
+        C,
+        "--spec",
+        "odps-4.3-draft",
+        "--out",
+        "odps.json",
+        "--report",
+        "mapping.json",
+        copies=["odps.json"],
+    ),
     _case("verify", "ids", "verify", C),
     _case("verify-out", "ids", "verify", C, "--out", "v.json"),
     _case("status", "contract", "status"),
@@ -420,6 +448,8 @@ def _beside(name: str, argv: Sequence[str]) -> Dict[str, str]:
 #: by failing before the file is written. The plan is built from the contract and applied
 #: from, so its own values are the contract's.
 _WRITES = {
+    "odps-draft-report": "mapping.yaml",
+    "odps-draft-report-ids": "mapping.json",
     "validate-report": "vr.json",
     "plan-out": "plan.json",
     "verify-out": "v.json",

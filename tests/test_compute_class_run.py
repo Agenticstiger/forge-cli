@@ -369,6 +369,21 @@ def test_a_plan_with_no_record_for_a_class_is_refused(sessions) -> None:
     assert sessions == []
 
 
+@pytest.mark.parametrize("flag", [None, "BREAK_GLASS_WH"])
+def test_a_plan_of_an_older_fluid_runs_as_it_did(sessions, monkeypatch, caplog, flag) -> None:
+    """0.55.0 recorded no warehouse and no content digest, and applied no class."""
+    monkeypatch.setenv("SNOWFLAKE_WAREHOUSE", "SHELL_WH")
+    _write(_contract(_build("first", computeClass="transform-large"), _build("second")))
+    plan = _make_plan()
+    del plan["attribution"]["compute"], plan["contentDigest"]
+    Path("plan.json").write_text(json.dumps(plan))
+    caplog.clear()
+    assert _run("plan.json", warehouse=flag) == 0
+    assert _warehouses(sessions) == [flag or "SHELL_WH"] * 2
+    said = [m for m in _warned(caplog) if "is not applied" in m]
+    assert len(said) == 1 and "transform-large" in said[0] and "Plan again" in said[0]
+
+
 # ------------------------------------------------------------------ what the plan records
 
 
@@ -844,6 +859,73 @@ def test_the_flags_own_value_is_not_checked(sessions) -> None:
     _write(_contract())
     assert _run(warehouse="BREAK-GLASS") == 0
     assert _warehouses(sessions) == ["BREAK-GLASS"]
+
+
+# ----------------------------------------------- --warehouse where a build names no class
+
+
+_SOURCES = ["contract.fluid.yaml", "out.tgz", "plan.json"]
+_NO_ENVIRONMENT = _POLICY.replace("defaultEnvironment: dev\n", "")
+
+
+def _input(source: str, env: Optional[str]) -> None:
+    if source == "out.tgz":
+        _make_bundle()
+    elif source == "plan.json":
+        argv = ["plan", "contract.fluid.yaml", "--out", "plan.json"]
+        args = cli_mod.build_parser().parse_args(argv + (["--env", env] if env else []))
+        assert plan_run(args, LOG) == 0
+
+
+@pytest.mark.parametrize(
+    ("source", "env"),
+    [(source, None) for source in _SOURCES]
+    + [("contract.fluid.yaml", "staging"), ("plan.json", "staging")],
+)
+def test_the_flag_needs_no_environment_the_policy_lists(sessions, source, env) -> None:
+    _write(_contract(), _NO_ENVIRONMENT)
+    _input(source, env)
+    assert _run(source, env=env) != 0, "without the flag the default class has no warehouse"
+    assert _run(source, env=env, warehouse="BREAK_GLASS_WH") == 0
+    assert _warehouses(sessions) == ["BREAK_GLASS_WH"]
+    # Such a plan records no class, so no timeout either.
+    timeout = None if source == "plan.json" else 3600
+    params = sessions[0].get("session_params") or {}
+    assert params.get("STATEMENT_TIMEOUT_IN_SECONDS") == timeout
+
+
+@pytest.mark.parametrize("source", _SOURCES)
+def test_the_flag_does_not_answer_for_a_class_that_is_named(sessions, source) -> None:
+    _write(_contract(_build(), _build("named", computeClass="transform-large")), _NO_ENVIRONMENT)
+    _input(source, None)
+    assert _run(source, warehouse="BREAK_GLASS_WH") != 0
+    assert sessions == []
+
+
+@pytest.mark.parametrize("source", ["contract.fluid.yaml", "plan.json"])
+def test_the_flag_does_not_answer_for_a_policy_that_cannot_be_read(sessions, source) -> None:
+    _write(_contract(), "apiVersion: nonsense\n")
+    _input(source, None)
+    assert _run(source, warehouse="BREAK_GLASS_WH") != 0
+    assert sessions == []
+
+
+def test_the_flag_does_not_take_a_plan_to_another_environment(sessions) -> None:
+    _write(_contract())
+    _input("plan.json", "dev")
+    with pytest.raises(base.CLIError, match="plan_env_mismatch"):
+        _run("plan.json", env="prod", warehouse="BREAK_GLASS_WH")
+    assert sessions == []
+
+
+@pytest.mark.parametrize("source", _SOURCES)
+def test_the_flag_wins_over_a_contract_warehouse_that_is_no_name(sessions, caplog, source) -> None:
+    _write(_contract(location={"warehouse": "loans-wh"}))
+    _input(source, None)
+    caplog.clear()
+    assert _run(source, warehouse="BREAK_GLASS_WH") == 0
+    assert _warehouses(sessions) == ["BREAK_GLASS_WH"]
+    assert not any("not on" in m for m in _warned(caplog))
 
 
 # ------------------------------------------------------------------ rows, flags and dbt profiles

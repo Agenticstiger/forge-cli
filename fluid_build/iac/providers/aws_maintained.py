@@ -98,18 +98,31 @@ def _names_runtime(expose: Mapping[str, Any]) -> bool:
     )
 
 
+def _expose_id(expose: Mapping[str, Any]) -> str:
+    return str(expose.get("exposeId") or expose.get("id"))
+
+
+def _written(contract: Mapping[str, Any]) -> List[Tuple[Mapping[str, Any], Set[str]]]:
+    """Each build with the exposes that its ``outputs`` name. ``outputs`` that name none, a dbt
+    model for example, say as little as none (``util.contract.build_models_expose``)."""
+    known = {_expose_id(one) for one in contract.get("exposes") or [] if isinstance(one, Mapping)}
+    found = []
+    for build in contract.get("builds") or []:
+        if isinstance(build, Mapping):
+            outputs = build.get("outputs")
+            named = map(str, outputs) if isinstance(outputs, (list, tuple)) else ()
+            found.append((build, known.intersection(named)))
+    return found
+
+
 def _maintained_only(contract: Mapping[str, Any], expose: Mapping[str, Any]) -> bool:
     """Is this a table no forge build writes, maintained on a runtime of its own? A build of
     any engine that names the expose as an output keeps it managed, and so does one that
-    names no output, which may write it."""
+    names no expose, which may write it."""
     if not _names_runtime(expose):
         return False
-    expose_id = str(expose.get("exposeId") or expose.get("id"))
-    return not any(
-        isinstance(build, Mapping)
-        and (not build.get("outputs") or expose_id in map(str, build["outputs"]))
-        for build in contract.get("builds") or []
-    )
+    expose_id = _expose_id(expose)
+    return not any(not named or expose_id in named for _build, named in _written(contract))
 
 
 def _refuse_two_places(
@@ -182,27 +195,28 @@ def unmanaged(contract: Mapping[str, Any]) -> Unmanaged:
 
 
 def silent_build_notes(contract: Mapping[str, Any]) -> List[str]:
-    """One line per table kept managed only because a build names no output."""
+    """One line per table kept managed only because a build names no expose as its output."""
     from fluid_build.streaming.compiler import managed_lane_enabled
 
     if not managed_lane_enabled(contract):
         return []
-    builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
-    silent = [str(b.get("id")) for b in builds if not b.get("outputs")]
-    named = {str(output) for b in builds for output in b.get("outputs") or []}
+    written = _written(contract)
+    silent = [str(build.get("id")) for build, exposes in written if not exposes]
+    named = {expose_id for _build, exposes in written for expose_id in exposes}
     notes = []
     for expose in contract.get("exposes") or []:
         binding = expose.get("binding") or {}
-        expose_id = str(expose.get("exposeId") or expose.get("id"))
+        expose_id = _expose_id(expose)
         if not silent or expose_id in named or not is_cloud(binding, "aws"):
             continue
         if not _names_runtime(expose):
             continue
         bucket = (binding.get("location") or {}).get("bucket")
         notes.append(
-            f"build {', '.join(map(excerpt, silent))} names no output, so forge still manages "
-            f"the table of expose {excerpt(expose_id)} and its bucket {excerpt(bucket)}: it may "
-            "write it. Name each build's outputs."
+            f"build {', '.join(map(excerpt, silent))} names no expose in its outputs, so forge "
+            f"still manages the table of expose {excerpt(expose_id)} and its bucket "
+            f"{excerpt(bucket)}: it may write it. Name the exposes that each build writes in its "
+            "outputs."
         )
     return notes
 

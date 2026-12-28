@@ -1018,9 +1018,6 @@ def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
 # (registered below), and it names on stderr what it left out of the document and each required
 # value it wrote as a default. v0.24.0's output is rewritten by exactly these, then compared
 # byte for byte.
-_ODPS41_NO_DATE = "the ODPS export writes no date the contract does not state"
-_ODPS41_SAYS = "the ODPS export names on stderr what it left out and what it wrote as a default"
-_ODPS41_STATUS = "the ODPS export takes the status from lifecycle.state"
 _ODPS41_NAME = "Open Data Product Specification v4.1"
 _ODPS41_DATE_LINES = tuple(f'        "{key}": "<DATE>",\n' for key in ("created", "updated"))
 #: The contracts that state ``lifecycle.state: active``: ``production``, no default status.

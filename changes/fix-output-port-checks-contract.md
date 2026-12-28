@@ -9,7 +9,9 @@
 
 - **`fluid mcp output-port serve` checks the contract against its schema before it starts.** The
   schema check reads the contract with its overlay, offline, for both transports. A contract that
-  fails it stops the start with each error, before a port, an engine or an audit file is opened.
+  fails it stops the start with each error, before a port, an engine or an audit file is opened. So does
+  an `exposeId` that the contract uses twice. What stops only a build or an apply, such as a bucket
+  written as an address or two builds with one connector name, does not stop the port.
 - `fluid mcp output-port doctor` has the same check (`contract_valid`) and fails when the contract
   does. `list` shows the exposes as before.
 

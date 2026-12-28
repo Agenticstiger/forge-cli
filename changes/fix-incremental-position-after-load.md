@@ -23,6 +23,10 @@
   loads the newest rows a second time.
 - When BigQuery finishes a load but its answer does not reach forge, the run fails and the next one
   loads the same rows again. Look for double rows after such an error.
+- With `allowedLateness`, a load into BigQuery that failed can leave late rows twice in their file,
+  `.fluid/staging/<build>/<table>__late_events.<ext>`: they are written there before the load, and the
+  next run reads them again. The table in BigQuery is right. Look for double rows in that file after a
+  failed load.
 - When the new refusal stops a build, the object holds only the rows of its last run. With
   `mode: full_refresh` each run writes all rows. For a Glue table in Parquet or CSV you can also set
   `binding.location.partitionBy`, so that each run adds files. Without a Glue table you can give each run
@@ -31,4 +35,8 @@
   object when you have checked the new ones.
 - forge knows the objects of a build from its run records. If the position is there and the record is
   not, because it was deleted or the run was stopped before it wrote one, forge cannot tell, and the run
-  goes on.
+  goes on. `fluid retention sweep` deletes run records too, those older than 30 days unless the
+  `retention` of the product says otherwise, and it keeps the position. Nor can forge tell for a stream
+  whose name contains a word such as `auth`, `token` or `secret` (`authors`, for example): up to 0.55.0
+  the record masked its object. Copy that object away before the first run with this release, which may
+  replace it. Every later run is refused like the others.

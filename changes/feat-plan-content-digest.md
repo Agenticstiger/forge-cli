@@ -6,7 +6,8 @@
 
 ### Upgrade notes
 
-- `planDigest` is calculated and checked as before, and plans made by an older version still apply. It
+- `planDigest` is calculated and checked as before, and plans made by an older version still apply, also
+  one with a build that names a `computeClass`: it runs without the class, as it did. `planDigest`
   covers the new field, so a contract that is planned again has another `planDigest` than the plan an older
   version made. An approval names the plan it was given for: approve the new plan, or apply the old one.
 - To see whether two runners planned the same thing, compare `contentDigest`, not `planDigest`. Both must run

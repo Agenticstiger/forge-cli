@@ -1,0 +1,126 @@
+{
+  "fluidVersion": "0.7.6",
+  "kind": "DataProduct",
+  "id": "demo.trips",
+  "name": "Fahrten",
+  "description": {
+    "purpose": "Fahrten je Tag",
+    "usage": "Berichte",
+    "limitations": "Keine"
+  },
+  "domain": "mobility",
+  "tags": [
+    "one"
+  ],
+  "metadata": {
+    "layer": "Gold",
+    "createdAt": "2026-01-02T03:04:05Z",
+    "tags": [
+      "two"
+    ],
+    "owner": {
+      "team": "trips",
+      "email": "trips@example.org"
+    }
+  },
+  "exposes": [
+    {
+      "exposeId": "api",
+      "title": "Schnittstelle",
+      "kind": "api",
+      "version": "1.0.0",
+      "binding": {
+        "platform": "local",
+        "format": "http_api",
+        "location": {
+          "baseUrl": "https://api.example.org",
+          "path": "/v1/trips",
+          "region": "eu-west-1"
+        },
+        "properties": {
+          "compression": "gzip"
+        }
+      },
+      "contract": {
+        "schema": [
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ],
+        "dq": {
+          "rules": [
+            {
+              "id": "r1",
+              "type": "completeness",
+              "selector": "id",
+              "threshold": 1,
+              "operator": ">=",
+              "severity": "error",
+              "description": "Jede Zeile",
+              "tags": [
+                "q"
+              ],
+              "labels": {
+                "a": "b"
+              }
+            }
+          ],
+          "monitoring": {
+            "enabled": true,
+            "window": "P1D",
+            "owner": "trips"
+          },
+          "tags": [
+            "dqtag"
+          ],
+          "labels": {
+            "team": "x"
+          }
+        }
+      },
+      "qos": {
+        "availability": "99.5%",
+        "latencyP95": "PT1S",
+        "tags": [
+          "qostag"
+        ],
+        "labels": {
+          "tier": "1"
+        }
+      }
+    },
+    {
+      "exposeId": "lake",
+      "title": "Tabelle",
+      "kind": "table",
+      "binding": {
+        "platform": "databricks",
+        "format": "delta_table",
+        "location": {
+          "catalog": "main",
+          "schema": "trips",
+          "table": "daily"
+        }
+      },
+      "contract": {
+        "schema": [
+          {
+            "name": "id",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  ],
+  "builds": [
+    {
+      "id": "b",
+      "pattern": "embedded-logic",
+      "engine": "sql",
+      "properties": {
+        "sql": "select 1"
+      }
+    }
+  ]
+}

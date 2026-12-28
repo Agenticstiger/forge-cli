@@ -346,6 +346,26 @@ def test_strict_verify_fails_on_seeded_cleartext_and_passes_when_treated(bq, tmp
     assert run(_args(path), _LOG) == 1
 
 
+@pytest.mark.parametrize(
+    "written, code",
+    [({}, 1), ({"pattern": "embedded-logic"}, 1), ({"pattern": "hybrid-reference"}, 0)],
+    ids=["none", "embedded-logic", "hybrid-reference"],
+)
+def test_only_a_written_reference_pattern_excuses_an_empty_table(
+    bq, tmp_path, capsys, written, code
+):
+    """forge-cli may well run the dbt build that names no pattern."""
+    contract = _contract()
+    build = {"id": "summarize", "engine": "dbt-bigquery", "outputs": ["subscriptions"]}
+    contract["builds"] = [{**build, **written}]
+    path = _write(tmp_path, contract)
+    bq([])
+    assert run(_args(path), _LOG) == code
+    printed = " ".join(capsys.readouterr().out.split())
+    assert "BigQuery counted 0 rows" in printed
+    assert ("not gated" in printed) == (code == 0)
+
+
 def test_a_table_that_reports_no_row_count_is_rendered_not_a_crash(tmp_path, capsys):
     """0.16.5 formatted ``numRows`` with ``:,``, and the emulator leaves it None."""
     path = _write(tmp_path, _contract())

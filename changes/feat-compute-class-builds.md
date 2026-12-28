@@ -9,7 +9,9 @@
   An apply of a bundle reads the bundle's policy, and an apply of a saved plan runs on what the
   plan records. An apply of a saved plan for another environment is refused.
 - `fluid apply --warehouse NAME` runs the builds on that warehouse. A class's statement timeout
-  still applies to it.
+  still applies to it. For a build that names no class it also decides where the default class has
+  no warehouse for the environment, and where the contract's warehouse is no plain name. A saved
+  plan that was made without such an environment records no class, so no timeout is set for it.
 
 ### Changed
 
@@ -19,8 +21,10 @@
 - A `resources.warehouse` or `binding.properties.warehouse` has to be one the policy lists for
   the environment.
 - A build that names a `computeClass` with no policy file, and a plan that records no warehouse
-  for a class, are refused.
-- A plan made where the policy cannot answer says so, and an apply of it is refused.
+  for a class, are refused. A plan made by 0.55.0 or earlier is not: it runs as it did, without
+  the class, and a warning says so.
+- A plan made where the policy cannot answer says so, and an apply of it is refused, unless only
+  the environment was missing, no build names a class and `--warehouse` is given.
 - A plan records the class's queued statement timeout too (`statementQueuedTimeoutSeconds`).
 - A plan records no statement timeout for a dbt build (`statementTimeoutSeconds: null`), since
   no run of one sets it, and `fluid compute resolve` says so. It records a row per build: a
@@ -34,6 +38,13 @@
 
 ### Upgrade notes
 
+- `fluid apply` reads a `fluid.compute.yaml` in the workspace for each Snowflake build now, also
+  where the contract names no class. The file has to be valid. A build that gets the default class
+  needs an environment the class has a warehouse for: pass `--env`, set `defaultEnvironment` in
+  the file, or pass `--warehouse`.
+- With a policy file, a `binding.location.warehouse` that Snowflake takes only in quotes, such as
+  `loans-wh`, is refused. Use a name of letters, digits, `_` and `$`, name a compute class, or
+  pass `--warehouse`.
 - Add `snowflake.defaultClass` to `fluid.compute.yaml`: without it a build that names nothing
   runs on `COMPUTE_WH`.
 - dbt applies no statement timeout of a class. Set one on the warehouse or on the user.
