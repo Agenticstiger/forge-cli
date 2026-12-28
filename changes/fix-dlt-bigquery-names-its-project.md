@@ -35,7 +35,9 @@
   when you do not need it any more:
   - dlt: a new `properties.dlt.dataset_name`.
   - Meltano: another `binding.location.dataset` for the platform `bigquery`, another `dataset` in
-    `properties.meltano.target_config` for `gcp`.
+    `properties.meltano.target_config` for `gcp`. If the build loads incrementally, first remove
+    `.fluid/runs/<product>/<build>/cursors/`: Meltano goes on from the position kept there, and only
+    newer rows would arrive in the new dataset. Check the rows there before you delete the old one.
 
   To keep the old place, set `DESTINATION__BIGQUERY__LOCATION` for dlt, or `location` in
   `properties.meltano.target_config`, which wins now over `BIGQUERY_LOCATION`. For a dlt destination

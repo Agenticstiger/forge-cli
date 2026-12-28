@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 import uuid
@@ -103,6 +104,7 @@ from .._landed_files import landed_files
 from . import _glue_partitions
 
 if TYPE_CHECKING:
+    from fluid_build.api.state import Cursor
     from fluid_build.iac.providers.aws_layout import GlueLayout
 
     from .._masking import LandingMasker
@@ -2593,25 +2595,25 @@ def _cursor_comparison(field_sql: str, value: Any, column_type: Optional[str]) -
     return f"{field_sql} > {literal}"
 
 
-def _persist_cursor_after_run(
+def _cursor_after_run(
     ctx: RunContext,
     stream: str,
     out_path: str,
     sink_format: str,
     landed_max: Any = None,
-) -> bool:
-    """After a successful incremental run, advance the cursor to the
-    MAX value we just landed. Returns True if the cursor advanced.
+) -> Optional["Cursor"]:
+    """The position after an incremental run: the MAX cursor value of the rows it
+    landed, or None when there is none to save. The caller saves it.
 
     Reads the destination file (parquet/csv/json) directly via duckdb
     so we don't have to round-trip through the upstream source again.
-    No-op when mode != incremental.
+    None when mode != incremental.
     """
     if ctx.source.mode not in _INCREMENTAL_MODES:
-        return False
+        return None
     cursor_field = ctx.source.cursor_field
     if not cursor_field:
-        return False
+        return None
     cursor_field_safe = validate_ident(cursor_field)
 
     import duckdb
@@ -2626,7 +2628,7 @@ def _persist_cursor_after_run(
     elif fmt in ("json", "ndjson"):
         reader = "read_json_auto"
     else:
-        return False  # unsupported sink for cursor read-back
+        return None  # unsupported sink for cursor read-back
 
     if landed_max is not None:
         # Rows split off to the late-events file are not in the main file, but they are
@@ -2641,17 +2643,54 @@ def _persist_cursor_after_run(
             con.close()
         new_value = row[0] if row is not None else None
     if new_value is None:
-        return False
-    ctx.state_store.set_cursor(
-        ctx.product_id,
-        ctx.build_id,
-        Cursor(
-            stream=stream,
-            value=_canonical_cursor_text(new_value),
-            updated_at=utc_now_iso(),
-        ),
+        return None
+    return Cursor(
+        stream=stream,
+        value=_canonical_cursor_text(new_value),
+        updated_at=utc_now_iso(),
     )
+
+
+def _save_cursor(ctx: RunContext, cursor: Optional["Cursor"]) -> bool:
+    """Save the position a run reached; False when there is none."""
+    if cursor is None:
+        return False
+    ctx.state_store.set_cursor(ctx.product_id, ctx.build_id, cursor)
     return True
+
+
+def _loaded_into_bigquery(
+    ctx: RunContext,
+    result: StreamResult,
+    staged: str,
+    target: Dict[str, Any],
+    sink_format: str,
+    cursor: Optional["Cursor"],
+) -> Tuple[StreamResult, Dict[str, Any]]:
+    """Load the ``staged`` file of a stream into its table, then save ``cursor``, its position.
+    Returns the stream's result, failed when either did not work, and the facts of the load."""
+    from .._bigquery_load import load_file
+
+    try:
+        load = load_file(
+            staged,
+            target,
+            mode=_mode_name(ctx),
+            sink_format=sink_format,
+            expected_rows=_count_file_rows(staged, sink_format),
+            logger=LOG,
+        )
+    except Exception as exc:  # noqa: BLE001
+        error = f"bigquery load: {type(exc).__name__}: {exc}"
+        return dataclasses.replace(result, state=RunState.FAILED, error=error), {}
+    try:
+        return dataclasses.replace(result, cursor_advanced=_save_cursor(ctx, cursor)), load
+    except Exception as exc:  # noqa: BLE001
+        error = (
+            "the rows are in the table, but the position of the build could not be saved, so the "
+            f"next run would load them again: {type(exc).__name__}: {exc}"
+        )
+        return dataclasses.replace(result, state=RunState.FAILED, error=error), load
 
 
 def _check_dlq_rows_distort(
@@ -2833,6 +2872,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         _late_split_plan(ctx) if ctx.source.mode is AcquisitionMode.INCREMENTAL_APPEND else None
     )
     appended_late: Dict[str, Dict[str, int]] = {}
+    # A position moves only when the rows are where the expose is: for BigQuery that is after the
+    # load. It is read before it, while the late rows are still in the file.
+    cursors_after_load: Dict[str, Optional["Cursor"]] = {}
 
     try:
         con = secure_duckdb_connect(
@@ -3023,17 +3065,18 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         bad_records_for_stream = len(bad_rows)
                         dlq_total_records += bad_records_for_stream
 
-                # Persist cursor for next run (no-op for full refresh).
-                cursor_advanced = _persist_cursor_after_run(
+                # Persist cursor for next run (none for full refresh).
+                cursor = _cursor_after_run(
                     ctx, stream, out_path, sink_format, append_info.get("cursor_max")
                 )
+                cursors_after_load[stream] = cursor
                 stream_results.append(
                     StreamResult(
                         name=stream,
                         state=RunState.SUCCEEDED,
                         records=int(n),
                         duration_seconds=time.time() - t_stream,
-                        cursor_advanced=cursor_advanced,
+                        cursor_advanced=bq_target is None and _save_cursor(ctx, cursor),
                     )
                 )
                 if bad_records_for_stream:
@@ -3128,28 +3171,14 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # failed or short load fails the stream, and so the run and the apply.
     bigquery_load: Dict[str, Any] = {}
     if bq_target is not None and failures == 0 and stream_results:
-        from .._bigquery_load import load_file
-
         for i, sr in enumerate(stream_results):
             if sr.state is not RunState.SUCCEEDED:
                 continue
             staged = _resolve_destination_path(ctx, sr.name, sink_format, out_dir)
-            try:
-                bigquery_load = load_file(
-                    staged,
-                    bq_target,
-                    mode=_mode_name(ctx),
-                    sink_format=sink_format,
-                    expected_rows=_count_file_rows(staged, sink_format),
-                    logger=LOG,
-                )
-            except Exception as exc:  # noqa: BLE001
-                failures += 1
-                stream_results[i] = dataclasses.replace(
-                    sr,
-                    state=RunState.FAILED,
-                    error=f"bigquery load: {type(exc).__name__}: {exc}",
-                )
+            stream_results[i], bigquery_load = _loaded_into_bigquery(
+                ctx, sr, staged, bq_target, sink_format, cursors_after_load.get(sr.name)
+            )
+            failures += stream_results[i].state is RunState.FAILED
 
     # Databricks: the file is on local disk now; upload it and load the table. After the
     # late-arrival split, so the rows loaded are the rows that stayed. A failed or short load
@@ -3765,14 +3794,47 @@ def _binding_and_location(ctx: RunContext) -> Tuple[Dict[str, Any], Dict[str, An
 
 def _refused_destination(ctx: RunContext, streams: List[str]) -> str:
     """Why this build would leave its rows on this machine though its expose is bound to a
-    cloud, else ``""``. BigQuery and Databricks have a load of their own, which refuses what it
-    cannot take."""
+    cloud, or would replace the object it appends to, else ``""``. BigQuery and Databricks have a
+    load of their own, which refuses what it cannot take."""
     from .._acquisition_common import landed_exposes
-    from .._acquisition_destination import refused_destination
+    from .._acquisition_destination import new_place, refused_destination
 
     if _bigquery_target(ctx) is not None or _is_databricks_binding(ctx):
         return ""
-    return refused_destination(landed_exposes(ctx, "duckdb"), len(streams))
+    reason = refused_destination(landed_exposes(ctx, "duckdb"), len(streams))
+    if reason and ctx.source.mode in _INCREMENTAL_MODES:
+        return f"{reason} {new_place(ctx.product_id, ctx.build_id)}"
+    return reason or _refused_append(ctx, streams[0])
+
+
+def _refused_append(ctx: RunContext, stream: str) -> str:
+    """Why this run would leave only its new rows in an object that an earlier run of the build
+    wrote, else ``""``. Told from the position and the run records: nothing is asked of the
+    store. Without a position the run reads every row, and may replace the object."""
+    if (
+        ctx.source.mode is not AcquisitionMode.INCREMENTAL_APPEND
+        or _binding_destination_uri(ctx) is None
+        or _partition_columns(ctx)
+        or ctx.state_store.get_cursor(ctx.product_id, ctx.build_id, stream) is None
+    ):
+        return ""
+    from fluid_build.observability.secret_redactor import redact_value
+
+    from .._acquisition_destination import refused_append, run_that_wrote
+    from .._late_arrival import extract_late_arrival_policy
+
+    sink_format = (ctx.sink.format or "parquet").lower()
+    path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir))
+    uri = str(redact_value(path))  # as the store keeps it in the records
+    records = ctx.state_store.list_runs(ctx.product_id, ctx.build_id, limit=sys.maxsize)
+    run_id = run_that_wrote(records, stream, uri)
+    if not run_id:
+        return ""
+    # What _refused_partitioned_destination would refuse is no way on.
+    late = (extract_late_arrival_policy(contract_or_source=ctx.source) or {}).get("enabled")
+    can = not late and sink_format in ("parquet", "csv")
+    folder = f".fluid/runs/{ctx.product_id}/{ctx.build_id}/" if can else ""
+    return refused_append(_build_expose(ctx) or {}, uri, run_id, partitions=folder)
 
 
 def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str:
@@ -4113,6 +4175,7 @@ def execute_duckdb_build(
     # Persist the run record so status/replay can find it. The typed
     # PartialFailureError is raised AFTER persistence so the on-disk
     # audit trail is intact even when the CLI surfaces a Panel.
+    landed = (result.facets.get("landed") or {}).get("destinations") or {}
     duckdb_record = {
         "run_id": result.run_id,
         "state": result.state.value,
@@ -4126,6 +4189,9 @@ def execute_duckdb_build(
                 "records": s.records,
                 "duration_seconds": s.duration_seconds,
                 "error": s.error,
+                # Again beside the name: redaction masks a value whose key, here the stream's
+                # name, looks like a credential's (``facets.landed.destinations``: ``authors``).
+                "destination": landed.get(s.name),
             }
             for s in result.streams
         ],
