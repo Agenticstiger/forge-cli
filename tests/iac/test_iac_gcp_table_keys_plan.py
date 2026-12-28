@@ -17,6 +17,7 @@ Skipped unless ``tofu`` is on PATH; ``tofu init`` needs the registry or a provid
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 from pathlib import Path
@@ -28,6 +29,7 @@ from fluid_build.cli import _apply_same_objects as same
 from fluid_build.cli import generate_iac
 from fluid_build.cli._apply_opentofu_engine import _adopt_existing, _data_loss_blocked
 from fluid_build.iac import get_iac_plugin, runner
+from fluid_build.iac.providers.gcp_addresses import DATASET_MEMBER, TABLE_MEMBER
 from fluid_build.iac.same_objects import SameObjects
 
 from .test_iac_gcp_governance_plan import (  # noqa: F401 - fake and tofu_env are fixtures
@@ -220,6 +222,63 @@ def test_a_filter_that_only_the_live_table_has_stays_on_it(
     assert _destroyed(again) == [], again["summary"]
     _apply(tmp_path, tofu_env)
     assert _deletes(fake, "adults") == [] and _policies(fake, "adults") == rules
+
+
+ELSEWHERE = "fluid-archive"
+
+
+def _in_projects(*projects: str, scoped: bool) -> Dict[str, Any]:
+    """``adults.loans`` in each project, with the readers on the dataset, or on that table alone."""
+    contract = _contract(*(["adults"] * len(projects)), governed=False)
+    for number, (exposure, project) in enumerate(zip(contract["exposes"], projects, strict=True)):
+        exposure["exposeId"] = f"loans_{number}"
+        exposure["binding"]["location"]["project"] = project
+    if scoped:
+        contract["accessPolicy"]["grants"][0]["resources"] = [
+            f"$.exposes[?(@.exposeId=='{exposure['exposeId']}')]"
+            for exposure in contract["exposes"]
+        ]
+        for exposure in copy.deepcopy(contract["exposes"]):
+            exposure["exposeId"] = exposure["exposeId"].replace("loans", "fines")
+            exposure["binding"]["location"]["table"] = "fines"
+            contract["exposes"].append(exposure)
+    return contract
+
+
+def _readers(fake: Any, project: str, scoped: bool) -> bool:  # noqa: F811
+    """Whether the readers have ``adults``, or its table ``loans``, in ``project`` now."""
+    if scoped:
+        return READERS in json.dumps(fake.table_iam.get((project, "adults", "loans")))
+    return READERS.split(":")[1] in json.dumps(fake.datasets[(project, "adults")]["access"])
+
+
+@pytest.mark.parametrize("scoped", [False, True], ids=["dataset", "table"])
+def test_the_readers_of_a_table_in_two_projects_keep_both(
+    tmp_path,
+    fake,
+    tofu_env,
+    scoped,  # noqa: F811
+):
+    kind = TABLE_MEMBER if scoped else DATASET_MEMBER
+    fake.datasets[(ELSEWHERE, "adults")] = {"access": [], "location": "europe-west1", "etag": "e"}
+    _live(_in_projects(PROJECT, scoped=scoped), tmp_path, fake, tofu_env)
+    (old,) = [a for a in runner.tofu_state_list(str(tmp_path), env=tofu_env) if a.startswith(kind)]
+    assert _readers(fake, PROJECT, scoped)
+
+    contract = _in_projects(PROJECT, ELSEWHERE, scoped=scoped)
+    first, pairs, again = _followed(contract, tmp_path, fake, tofu_env)
+    assert old in _destroyed(first) and "fluid_fake" in pairs.moved[old]
+    assert _destroyed(again) == [], again["summary"]
+
+    _apply(tmp_path, tofu_env)
+    assert _readers(fake, PROJECT, scoped) and _readers(fake, ELSEWHERE, scoped)
+    _write(contract, tmp_path, fake.endpoint)
+    assert _plan(tmp_path, tofu_env)["summary"] == {"add": 0, "change": 0, "remove": 0}
+
+    _first, back, _again = _followed(_in_projects(PROJECT, scoped=scoped), tmp_path, fake, tofu_env)
+    assert old in back.moved.values()
+    _apply(tmp_path, tofu_env)
+    assert _readers(fake, PROJECT, scoped)
 
 
 def _filtered(contract: Dict[str, Any], names: Any) -> Dict[str, Any]:

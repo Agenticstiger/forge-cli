@@ -17,6 +17,8 @@ import pytest
 from fluid_build.cli import _diff_state
 from fluid_build.cli._common import CLIError
 from fluid_build.iac import get_iac_plugin, runner
+from fluid_build.iac.base import UnsupportedBindingError
+from fluid_build.iac.governance_validation import validate_governance
 from fluid_build.iac.module import build_module
 from fluid_build.iac.providers import aws_identity, aws_maintained
 from fluid_build.spark.compiler import CONTRACT_SQL_ALLOWLIST_ENV
@@ -237,7 +239,8 @@ class TestEmit:
         assert list(document["data"]["aws_glue_catalog_table"]) == [TABLE]
 
     @pytest.mark.parametrize(
-        "change", ["local", "a build writes it", "a build names no output", "no runtime"]
+        "change",
+        ["local", "a build writes it", "a build names no output", "it names a model", "no runtime"],
     )
     def test_any_other_table_is_as_before(self, change: str) -> None:
         expose = _expose()
@@ -248,6 +251,8 @@ class TestEmit:
             contract["builds"] = [{"id": "load", "engine": "dbt", "outputs": ["beds"]}]
         elif change == "a build names no output":
             contract["builds"] = [{"id": "load", "engine": "dbt"}]
+        elif change == "it names a model":
+            contract["builds"] = [{"id": "load", "engine": "dbt", "outputs": ["stg_beds"]}]
         else:
             del expose["iceberg"]
         plugin = get_iac_plugin("aws")
@@ -256,6 +261,26 @@ class TestEmit:
         assert plugin.emit_removed(contract) == []
         if change != "local":  # a local runtime is not a Glue table's: emit refuses it
             assert set(CONTAINERS) <= set(_declared({"resource": plugin.emit(contract)}))
+
+    @pytest.mark.parametrize("outputs", [None, [], ["stg_beds"]])
+    def test_a_build_that_names_no_expose_is_said(self, outputs: Any) -> None:
+        """It may write the table: a dbt model's name does not say which one it is."""
+        build = {"id": "load", "engine": "dbt", "outputs": outputs}
+        paths = _expose("paths", maintained=False)
+        other = {"id": "lay", "engine": "dbt", "outputs": ["paths", "stg_paths"]}
+        contract = _contract(_expose(encryption=True), paths, builds=[build, other])
+
+        assert not aws_maintained.unmanaged(contract)
+        [note] = aws_maintained.silent_build_notes(contract)
+        assert "build load names no expose in its outputs" in note and "expose beds" in note
+
+    def test_builds_that_name_other_exposes_do_not_write_it(self) -> None:
+        paths = _expose("paths", maintained=False, database="lanes", bucket="lanes-lake")
+        build = {"id": "lay", "engine": "dbt", "outputs": ["paths", "stg_paths"]}
+        contract = _contract(_expose(), paths, builds=[build])
+
+        assert set(aws_maintained.unmanaged(contract).tables) == {TABLE}
+        assert aws_maintained.silent_build_notes(contract) == []
 
 
 class TestImports:
@@ -367,8 +392,32 @@ class TestFluidDiff:
 
 
 class TestNamesThatFoldAlike:
-    def test_two_buckets_of_tables_forge_only_maintains_are_no_pair(self):
-        """The module writes neither."""
-        beds, paths = _expose("beds", bucket="garden-lake"), _expose("paths", bucket="garden.lake")
-        declared = _declared(_module(_contract(beds, paths)))
-        assert not [address for address in declared if address.startswith("aws_s3_bucket.")]
+    @pytest.mark.parametrize("swapped", [False, True], ids=["as written", "swapped"])
+    @pytest.mark.parametrize("maintained", [False, True], ids=["ours", "maintained too"])
+    def test_another_teams_bucket_is_never_taken_for_one_beside_it(
+        self, maintained: bool, swapped: bool
+    ) -> None:
+        """The team's bucket was managed, with ``force_destroy``, or the policy written for one
+        of two looked-up buckets landed on the other."""
+        beds = _expose("beds", bucket="garden-lake")
+        paths = _expose("paths", bucket="garden.lake", maintained=maintained)
+        contract = _contract(*((paths, beds) if swapped else (beds, paths)))
+
+        with pytest.raises(UnsupportedBindingError) as refused:
+            get_iac_plugin("aws").emit(contract)
+        said = str(refused.value)
+        assert refused.value.kind == "aws-name-collision"
+        assert "garden-lake" in said and "garden.lake" in said and BUCKET in said
+        errors, _warnings = validate_governance(contract)
+        assert [error for error in errors if said in error]
+
+    def test_a_table_beside_one_of_ours(self) -> None:
+        beds = _expose("beds_x", bucket="team-lake")
+        ours = _expose("beds-x", maintained=False)
+        with pytest.raises(UnsupportedBindingError, match="Glue tables"):
+            get_iac_plugin("aws").emit(_contract(beds, ours))
+
+    def test_one_bucket_and_database_of_both_is_no_pair(self) -> None:
+        contract = _contract(_expose(), _expose("paths"), _expose("lanes", maintained=False))
+        declared = _declared(_module(contract))
+        assert f"aws_s3_bucket.{BUCKET}" in declared

@@ -138,9 +138,13 @@ def _writes(contract: Dict[str, Any], plan: Any) -> List[Any]:
 
 class TestTwoExposes:
     @pytest.mark.parametrize(
-        "change", [{"path": "other/"}, {"database": "gar", "table": "den_beds"}]
+        "change, kind",
+        [
+            ({"path": "other/"}, "maintained-table-twice"),
+            ({"database": "gar", "table": "den_beds"}, "aws-name-collision"),
+        ],
     )
-    def test_of_one_lookup_at_two_places_are_refused(self, change) -> None:
+    def test_of_one_lookup_at_two_places_are_refused(self, change, kind) -> None:
         second = _expose()
         second["exposeId"] = "again"
         second["binding"]["location"].update(change)
@@ -151,7 +155,7 @@ class TestTwoExposes:
         with pytest.raises(UnsupportedBindingError) as raised:
             get_iac_plugin("aws").emit(_contract(first, second))
 
-        assert raised.value.kind == "maintained-table-twice"
+        assert raised.value.kind == kind
 
     def test_of_one_table_at_one_place_pass(self) -> None:
         second = _expose()

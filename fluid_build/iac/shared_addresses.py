@@ -9,7 +9,9 @@ or ``RAW-LOANS`` and ``RAW_LOANS``, are one address and the module holds one of 
 other one is live, its table is replaced, or renamed. The emitters of Snowflake, AWS and Google
 Cloud refuse such a pair, as the Databricks one does, and ``fluid validate`` gives the same refusal. Two
 exposes on the same object are no pair. BigQuery tables have addresses of their own
-(``providers/gcp_addresses.py``), and what the module only looks up is not compared.
+(``providers/gcp_addresses.py``), and a container that the module only refers to is not compared.
+A table that forge only maintains is: its lookups have the same names, and a bucket or database
+that shares one with another expose's would be taken for that one, and managed.
 """
 
 from __future__ import annotations
@@ -74,13 +76,8 @@ def _snowflake(one: _Expose) -> Iterator[_Claim]:
 
 
 def _aws(one: _Expose) -> Iterator[_Claim]:
-    from ..streaming.compiler import managed_lane_enabled
-    from .providers import aws, aws_maintained
+    from .providers import aws
 
-    if managed_lane_enabled(one.contract) and aws_maintained._maintained_only(
-        one.contract, one.exposure
-    ):
-        return  # forge only maintains the table: the module writes nothing for it
     loc = one.loc
     database, table = loc.get("database"), loc.get("table")
     if database and aws._glue_cataloged(one.binding, one.binding.get("format") or "parquet"):

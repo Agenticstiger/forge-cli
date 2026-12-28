@@ -2,8 +2,9 @@
 
 - **forge no longer manages a table it only maintains:** one whose expose names a `runtime`
   other than `local` in `iceberg.maintenance`, and that no build of the contract writes. A build
-  that lists the expose in `outputs` keeps it managed, and so does a build that names no outputs,
-  since it may write the table (a note says so). The table's S3 bucket (with
+  that lists the expose in `outputs` keeps it managed, and so does a build whose `outputs` name no
+  expose of the contract (none at all, or a dbt model), since it may write the table (a note says
+  so). The table's S3 bucket (with
   `force_destroy`), Glue database and Glue table are now looked up, not declared, and forge
   writes no lifecycle rule, default encryption or KMS key for that bucket. The Lake Formation
   grants, tags and filters of the contract are still written. A bucket or database that another

@@ -4,13 +4,21 @@
   for both, and the last one in the contract won: the other table was missing. The same goes for
   names in one dataset that differ only in `-` and `_`, and for the row access policies of such
   tables: each table gets its own.
+- **The readers of one dataset name in two projects are all granted.** When a contract has a dataset,
+  or a table, of the same name in two projects, the module held one access member for both, so the
+  readers of one of them got no access. Each project gets its own.
 
 ### Upgrade notes
 
 - Tables whose names meet like this have a new address in the OpenTofu state, with the dataset in it,
-  and so have their row access policies and partition triggers. All other addresses are unchanged.
+  and so have their row access policies and partition triggers. No other table has a new address.
   `fluid apply` reads in its plan which table the state holds and moves it with all that belongs to
   it. It does the same when a second table of the name joins the contract later, or leaves it.
+- The access members of a dataset, or a table, that has one name in two projects have a new address
+  too, with the project in it. `fluid apply` moves the one that the state holds, so its readers keep
+  their access, and grants the one that was missing: look at the grants of both exposes before you
+  apply. In a shared pool, such a member named no project and was made in the provider's. It names
+  the expose's project now.
 - The table that was missing is created. If it exists in BigQuery already, `fluid apply` adopts it,
   and gives it the row access policies of the contract, which it did not have: look who could read it.
   A table that the contract partitions, or that has a decimal with a precision, is adopted only if
@@ -24,8 +32,9 @@
 - When one of two such tables leaves the contract, the other one's address changes back, and
   `fluid generate iac` cannot know that: a plain `tofu apply` of the new module then plans to destroy
   the table that stays. Use `fluid apply`, or first move that table, its `terraform_data` with
-  `_partitioning` in the name and its row access policies to the addresses in the new module. An
-  unattended pipeline needs this before it runs.
+  `_partitioning` in the name, its row access policies and its access members to the addresses in
+  the new module. The same goes for the access members when a dataset name is left in only one of
+  two projects. An unattended pipeline needs this before it runs.
 - Upgrade every runner that shares a state together, and make saved plans again: an earlier version
   does not know the new addresses.
 - Two tables that differ only in their `project` need `project` on both exposes, and a dataset that

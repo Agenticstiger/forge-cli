@@ -1823,9 +1823,11 @@ class GcpIacPlugin:
         return names.by_hand(resources.get(gcp_addresses.TRIGGER) or {}) if names else []
 
     def standalone_forgotten(self, contract: Mapping[str, Any]) -> List[str]:
-        """The same addresses, for the module to forget (``BigQueryNames.met``)."""
-        names, _resources = self._met(contract)
-        return names.met() if names else []
+        """The same addresses, and those of access members, for the module to forget
+        (``BigQueryNames.met``)."""
+        names, resources = self._met(contract)
+        declared = {f"{kind}.{name}" for kind, named in resources.items() for name in named}
+        return [address for address in names.met() if address not in declared] if names else []
 
     def _met(
         self, contract: Mapping[str, Any]
@@ -2586,6 +2588,7 @@ def _emit_dataset_iam(
     cid: str,
     dataset: str,
     loc: Mapping[str, Any],
+    names: BigQueryNames,
 ) -> None:
     """One non-authoritative ``google_bigquery_dataset_iam_member`` per role and member.
 
@@ -2596,15 +2599,21 @@ def _emit_dataset_iam(
     and its principal is the binding's mapped identity (``iac/principals.py``). The
     provider names the caveat: dataset IAM resources rewrite the access list without
     authorized-view entries, which forge-cli does not emit.
+
+    The key holds the project only where the contract has a dataset of this name in two.
     """
+    project = loc.get("project") or ""
     for role, grant in role_grants(grants, _BQ_TABLE_IAM_ROLES):
         member = _gcs_member(grant)
         body: Dict[str, Any] = {"dataset_id": ds_ref, "role": role, "member": member}
-        if loc.get("project"):
-            body["project"] = loc["project"]
-        resources.setdefault("google_bigquery_dataset_iam_member", {})[
-            _iam_key(f"{cid}_{dataset}_{role}", member, role=role)
-        ] = body
+        if project:
+            body["project"] = project
+        key = _iam_key(f"{cid}_{dataset}_{role}", member, role=role)
+        if names.in_two_projects(dataset):
+            names.member_left(f"{gcp_addresses.DATASET_MEMBER}.{key}")
+            stem = f"{cid}_{project}_{dataset}_{role}"
+            key = _iam_key(stem, member, role=f"{project}\n{role}")
+        resources.setdefault(gcp_addresses.DATASET_MEMBER, {})[key] = body
 
 
 @dataclass(frozen=True)
@@ -2620,7 +2629,12 @@ class _TableRef:
 
 
 def _emit_table_iam(
-    resources: Dict[str, Any], grants: Sequence[AccessGrant], ref: _TableRef, *, owned: bool
+    resources: Dict[str, Any],
+    grants: Sequence[AccessGrant],
+    ref: _TableRef,
+    names: BigQueryNames,
+    *,
+    owned: bool,
 ) -> None:
     """One non-authoritative ``google_bigquery_table_iam_member`` per role and member.
 
@@ -2633,8 +2647,10 @@ def _emit_table_iam(
     keep one grant each), the hash covering the dataset and the table too, since dataset
     ``a_b`` with table ``c`` and dataset ``a`` with table ``b_c`` fold to one name. They
     name the binding's ``project``. The shared pool's members keep the key and the lack of
-    a project they were applied with.
+    a project they were applied with. Where the contract has a table of this name in two
+    projects, the key and the member hold the project, in a pool too.
     """
+    apart = names.in_two_projects(ref.dataset, ref.table)
     for role, grant in role_grants(grants, _BQ_TABLE_IAM_ROLES):
         member = _gcs_member(grant)
         body: Dict[str, Any] = {
@@ -2645,13 +2661,16 @@ def _emit_table_iam(
             "lifecycle": _replaced_with_table(ref.tbl_name),
         }
         stem = f"{ref.cid}_{ref.dataset}_{ref.table}_{role}"
-        if owned:
-            key = _iam_key(stem, member, role=f"{ref.dataset}\n{ref.table}\n{role}")
-            if ref.project:
-                body["project"] = ref.project
-        else:
-            key = safe_ident(f"{stem}_{member}")
-        resources.setdefault("google_bigquery_table_iam_member", {})[key] = body
+        scope = f"{ref.dataset}\n{ref.table}\n{role}"
+        key = _iam_key(stem, member, role=scope) if owned else safe_ident(f"{stem}_{member}")
+        if ref.project and (owned or apart):
+            body["project"] = ref.project
+        if apart:
+            names.member_left(f"{gcp_addresses.TABLE_MEMBER}.{key}")
+            project = ref.project or ""
+            stem = f"{ref.cid}_{project}_{ref.dataset}_{ref.table}_{role}"
+            key = _iam_key(stem, member, role=f"{project}\n{scope}")
+        resources.setdefault(gcp_addresses.TABLE_MEMBER, {})[key] = body
 
 
 def _emit_bigquery(
@@ -2709,7 +2728,7 @@ def _emit_bigquery(
             existing.setdefault("default_encryption_configuration", {"kms_key_name": kms_key})
             existing.setdefault("depends_on", list(kms_deps))
         ds_ref = tofu_ref(f"google_bigquery_dataset.{ds_name}.dataset_id")
-        _emit_dataset_iam(resources, grants.dataset, ds_ref, cid, dataset, loc)
+        _emit_dataset_iam(resources, grants.dataset, ds_ref, cid, dataset, loc, names)
 
     body: Dict[str, Any] = {
         "dataset_id": ds_ref,
@@ -2745,7 +2764,8 @@ def _emit_bigquery(
     # grants move to table level"). An owned dataset has them too, for a grant that names
     # only some of its exposes. The shared pool's members keep the key they were applied
     # with and name no project: changing either would replace every member already applied.
-    _emit_table_iam(resources, grants.table, table_ref, owned=not placement.dataset_referenced)
+    owned = not placement.dataset_referenced
+    _emit_table_iam(resources, grants.table, table_ref, names, owned=owned)
 
     # Cross-project access needs no new schema fields: declare the consumer
     # in ``accessPolicy.grants[]`` as
