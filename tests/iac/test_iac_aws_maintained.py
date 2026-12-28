@@ -364,3 +364,11 @@ class TestFluidDiff:
         error = raised.value.context["error"]
         assert "Glue table garden.beds does not exist" in error
         assert "EntityNotFoundException" not in error and "123456789012" not in error
+
+
+class TestNamesThatFoldAlike:
+    def test_two_buckets_of_tables_forge_only_maintains_are_no_pair(self):
+        """The module writes neither."""
+        beds, paths = _expose("beds", bucket="garden-lake"), _expose("paths", bucket="garden.lake")
+        declared = _declared(_module(_contract(beds, paths)))
+        assert not [address for address in declared if address.startswith("aws_s3_bucket.")]

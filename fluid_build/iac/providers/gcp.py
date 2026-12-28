@@ -75,6 +75,7 @@ from ..provider_match import is_cloud, names_another_platform
 from ..published_texts import published_texts, refuse_labels
 from ..row_access import row_filters_for
 from ..same_objects import SameObjects
+from ..shared_addresses import refuse_shared_addresses
 from ..table_layout import KnownLayout, ReplacedLayout
 from ..versions import required_providers
 from . import gcp_addresses, gcp_columns, gcp_layout_trigger
@@ -1706,6 +1707,7 @@ class GcpIacPlugin:
         _gov.refuse_mixed_dataset_encryption(contract)
         _gov.refuse_shared_policy_tags(contract)
         sharing = _placeable_containers(contract, cid)
+        refuse_shared_addresses(contract, "gcp")
 
         for index, exposure in enumerate(contract.get("exposes") or []):
             binding = exposure.get("binding") or {}

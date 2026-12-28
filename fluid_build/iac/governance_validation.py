@@ -74,6 +74,23 @@ def _lf_shared_place_errors(contract: Mapping[str, Any]) -> List[str]:
     return []
 
 
+def _shared_address_errors(contract: Mapping[str, Any]) -> List[str]:
+    """Two objects of the contract that would share an OpenTofu address, which the emitters of
+    ``shared_addresses.CLOUDS`` refuse. A packaging block that cannot be read has its own finding.
+    """
+    from .packaging import PackagingError
+    from .shared_addresses import CLOUDS, shared_address_refusals
+
+    try:
+        return [
+            _message(refusal)
+            for cloud in CLOUDS
+            for refusal in shared_address_refusals(contract, cloud)
+        ]
+    except PackagingError:
+        return []
+
+
 def aws_plan_errors(contract: Mapping[str, Any]) -> List[str]:
     """The AWS planner's ops the OpenTofu engine does not create yet
     (``refuse_unemitted_ops``), from the planner itself, so ``fluid validate`` refuses
@@ -344,6 +361,7 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     warnings.extend(_gcp.view_grant_warnings(contract))
     errors.extend(_lf_tag_definition_errors(contract))
     errors.extend(_lf_shared_place_errors(contract))
+    errors.extend(_shared_address_errors(contract))
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue

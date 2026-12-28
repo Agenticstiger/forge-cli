@@ -18,6 +18,7 @@ from typing import Any, Dict, List
 import pytest
 
 from fluid_build.iac import get_iac_plugin
+from fluid_build.iac.base import UnsupportedBindingError
 from fluid_build.iac.module import render_tofu_json
 from fluid_build.iac.providers import snowflake_quality as sq
 from fluid_build.iac.providers.snowflake import SnowflakeIacPlugin
@@ -608,19 +609,17 @@ def test_two_exposes_of_one_table_share_one_set() -> None:
     assert len(resources["terraform_data"]) == 1
 
 
-def test_two_tables_that_fold_to_one_key_get_none_on_the_one_not_written() -> None:
-    """``LO-ANS`` and ``LO_ANS`` fold to one resource key, and the module writes one of them:
-    the other gets no data metric function step."""
+def test_two_tables_that_fold_to_one_key_are_refused() -> None:
+    """``LO-ANS`` and ``LO_ANS`` fold to one resource key: the module held one of them, and the
+    other had no data metric function step."""
     contract = _contract(_rule("completeness", "MEMBER_ID"))
     contract["exposes"][0]["binding"]["location"]["table"] = "LO-ANS"
     second = copy.deepcopy(contract["exposes"][0])
     second["exposeId"] = "loans_underscore"
     second["binding"]["location"]["table"] = "LO_ANS"
     contract["exposes"].append(second)
-    resources = _emit(contract)
-    (written,) = resources["snowflake_table"].values()
-    adds = _adds(resources)
-    assert all(f'"LENDING"."{written["name"]}"' in add for add in adds) and adds
+    with pytest.raises(UnsupportedBindingError, match="LO-ANS and .*LO_ANS both resolve"):
+        _emit(contract)
 
 
 def test_masks_and_row_filters_are_named_beside_the_checks() -> None:

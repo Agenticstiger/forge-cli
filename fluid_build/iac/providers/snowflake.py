@@ -68,6 +68,7 @@ from ..naming import safe_ident, tofu_ref
 from ..packaging import ContainerDecision, PackagingResolution, resolve_packaging
 from ..provider_match import is_cloud
 from ..published_texts import published_texts, refuse_labels
+from ..shared_addresses import refuse_shared_addresses
 from ..versions import required_providers
 from . import (
     snowflake_adoption,
@@ -534,6 +535,7 @@ class SnowflakeIacPlugin:
             raise task_refusals[0]
         actions = list(actions)
         snowflake_identifiers.refuse_unquotable_names(contract, actions)
+        refuse_shared_addresses(contract, "snowflake")
         resources: Dict[str, Dict[str, Any]] = {}
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         packaging = resolve_packaging(contract)

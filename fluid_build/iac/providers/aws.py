@@ -99,6 +99,7 @@ from ..provider_match import is_cloud
 from ..published_texts import published_texts, refuse_labels
 from ..row_access import RowFilter, row_filters_for
 from ..same_objects import SameObjects
+from ..shared_addresses import refuse_shared_addresses
 from ..table_hold import TableHold
 from ..table_layout import KnownLayout, ReplacedLayout
 from ..versions import required_providers
@@ -851,6 +852,7 @@ class AwsIacPlugin:
         cid = safe_ident(contract.get("id") or contract.get("name") or "product")
         lf_names = LakeFormationNames(cid)
         refuse_shared_lake_formation_places(contract)
+        refuse_shared_addresses(contract, "aws")
         attribution = tags_for("aws", contract)
         base_tags = {"managed_by": "fluid", **attribution}
         packaging = resolve_packaging(contract)
