@@ -181,7 +181,9 @@ def name_clashes(contract: Mapping[str, Any]) -> List[Tuple[int, str]]:
                     f"builds[{first}] on the same Kafka Connect cluster. It is the prefix of the "
                     "topics, so the two would write into each other's. Leave the build that runs "
                     f"already as it is, and set {setting}.server_name (or topic.prefix, where "
-                    "extra_config sets it) on the other.",
+                    "extra_config sets it) on the other. If both run, the other gets topics of "
+                    "its own with the new name, and probably a new snapshot: move its readers "
+                    "to them.",
                 )
             )
     return clashes

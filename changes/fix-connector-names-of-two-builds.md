@@ -16,3 +16,7 @@
   `source.connection.slot_name` (PostgreSQL) or `source.connection.server_id` (MySQL) on the other
   too. Its stream has not been running, and starts with its next run. One build in a contract keeps
   its default name.
+- Two `debezium` builds with a `connector_name` each but one `server_name` can both be running: they
+  share the prefix of their topics. Set another `server_name` on one of them. It then writes into
+  topics with the new prefix, and Debezium probably takes a new snapshot of its tables: move the
+  readers of its topics to the new ones.

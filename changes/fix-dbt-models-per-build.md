@@ -17,3 +17,7 @@
   command names each one, and says when to delete it.
 - When several dbt builds use one folder, generate each of them: one run no longer writes skeletons
   for the others.
+- `outputs` that name no expose of the contract, such as a table name, now count as none: the build is
+  taken to write each expose that no other build names. So `fluid validate` checks such a dbt build
+  against them, and can refuse it for its platform or a column type. Write the `exposeId`s into
+  `outputs`, and the platform into `execution.runtime.platform`.

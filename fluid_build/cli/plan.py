@@ -1195,6 +1195,7 @@ def _gate_contract_for_plan_or_apply(
     command: str,
     local_iceberg: bool = True,
     local_masking: bool = True,
+    served_only: bool = False,
 ) -> None:
     """Reject pre-0.7 + schema-invalid contracts before plan, apply and generate iac.
 
@@ -1207,7 +1208,10 @@ def _gate_contract_for_plan_or_apply(
     it for an apply mode that writes nothing, ``reconcile`` and ``maintain``;
     ``local_masking=False`` skips the refusal of a masking rule the local apply cannot
     check, and of code in another language beside ``properties.sql``, for a build mode: its
-    runner refuses such a build in its own words, and only when it runs it, ``--build-id``):
+    runner refuses such a build in its own words, and only when it runs it, ``--build-id``).
+    ``served_only=True`` is for a command that builds and deploys nothing, an MCP output port:
+    the two numbered gates run, the second without what only a build or a provider would meet,
+    and every refusal after them is left out, also one that is added later:
 
     1. **Pre-0.7 rejection.** Shares ``validate.py::_reject_pre_07_contract``
        so a 0.4.x / 0.5.x / 0.6.x contract is rejected here exactly as
@@ -1236,7 +1240,9 @@ def _gate_contract_for_plan_or_apply(
     from fluid_build.schema_manager import FluidSchemaManager
 
     try:
-        result = FluidSchemaManager().validate_contract(contract, offline_only=True)
+        result = FluidSchemaManager().validate_contract(
+            contract, offline_only=True, served_only=served_only
+        )
     except Exception as exc:  # pragma: no cover — defensive
         raise CLIError(
             1,
@@ -1284,6 +1290,9 @@ def _gate_contract_for_plan_or_apply(
                 ),
             },
         )
+
+    if served_only:
+        return  # what follows is about what a build or a provider would make of the contract
 
     # Gate 4 - a data profile the providers would plan as a table: every planner and emitter
     # reads a binding by its platform and format, never by the expose's kind, so this is the

@@ -31,4 +31,6 @@
   object when you have checked the new ones.
 - forge knows the objects of a build from its run records. If the position is there and the record is
   not, because it was deleted or the run was stopped before it wrote one, forge cannot tell, and the run
-  goes on.
+  goes on. Nor can it tell for a stream whose name contains a word such as `auth`, `token` or `secret`
+  (`authors`, for example): up to 0.55.0 the record masked its object. Copy that object away before the
+  first run with this release, which may replace it. Every later run is refused like the others.
