@@ -22,6 +22,7 @@ from fluid_build.iac.providers import snowflake as snowflake_module
 from fluid_build.iac.providers import (
     snowflake_apply_hints,
     snowflake_lifecycle,
+    snowflake_public,
     snowflake_quality,
     snowflake_retention,
 )
@@ -84,6 +85,13 @@ LIFECYCLE = {
     "STORAGE_LIFECYCLE_POLICY is allowed at a time.",
     "detail": "",
 }
+#: A table created in a database whose ``PUBLIC`` was dropped.
+NO_PUBLIC = {
+    "address": "snowflake_table.library_loans",
+    "summary": "002003 (02000): SQL compilation error:\nSchema 'LIBRARY_DB.PUBLIC' does not exist "
+    "or not authorized.",
+    "detail": "",
+}
 #: An error no entry knows.
 OTHER = {
     "address": "snowflake_table.library_loans",
@@ -97,6 +105,7 @@ ENTRIES = {
     "ownership": snowflake_retention.ownership_hint,
     "quality": snowflake_quality.apply_failure_hint,
     "lifecycle": snowflake_lifecycle.failure_hint,
+    "public": snowflake_public.missing_public_hint,
 }
 OWN = {
     "brownfield": BROWNFIELD,
@@ -104,6 +113,7 @@ OWN = {
     "ownership": UNSEEN,
     "quality": QUALITY,
     "lifecycle": LIFECYCLE,
+    "public": NO_PUBLIC,
 }
 #: What each entry's hint names its object by.
 NAMED = {
@@ -112,6 +122,7 @@ NAMED = {
     "ownership": "The table LOANS",
     "quality": QUALITY["address"],
     "lifecycle": "ALTER TABLE LOANS DROP STORAGE LIFECYCLE POLICY",
+    "public": "LIBRARY_DB",
 }
 
 
@@ -193,13 +204,14 @@ def test_an_iceberg_table_is_told_only_the_edition() -> None:
     assert "transient" not in hint
 
 
-def test_the_plugin_chain_holds_the_five_entries() -> None:
+def test_the_plugin_chain_holds_the_six_entries() -> None:
     assert snowflake_module._APPLY_FAILURE_HINTS == (
         snowflake_apply_hints.brownfield_hint,
         snowflake_retention.failure_hint,
         snowflake_retention.ownership_hint,
         snowflake_quality.apply_failure_hint,
         snowflake_lifecycle.failure_hint,
+        snowflake_public.missing_public_hint,
     )
 
 

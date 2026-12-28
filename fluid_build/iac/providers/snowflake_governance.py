@@ -92,6 +92,8 @@ from ..provider_match import is_cloud
 from ..row_access import row_filters_for
 from .databricks_access import MASK_STRICTNESS, render_predicate
 from .snowflake_bindings import snowflake_column_name
+from .snowflake_identifiers import quoted_path
+from .snowflake_public import PUBLIC
 
 #: Text a mask leaves in front of (or after) the last (or first) four characters.
 _MASK_TEXT = "XXXXX"
@@ -986,13 +988,16 @@ def emit_governance(
                 },
             }
         if sc_key is not None:
-            grants[unique_ident(f"{cid}_usage_schema_{role}_{sc_key}")] = {
-                "account_role_name": role,
-                "privileges": ["USAGE"],
-                "on_schema": {
-                    "schema_name": tofu_ref(f"snowflake_schema.{sc_key}.fully_qualified_name")
-                },
-            }
+            usage: Dict[str, Any] = {"account_role_name": role, "privileges": ["USAGE"]}
+            if schema != PUBLIC:
+                name: Any = tofu_ref(f"snowflake_schema.{sc_key}.fully_qualified_name")
+            else:  # no resource (snowflake_public): the name as text, after the database
+                held = resources["snowflake_database"][db_key]["name"] if db_key else database
+                name = quoted_path(str(held), PUBLIC)
+                if db_key is not None:
+                    usage["depends_on"] = [f"snowflake_database.{db_key}"]
+            usage["on_schema"] = {"schema_name": name}
+            grants[unique_ident(f"{cid}_usage_schema_{role}_{sc_key}")] = usage
 
 
 #: The role a ``snowflake_account_roles`` data source looks for is among the rows it read. Its

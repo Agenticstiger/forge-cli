@@ -84,13 +84,12 @@ def follow(module_path: Path, pairs: SameObjects) -> bool:
         if _resource(str(block.get("from"))) not in decided
         and _resource(str(block.get("to"))) not in taken
     ] + [{"from": old, "to": new} for old, new in sorted(pairs.moved.items())]
-    document["removed"] = [
-        *(document.get("removed") or []),
-        # OpenTofu takes a whole resource here, never one instance of it.
-        *(
-            {"from": address, "lifecycle": {"destroy": False}}
-            for address in sorted({_resource(old) for old in pairs.forgotten})
-        ),
+    removed = list(document.get("removed") or [])
+    listed = {str(block.get("from")) for block in removed}
+    # OpenTofu takes a whole resource here, never one instance of it, and no address twice.
+    document["removed"] = removed + [
+        {"from": address, "lifecycle": {"destroy": False}}
+        for address in sorted({_resource(old) for old in pairs.forgotten} - listed)
     ]
     for key in ("moved", "removed"):
         if not document[key]:

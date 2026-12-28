@@ -78,6 +78,7 @@ from . import (
     snowflake_identifiers,
     snowflake_lifecycle,
     snowflake_ownership,
+    snowflake_public,
     snowflake_quality,
     snowflake_retention,
     snowflake_semantics,
@@ -478,6 +479,7 @@ _APPLY_FAILURE_HINTS: Tuple[snowflake_apply_hints.Entry, ...] = (
     snowflake_retention.ownership_hint,
     snowflake_quality.apply_failure_hint,
     snowflake_lifecycle.failure_hint,
+    snowflake_public.missing_public_hint,
 )
 
 
@@ -597,9 +599,32 @@ class SnowflakeIacPlugin:
     def emit_removed(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> List[str]:
-        """Mask attachments a state from before columns were named in upper case may hold
-        (:func:`snowflake_columns.forgotten_applications`), for a module to forget."""
-        return snowflake_columns.forgotten_applications(contract)
+        """What a module forgets: the mask attachments a state from before columns were named in
+        upper case may hold (:func:`snowflake_columns.forgotten_applications`), and schema
+        ``PUBLIC``, which an earlier version declared (:mod:`snowflake_public`)."""
+        return snowflake_columns.forgotten_applications(
+            contract
+        ) + snowflake_public.removed_addresses(contract)
+
+    def reconcile_state(
+        self, module: Dict[str, Any], state: Sequence[Mapping[str, Any]]
+    ) -> List[Dict[str, str]]:
+        """Forget a ``PUBLIC`` the state holds and the contract no longer names."""
+        return snowflake_public.forget_in_state(module, state)
+
+    def forgotten_notices(self, forgotten: Sequence[str]) -> List[str]:
+        """What a run says of the addresses its plan forgets."""
+        return snowflake_public.forgotten_notices(forgotten)
+
+    def without_unowned_containers(
+        self,
+        contract: Mapping[str, Any],
+        addresses: List[str],
+        read_state: Callable[[], Sequence[Mapping[str, Any]]],
+    ) -> Tuple[List[str], Tuple[str, ...]]:
+        """The state addresses the ownership-transition guard reads: ``PUBLIC`` is never
+        owned (:func:`snowflake_public.without_in_state`)."""
+        return snowflake_public.without_in_state(contract, addresses, read_state)
 
     def emit_data(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
@@ -795,11 +820,12 @@ class SnowflakeIacPlugin:
                 )
             if not placement.schema_referenced:
                 schema_path = snowflake_identifiers.quoted_path(str(database), str(schema))
-                _add(
-                    f"snowflake_schema.{_schema_key(cid, database, schema)}",
-                    schema_path,
-                    schema_path,
-                )
+                if schema != snowflake_public.PUBLIC:  # no resource to import into
+                    _add(
+                        f"snowflake_schema.{_schema_key(cid, database, schema)}",
+                        schema_path,
+                        schema_path,
+                    )
                 schema_keys.append(_schema_key(cid, database, schema))
             table = loc.get("table") or loc.get("view")
             if table:
@@ -902,14 +928,18 @@ class SnowflakeIacPlugin:
         detail: str = "",
         *,
         diagnostics: Optional[Iterable[Mapping[str, str]]] = None,
+        contract: Optional[Mapping[str, Any]] = None,
     ) -> List[str]:
         """The way on when ``tofu apply`` failed: for each diagnostic, the hint of the first
         entry of :data:`_APPLY_FAILURE_HINTS` that matches it, in order, each hint once
         (``snowflake_apply_hints.chain_hints``); ``[]`` when none matches. ``diagnostics``
         holds each diagnostic of the failure as ``address``, ``summary`` and ``detail``;
-        without it, ``address`` and ``detail`` describe the one."""
+        without it, ``address`` and ``detail`` describe the one. ``contract`` adds the hint
+        for a tag that exists in a shared database (:func:`snowflake_public.shared_tag_hints`)."""
         found = snowflake_apply_hints.diagnostics_of(address, detail, diagnostics)
-        return snowflake_apply_hints.chain_hints(_APPLY_FAILURE_HINTS, found)
+        return snowflake_apply_hints.chain_hints(
+            _APPLY_FAILURE_HINTS, found
+        ) + snowflake_public.shared_tag_hints(contract, found)
 
     def plan_policy_removals(
         self, plan: Mapping[str, Any], contract: Mapping[str, Any]
@@ -1377,6 +1407,8 @@ def _emit_snowflake(
     # --- schema: owned resource (inside whichever database), or literal ---
     if placement.schema_referenced:
         sc_ref: Any = _literal_ident(schema_name)
+    elif schema_name == snowflake_public.PUBLIC:  # Snowflake's: named, never declared
+        sc_ref = schema_name
     else:
         resources.setdefault("snowflake_schema", {}).setdefault(
             sc_res,
@@ -2296,24 +2328,43 @@ _TAGGABLE_OBJECT_TYPES = (
 )
 
 
-def _tag_home(resources: Dict[str, Any]) -> Optional[Tuple[Any, Any, List[str], str]]:
+def _tag_home(
+    resources: Dict[str, Any], public: Mapping[str, Any] = MappingProxyType({})
+) -> Optional[Tuple[Any, Any, List[str], str]]:
     """``(database, schema, depends_on, schema key)`` the object tags are created in.
 
     The first schema this module creates itself. Tags have fixed names, so a schema that
     another product also uses (a pooled or referenced one) is never their home: two products
     would declare the same tag object, and the second apply would fail. ``None`` when the
-    module owns no schema: such a product's objects carry no tags.
+    module owns no schema: such a product's objects carry no tags. ``public`` is
+    ``{schema key: database}`` of the product's own ``PUBLIC`` schemas, which have no resource.
     """
-    for key, body in sorted(resources.get("snowflake_schema", {}).items()):
-        if body.get("database") and body.get("name"):
-            return body["database"], tofu_ref(f"snowflake_schema.{key}.name"), [], key
-    return None
+    homes = {
+        key: (body["database"], tofu_ref(f"snowflake_schema.{key}.name"))
+        for key, body in resources.get("snowflake_schema", {}).items()
+        if body.get("database") and body.get("name")
+    }
+    for key, database in public.items():
+        homes[key] = (database, snowflake_public.PUBLIC)
+    if not homes:
+        return None
+    first = min(homes)
+    return (*homes[first], [], first)
 
 
 def _emit_attribution(resources: Dict[str, Any], contract: Mapping[str, Any], cid: str) -> None:
     """The object tags (``snowflake_tags``): the cost-attribution keys, and the contract's
     labels, classification and lineage, on every taggable object emitted above."""
-    snowflake_tags.emit_tags(resources, contract, cid, _tag_home(resources), _TAGGABLE_OBJECT_TYPES)
+    public = {
+        key: (
+            _literal_ident(database)
+            if referenced
+            else tofu_ref(f"snowflake_database.{_db_key(cid, database)}.name")
+        )
+        for key, (database, referenced) in snowflake_public.owned(contract).items()
+    }
+    home = _tag_home(resources, public)
+    snowflake_tags.emit_tags(resources, contract, cid, home, _TAGGABLE_OBJECT_TYPES)
 
 
 def _expose_view_statement(loc: Mapping[str, Any]) -> Optional[str]:

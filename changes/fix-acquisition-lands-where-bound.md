@@ -24,5 +24,10 @@ warning: another stage delivers it.
 ### Upgrade notes
 
 - If such a build ran before, its rows are in `out/` beside the contract, and the table or bucket it
-  names is empty. Add the path, or split the build, and run it again.
+  names is empty. Add the path, or split the build, and run it again. A build with an
+  incremental mode goes on from its last position, whatever the place: before its first run into the
+  bucket or the table, remove `.fluid/runs/<product>/<build>/cursors/`, or only newer rows arrive there.
+  That also holds for a build with `platform: s3`, `glue`, `athena`, `redshift`, `gcs` or `google` whose
+  rows went to a local folder before. In a bucket, `incremental_append` needs `partitionBy` for
+  a Glue table, and another path in each run without one.
 - A build that wrote `out/` on purpose for such an expose needs `platform: local`.
