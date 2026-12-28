@@ -1833,7 +1833,7 @@ def verify_athena_expose(
     ``status`` is ``match``, ``mismatch`` (with a ``severity``) or ``error``.
     Never raises for an AWS or configuration failure: the reason is the result.
     ``reference_only`` is ``verify.run``'s reading of the contract (a
-    ``builds[].pattern`` that is a reference variant): a pipeline outside forge
+    written ``builds[].pattern`` that is a reference variant): a pipeline outside forge
     owns the rows, so an empty table with no run of this contract's own to
     compare with is INFO rather than CRITICAL, as a missing one already is.
     ``client_factory(service, region)``, ``sleep`` and ``monotonic`` default to

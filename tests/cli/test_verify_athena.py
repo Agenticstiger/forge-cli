@@ -1553,6 +1553,24 @@ def test_a_reference_only_contracts_empty_table_is_info_not_critical(tmp_path, a
     assert report["results"]["subscriptions"]["severity"]["level"] == "CRITICAL"
 
 
+def test_a_build_without_a_pattern_excuses_a_missing_table_and_no_empty_one(tmp_path, aws):
+    """forge-cli may well run a build that names no pattern: a table that is there and empty is a
+    failure, for the row count and for the freshness."""
+    unwritten = _REFERENCE_CONTRACT.replace("    pattern: hybrid-reference\n", "")
+    assert unwritten != _REFERENCE_CONTRACT
+    contract = _write_contract(tmp_path, contract=unwritten)
+    aws.no_table()
+    code, report = _verify(tmp_path, contract, strict=False)
+    assert (code, report["results"]["subscriptions"]["exists"]) == (0, False)
+
+    aws.table()
+    aws.counts(0)
+    code, report = _verify(tmp_path, contract)
+    result = report["results"]["subscriptions"]
+    assert (code, result["dimensions"]["row_count"]["status"]) == (1, "fail"), result
+    assert result["severity"]["level"] == "CRITICAL"
+
+
 def test_an_empty_table_a_recorded_run_landed_rows_in_still_fails(tmp_path, aws):
     """Only the absence of a count to compare with is excused: when a run of this
     contract's own build says it landed rows here, an empty table is a failure."""
@@ -2581,6 +2599,20 @@ def test_a_reference_only_table_no_snapshot_wrote_to_is_not_gated(tmp_path, aws)
     freshness = report["results"]["subscriptions"]["dimensions"]["freshness"]
     assert code == 0
     assert freshness["status"] == "skip" and "reference-only" in freshness["message"]
+
+
+def test_without_a_pattern_a_table_no_snapshot_wrote_to_is_gated(tmp_path, aws):
+    unwritten = _REFERENCE_CONTRACT.replace("    pattern: hybrid-reference\n", "").replace(
+        "    kind: table\n    binding:\n      platform: local\n",
+        "    kind: table\n    qos:\n      freshnessSLO: PT6H\n    binding:\n      platform: local\n",
+    )
+    contract = _iceberg(tmp_path, contract=unwritten, landed=None)
+    _iceberg_run(aws, rows=0, cells=[None, None, None, None, "0"])
+
+    code, report = _verify(tmp_path, contract)
+
+    freshness = report["results"]["subscriptions"]["dimensions"]["freshness"]
+    assert (code, freshness["status"]) == (1, "fail")
 
 
 def test_a_failed_snapshot_query_is_an_error_and_the_rest_is_kept(tmp_path, aws):

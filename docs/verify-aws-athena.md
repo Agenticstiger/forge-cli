@@ -52,6 +52,8 @@ fail the run under `--strict` or `--fail-on-warning`, the same as a missing
 table of such an expose. The schema and location are still checked. When a
 run of the contract's own acquisition build says it landed rows in the table,
 an empty table fails as usual.
+For a table that is not there yet, a build without a `pattern` counts as one
+too, unless its engine is `sql`.
 
 ### Which run the table is held to
 
