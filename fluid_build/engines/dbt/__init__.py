@@ -122,7 +122,13 @@ class DbtEngine(TransformationEngine):
         adapter = _types.adapter_for_build(build, contract)
 
         from . import _placeholder
-        from ._exposes import _dbt_writers, models_beside, not_of, written_beside
+        from ._exposes import (
+            _dbt_writers,
+            models_beside,
+            models_named_like_exposes,
+            not_of,
+            written_beside,
+        )
 
         absent = not_of(contract, build)
         model_files = generate_models(
@@ -167,6 +173,9 @@ class DbtEngine(TransformationEngine):
         # entries, which this run writes again. Refusing them is not this run's to do.
         not_written = absent
         beside = models_beside(contract, build, output_dir, own_folder=own_folder)
+        kept = models_named_like_exposes(contract, build, output_dir, own_folder=own_folder)
+        kept -= beside | _emitted_model_names
+        beside |= kept
         _emitted_model_names |= beside
         absent -= beside
         # None of them gets the name of a table that only another build writes. A model of
