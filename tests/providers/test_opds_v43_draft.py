@@ -675,6 +675,7 @@ def test_the_language_given_is_the_language_of_names_and_descriptions() -> None:
     access = product["dataAccess"]["default"]
     assert list(access["name"]) == list(access["description"]) == ["de"]
     assert "language" not in {entry["field"] for entry in rendered["defaulted"]}
+    assert _marked(rendered, "/product/details/de") == "supplied"
 
 
 @pytest.mark.parametrize("language", ["", "deu", "DE", "d1", "de\n"])

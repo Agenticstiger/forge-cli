@@ -227,7 +227,9 @@ def build_draft(
     product: Dict[str, Any] = {
         "details": {lang: _details(contract, metadata, options, lang, report, defaulted)}
     }
-    if options.language is None:
+    if options.language is not None:
+        report.mark(f"/product/details/{lang}", "supplied")
+    else:
         why = "FLUID has no field for a language. --language names it."
         report.mark(f"/product/details/{lang}", "default", note=why)
         defaulted.append({"field": "language", "value": lang, "why": why})
