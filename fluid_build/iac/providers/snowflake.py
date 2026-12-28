@@ -320,6 +320,9 @@ def _placement(resolution: PackagingResolution, exposure: Mapping[str, Any]) -> 
     )
 
 
+_SHARED_NAME = re.compile(r"[A-Za-z0-9_$-]+")
+
+
 def _literal_ident(name: Any) -> str:
     """The literal identifier for a REFERENCED (platform-owned) container.
 
@@ -336,8 +339,12 @@ def _literal_ident(name: Any) -> str:
     quoted-lowercase pool would become unaddressable from the contract at
     all. Verbatim keeps the failure mode loud, symmetric, and fixable by
     typing the pool's real name.
+
+    ``$`` and ``-`` are taken too: Snowflake has names with them, and every use of this one is
+    quoted, by the provider or by the emitter.
     """
-    return validate_ident(str(name))
+    text = str(name)
+    return text if _SHARED_NAME.fullmatch(text) else validate_ident(text)
 
 
 @dataclass(frozen=True)

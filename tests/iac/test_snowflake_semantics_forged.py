@@ -352,15 +352,12 @@ _SHAPES = {
 
 def _written(shape: str) -> Dict[str, Any]:
     """The contract the emitter writes, with what an operator fills in before apply: the owning
-    team, and a table of its own for each expose (the emitter leaves some without a name, and
-    binds a hub and its satellite to one source table)."""
+    team, and for a source without a dataset the table."""
     contract = build_contract_from_logical(_SHAPES[shape][0]())
     contract["metadata"]["owner"]["team"] = "garden"
-    for expose in contract["exposes"]:
-        location = expose["binding"].setdefault("location", {})
-        location.setdefault("database", "GARDEN")
-        location.setdefault("schema", "RAW")
-        location["table"] = expose["exposeId"].upper()
+    if shape == "no dataset":
+        (expose,) = contract["exposes"]
+        expose["binding"]["location"]["table"] = "GARDEN"
     return contract
 
 

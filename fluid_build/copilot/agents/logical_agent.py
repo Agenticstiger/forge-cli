@@ -52,6 +52,7 @@ from fluid_build.copilot.agents.base import StageSession
 from fluid_build.copilot.agents.modeler_agent import ModelerAgent
 from fluid_build.copilot.schemas.intent import BusinessIntent
 from fluid_build.copilot.schemas.osi import named
+from fluid_build.forge_datamodel.emit.own_tables import leave_source_names
 from fluid_build.forge_datamodel.from_ddl.parser import (
     ColumnDefinition,
     ForeignKeyDefinition,
@@ -255,6 +256,14 @@ class LogicalAgent:
                 logical.dv2.links.extend(inferred)
                 logical.source_summary["lineage_inferred_link_count"] = len(inferred)
 
+        renamed = leave_source_names(logical, [table.name for table in full_catalog_tables])
+        if renamed:
+            LOG.warning(
+                "from-source: %d new table(s) had the name of a source table and have another one "
+                "now: %s.",
+                len(renamed),
+                _listed_names([f"{old} is {new}" for old, new in renamed.items()], 5),
+            )
         return logical
 
 

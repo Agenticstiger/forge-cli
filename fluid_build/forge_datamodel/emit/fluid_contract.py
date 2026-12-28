@@ -18,6 +18,7 @@ from fluid_build.copilot.schemas.stage_outputs import LogicalDraft
 from fluid_build.forge_datamodel import semantics_builder as _semantics_builder
 from fluid_build.forge_datamodel import time_grains as _time_grains
 from fluid_build.forge_datamodel.emit.labels import joined
+from fluid_build.forge_datamodel.emit.own_tables import OwnTables
 
 # NOTE: ``schema_manager`` (pulls heavy ``jsonschema``) is imported lazily at
 # the two use sites below so it stays off the ``fluid mcp`` / ``fluid --help``
@@ -454,8 +455,13 @@ def _binding_for_artifact(
     summary: Dict[str, Any],
     artifact_slug: str,
     source_tables: Optional[List[str]] = None,
+    own: Optional[OwnTables] = None,
 ) -> Dict[str, Any]:
     """Build the ``binding`` block for one expose.
+
+    ``own`` is given for the new tables of a data vault or a dimensional model: each has a
+    location of its own there (:mod:`.own_tables`). Without it the expose describes one of the
+    ``source_tables``, as in the ``flat`` shape, and is bound to that.
 
     Catalog-aware (H7):
 
@@ -491,6 +497,9 @@ def _binding_for_artifact(
         "platform": binding_template["platform"],
         "format": binding_template["format"],
     }
+    if own is not None:
+        binding["location"] = own.location(artifact_slug, source_tables or ())
+        return binding
     location: Dict[str, Any] = {}
 
     # Per-table binding lookup. The first mapped source table that
@@ -670,6 +679,7 @@ def _build_dv2_exposes(
     logical: LogicalDraft,
     summary: Dict[str, Any],
     contract_slug: str,
+    own: Optional[OwnTables] = None,
 ) -> List[Dict[str, Any]]:
     """Emit one expose per DV2 artifact (H8).
 
@@ -679,7 +689,8 @@ def _build_dv2_exposes(
     * ``exposeId`` = the artifact's physical table name
     * ``kind`` = ``"table"``
     * ``binding`` = catalog-aware (H7) — Snowflake source bindings
-      route to ``platform: snowflake`` with per-table location
+      route to ``platform: snowflake``, each artifact with a table
+      of its own (``own``) beside its source's
     * ``contract.schema`` = projected to the artifact's columns,
       typed via the global OSI field-type index (so STRINGs
       become NUMBER / TIMESTAMP_TZ / TEXT etc. per the source)
@@ -768,6 +779,7 @@ def _build_dv2_exposes(
                     summary=summary,
                     artifact_slug=hub.hub_table_name,
                     source_tables=list(hub.mapped_source_tables or []),
+                    own=own,
                 ),
                 "contract": {
                     "schema": _expose_schema(
@@ -805,6 +817,7 @@ def _build_dv2_exposes(
                     summary=summary,
                     artifact_slug=link.link_table_name,
                     source_tables=None,
+                    own=own,
                 ),
                 "contract": {
                     "schema": _expose_schema(
@@ -838,6 +851,7 @@ def _build_dv2_exposes(
                     summary=summary,
                     artifact_slug=sat.satellite_table_name,
                     source_tables=list(sat.mapped_source_tables or []),
+                    own=own,
                 ),
                 "contract": {
                     "schema": _expose_schema(
@@ -1001,6 +1015,7 @@ def build_contract_from_logical(
     # collapsed into a single 5-column expose carrying only the
     # last-iterated table's columns — a silent data-loss bug.
     exposes: List[Dict[str, Any]]
+    own = OwnTables(summary, slug)
     if logical.dv2 is not None and (
         logical.dv2.hubs or logical.dv2.links or logical.dv2.satellites
     ):
@@ -1008,6 +1023,7 @@ def build_contract_from_logical(
             logical=logical,
             summary=summary,
             contract_slug=slug,
+            own=own,
         )
     elif logical.dv2 is None and logical.dimensional is None:
         # Source-aligned (``flat``) or a bring-your-own (``custom``) model with
@@ -1033,6 +1049,7 @@ def build_contract_from_logical(
                 summary=summary,
                 artifact_slug=slug,
                 source_tables=None,
+                own=own,
             ),
             "contract": {
                 "schema": _expose_schema(logical),
@@ -1069,6 +1086,10 @@ def build_contract_from_logical(
         "builds": [_default_build(build_engine, slug)],
         "exposes": exposes,
     }
+    if logical.dv2 is not None or logical.dimensional is not None:
+        packaging = own.packaging()
+        if packaging:
+            contract["packaging"] = packaging
     # Promote any LLM-proposed, schema-valid contract.extensions.<key> blocks
     # (grounded via the extension-schema prompt fragment). Added only when
     # non-empty, so contracts with no extensions are byte-identical to before.
