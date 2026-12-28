@@ -4,11 +4,15 @@
   a table after its model, and forge names the model after the expose. Where
   `binding.location.table` had another name, or the expose had a `contract.version`, dbt built a
   second table beside the one with the grants and tags. The model now has the declared table as
-  its `alias`. The catalog and schema stay those of the dbt profile, or of the Databricks job.
-  Some tables get a warning and no alias: a name that is not plain, such as one with
-  `{{ env.NAME }}`, a name that another expose, model, seed or snapshot of the project uses, and a
-  table of a build whose models are not named after its exposes, such as a dimensional or Data
-  Vault layout.
+  its `alias`. The catalog and schema stay those of the dbt profile, or of the Databricks job. The
+  generated profile names those of the first Databricks expose in the contract, unless
+  `execution.runtime.resources` of the build names them.
+  Some tables get a warning and no alias, so the model keeps its own name: a name that is not
+  plain, such as one with `{{ env.NAME }}`, a name that another expose, model, seed or snapshot
+  of the project uses, a table name that another Databricks expose has in another catalog or
+  schema, a table in another catalog or schema than the profile names, and a table of a build
+  whose models are not named after its exposes, such as a dimensional or Data Vault layout. A
+  table that is named like its expose, without a version, needs no alias, so it gets no warning.
 
 ### Upgrade notes
 

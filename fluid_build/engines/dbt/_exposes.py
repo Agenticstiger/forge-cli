@@ -9,6 +9,7 @@ and an author may add models: those are on disk then, and stay in the project.
 
 from __future__ import annotations
 
+import posixpath
 from pathlib import Path, PurePosixPath
 from typing import Any, Container, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
@@ -52,6 +53,42 @@ def _dbt_writers(
         for other in others
         if build_models_expose(contract, other, expose_id)
     }
+
+
+def dbt_builds_beside(
+    contract: Mapping[str, Any], build: Mapping[str, Any]
+) -> List[Mapping[str, Any]]:
+    """The other dbt builds with the same ``repository`` as ``build``, or with none, as it."""
+
+    def folder(each: Mapping[str, Any]) -> Optional[str]:
+        repository = each.get("repository")
+        return posixpath.normpath(repository) if isinstance(repository, str) else None
+
+    build_id = build.get("id")
+    return [
+        other
+        for other in contract.get("builds") or []
+        if isinstance(other, Mapping)
+        and other != build
+        and (build_id is None or other.get("id") != build_id)
+        and is_dbt_engine(get_build_engine(other) or "dbt")
+        and folder(other) == folder(build)
+    ]
+
+
+def written_beside(
+    contract: Mapping[str, Any], build: Mapping[str, Any], own_folder: bool
+) -> FrozenSet[str]:
+    """The exposes whose model in the project's folder is that of the dbt build which writes them.
+    It is not when a build of this project has a model of that name and writes another expose.
+    For Databricks only: a governed table of BigQuery must not lose its name to a doubt."""
+    beside = dbt_builds_beside(contract, build)
+    theirs = set()
+    for expose_id in _dbt_writers(contract, build, own_folder):
+        named = [b for b in beside if expose_id in _stage_writers({"builds": [b]}, build)]
+        if not named or any(build_models_expose(contract, b, expose_id) for b in beside):
+            theirs.add(expose_id)
+    return frozenset(theirs)
 
 
 def _stage_writers(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Dict[str, str]:

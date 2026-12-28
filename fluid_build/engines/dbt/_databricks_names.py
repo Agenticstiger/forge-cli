@@ -18,6 +18,7 @@ import logging
 import re
 from collections import Counter
 from pathlib import Path
+from types import MappingProxyType
 from typing import AbstractSet, Any, Dict, FrozenSet, Mapping, Optional, Set, Tuple
 
 from fluid_build.util.contract import get_expose_contract, get_expose_id, get_exposes
@@ -100,18 +101,25 @@ def databricks_aliases(
     emitted_models: Optional[AbstractSet[str]],
     on_disk: AbstractSet[str] = frozenset(),
     elsewhere: AbstractSet[str] = frozenset(),
+    left: AbstractSet[str] = frozenset(),
+    misplaced: Mapping[str, str] = MappingProxyType({}),
 ) -> Dict[str, str]:
     """The alias of each model that needs one to build its declared Databricks table, by the
     expose's id, with a warning for each model that cannot take it.
 
     ``emitted_models`` are the models of this project that forge knows (``None``: not told),
     ``on_disk`` what :func:`names_on_disk` found, and an expose in ``elsewhere`` has no model
-    here. Unity Catalog reads a name without regard to case and the module writes it in lower
-    case, so the alias is in lower case too. A versioned model always needs one."""
+    here. A model in ``left`` gets no alias, because only another build writes its table
+    (``_table_writers``): that name stays taken, so that no other model gets it. Unity Catalog
+    reads a name without regard to case and the module writes it in lower case, so the alias is
+    in lower case too. A versioned model always needs one. A model in ``misplaced`` gets none:
+    another expose has that name in another place, or the project builds in another place than the
+    table is in (``profiles.misplaced_tables``)."""
     from fluid_build.providers._sql_safety import validate_ident
 
     declared = _declared_tables(contract)
     aliases: Dict[str, str] = {}
+    withheld = {declared.pop(expose_id)[0].lower() for expose_id in left & declared.keys()}
     for expose_id, (table, own) in list(declared.items()):
         if expose_id in elsewhere:
             del declared[expose_id]
@@ -122,6 +130,9 @@ def databricks_aliases(
                 _warn(expose_id, table, "the project has no model named after the expose")
             continue
         if own == {table.lower()}:
+            continue
+        if expose_id in misplaced:
+            _warn(expose_id, table, misplaced[expose_id])
             continue
         try:
             aliases[expose_id] = validate_ident(table.lower())
@@ -134,7 +145,7 @@ def databricks_aliases(
             )
 
     models = {name.lower() for name in emitted_models or () if name not in declared}
-    fixed = models | on_disk
+    fixed = models | on_disk | withheld
     while True:
         built = Counter(fixed)
         for expose_id, (_, own) in declared.items():
