@@ -1,14 +1,17 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The addresses of a contract's BigQuery tables and row access policies, and how a state
-follows them.
+"""The addresses of a contract's BigQuery tables, row access policies and access members, and how
+a state follows them.
 
 A table's address holds the contract and the table (``google_bigquery_table.<contract>_loans``),
 a row access policy's the policy's name too. Tables of one name in two datasets, or names that
 differ only in ``-`` and ``_``, met at one address, and the last one replaced the others. Such
 names now hold the dataset and a digest as well, all of them: which table the address stood for
 is a question for the state, not for the contract's order (:class:`BigQueryNames`).
+
+An access member's address holds its dataset, and its table, but not the project. Where two
+projects of the contract have a dataset, or a table, of one name, it holds the project too.
 
 So an address changes when a second table of its name joins the contract, and again when it
 leaves. BigQuery's table must not pay for that. The engine reads its plan, and
@@ -30,11 +33,21 @@ from ..same_objects import Declared, Held, SameObjects, read_plan
 
 TABLE = "google_bigquery_table"
 ROW_POLICY = "google_bigquery_row_access_policy"
+DATASET_MEMBER = "google_bigquery_dataset_iam_member"
+TABLE_MEMBER = "google_bigquery_table_iam_member"
 #: What a partitioned table names in ``replace_triggered_by``: its address follows the table's.
 TRIGGER = "terraform_data"
 
+#: What tells two live objects of a type apart, beside the project.
+_KEYS = {
+    TABLE: ("dataset_id", "table_id"),
+    ROW_POLICY: ("dataset_id", "table_id", "policy_id"),
+    DATASET_MEMBER: ("dataset_id", "role", "member"),
+    TABLE_MEMBER: ("dataset_id", "table_id", "role", "member"),
+}
+
 #: The types whose live object :func:`same_objects` compares.
-TYPES = frozenset({TABLE, ROW_POLICY})
+TYPES = frozenset(_KEYS)
 
 #: ``(project, dataset, table)``, and the policy of a row access policy after them.
 _Place = Tuple[str, ...]
@@ -108,9 +121,24 @@ class BigQueryNames:
         self._tables = _Names(cid)
         self._policies = _Names(cid)
         self._bodies: Dict[Tuple[str, _Place], Dict[str, Any]] = {}
+        #: The projects named for each dataset and for each table.
+        self._projects: Dict[_Place, Set[str]] = {}
+        self._members_met: Set[str] = set()
 
     def add_table(self, project: Any, dataset: Any, table: Any) -> None:
         self._tables.add(self._short(table), _place(project, dataset, table))
+        if project:
+            for place in ((str(dataset),), (str(dataset), str(table))):
+                self._projects.setdefault(place, set()).add(str(project))
+
+    def in_two_projects(self, *place: Any) -> bool:
+        """Whether the contract names a dataset, or a dataset and a table, in two projects. Their
+        access members then need the project in their address."""
+        return len(self._projects.get(tuple(map(str, place)), ())) > 1
+
+    def member_left(self, address: str) -> None:
+        """Keep the address that the members of two such datasets or tables met at."""
+        self._members_met.add(address)
 
     def table(self, project: Any, dataset: Any, table: Any) -> str:
         return self._tables.name(self._short(table), _place(project, dataset, table))
@@ -135,11 +163,15 @@ class BigQueryNames:
 
     def met(self) -> List[str]:
         """The earlier addresses that nothing has any more. A plain ``tofu apply``, which does
-        not know which object its state holds there, must not destroy it."""
+        not know which object its state holds there, must not destroy it. A member is not in
+        :meth:`by_hand`: creating it again at its new address gives the access it has already."""
         return [
-            f"{kind}.{short}"
-            for kind, names in ((TABLE, self._tables), (ROW_POLICY, self._policies))
-            for short, _now in names.shared()
+            *(
+                f"{kind}.{short}"
+                for kind, names in ((TABLE, self._tables), (ROW_POLICY, self._policies))
+                for short, _now in names.shared()
+            ),
+            *sorted(self._members_met),
         ]
 
     def by_hand(self, triggers: Iterable[str]) -> List[str]:
@@ -188,12 +220,13 @@ def _says(place: _Place) -> str:
 
 
 def same_objects(plan: Mapping[str, Any]) -> SameObjects:
-    """What must become of each table and row access policy the state holds at an address the
-    module does not declare: moved to the address that declares the same one, forgotten where
+    """What must become of each table, row access policy and access member the state holds at an
+    address the module does not declare: moved to the address that declares the same one, forgotten where
     that address has it already (an import found it there), or destroyed when none declares it.
     A partitioned table's ``terraform_data`` goes with it: created anew it would replace the
     table."""
     held, declared = read_plan(plan, TYPES | {TRIGGER})
+    declared = {address: _in_its_project(one, declared) for address, one in declared.items()}
     moved: Dict[str, str] = {}
     forgotten: Dict[str, str] = {}
     uncertain: List[str] = []
@@ -261,12 +294,38 @@ def _claims(one: Held, declared: Declared) -> List[str]:
     )
 
 
+def _in_its_project(
+    one: Tuple[str, Mapping[str, Any]], declared: Declared
+) -> Tuple[str, Mapping[str, Any]]:
+    """A table's access member of a shared pool names no project, and the plan leaves it unknown:
+    it is the one of the table, where the module declares a single one of that name."""
+    kind, after = one
+    if kind != TABLE_MEMBER or after.get("project"):
+        return one
+    keys = ("dataset_id", "table_id")
+    projects = {
+        there.get("project")
+        for other, there in declared.values()
+        if other == TABLE and all(_part(there, key) == _part(after, key) for key in keys)
+    }
+    return (kind, {**after, "project": next(iter(projects))}) if len(projects) == 1 else one
+
+
+def _part(values: Mapping[str, Any], key: str) -> str:
+    """One value of an object's key as it compares: the state holds a member's ``table_id`` as
+    ``projects/<project>/datasets/<dataset>/tables/<table>``, and IAM knows no case in a member."""
+    text = str(values.get(key) or "")
+    if key in ("dataset_id", "table_id"):
+        return text.rsplit("/", 1)[-1]
+    return text.casefold() if key == "member" else text
+
+
 def _same(one: Held, after: Mapping[str, Any]) -> bool:
-    keys = ("dataset_id", "table_id", *(("policy_id",) if one.kind == ROW_POLICY else ()))
     here, there = one.values.get("project"), after.get("project")
-    return all(one.values.get(key) and one.values[key] == after.get(key) for key in keys) and (
-        not here or not there or here == there
-    )
+    return all(
+        _part(one.values, key) and _part(one.values, key) == _part(after, key)
+        for key in _KEYS[one.kind]
+    ) and (not here or not there or here == there)
 
 
 def _triggers(
@@ -288,7 +347,7 @@ def _triggers(
 
 
 def _unclear(address: str, one: Held, claims: List[str]) -> str:
-    keys = ("project", "dataset_id", "table_id", "policy_id")
+    keys = ("project", "dataset_id", "table_id", "policy_id", "role", "member")
     place = tuple(str(one.values.get(key) or "") for key in keys)
     return f"the state holds {excerpt(address)} ({_says(place)}), declared at " + ", ".join(
         excerpt(claim) for claim in claims

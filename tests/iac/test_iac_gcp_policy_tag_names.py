@@ -77,6 +77,35 @@ def test_so_is_one_table_name_in_two_projects():
         get_iac_plugin("gcp").emit(contract, [])
 
 
+def _without_project(exposure: Dict[str, Any], expose_id: str = "again") -> Dict[str, Any]:
+    exposure["exposeId"] = expose_id
+    del exposure["binding"]["location"]["project"]
+    return exposure
+
+
+@pytest.mark.parametrize("last", [False, True], ids=["named last", "named first"])
+def test_one_table_named_with_and_without_its_project_is_one(last):
+    exposes = [
+        _without_project(_expose("adults", "loans", DESK)),
+        _expose("adults", "loans", DESK),
+    ]
+    contract = _contract(*(reversed(exposes) if last else exposes))
+    resources = get_iac_plugin("gcp").emit(contract, [])
+    (member,) = resources["google_data_catalog_policy_tag_iam_member"].values()
+    assert member["member"] == DESK
+    assert not [e for e in validate_governance(contract)[0] if "policy tag" in e]
+
+
+def test_an_expose_without_a_project_hides_no_two_projects():
+    contract = _contract(
+        _without_project(_expose("adults", "loans", DESK)),
+        _expose("adults", "loans", DESK),
+        _expose("adults", "loans", BOARD, project="archive"),
+    )
+    with pytest.raises(UnsupportedBindingError, match="'archive.adults.loans' and 'library-prod"):
+        get_iac_plugin("gcp").emit(contract, [])
+
+
 @pytest.mark.parametrize(
     "exposes",
     [

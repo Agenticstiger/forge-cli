@@ -16,7 +16,14 @@ import pytest
 from fluid_build.cli import _apply_opentofu_engine as engine
 from fluid_build.iac import get_iac_plugin
 from fluid_build.iac.importer import ImportBlock
-from fluid_build.iac.providers.gcp_addresses import ROW_POLICY, TABLE, TRIGGER, same_objects
+from fluid_build.iac.providers.gcp_addresses import (
+    DATASET_MEMBER,
+    ROW_POLICY,
+    TABLE,
+    TABLE_MEMBER,
+    TRIGGER,
+    same_objects,
+)
 
 pytestmark = [pytest.mark.unit, pytest.mark.provider]
 
@@ -153,6 +160,80 @@ class TestTheAddressOfARowPolicy:
         exposes = [_expose("adults", filtered=True), _expose("children", "fines", filtered=True)]
         names = set(_emit(_contract(*exposes))[ROW_POLICY])
         assert names == {"library_loans_main", "library_fines_main"}
+
+
+GRANT = {"principal": READER, "permissions": ["read"]}
+ROLE = "roles/bigquery.dataViewer"
+#: What 0.55.0 called the member of ``library_adults`` and of its table ``loans``.
+DATASET_AS_BEFORE = "library_adults_roles_bigquery_dataViewer_group_readers_library_org_9b6cdb77d5"
+POOL_AS_BEFORE = "library_adults_loans_roles_bigquery_dataViewer_group_readers_library_org"
+POOL = {"mode": "shared", "pool": "library"}
+
+
+def _granted(*exposes: Dict[str, Any], to: Any = None, **more: Any) -> Dict[str, Any]:
+    """The contract with a read grant for every expose, or for those with an id in ``to``."""
+    scope = [f"$.exposes[?(@.exposeId=='{expose_id}')]" for expose_id in to or ()]
+    grant = {**GRANT, "resources": scope} if scope else GRANT
+    for number, exposure in enumerate(exposes):
+        exposure["exposeId"] = f"loans_{number}"
+    return _contract(*exposes, accessPolicy={"grants": [grant]}, **more)
+
+
+def _two_projects(table: str = "loans") -> List[Dict[str, Any]]:
+    return [_expose("adults", project="library-prod"), _expose("adults", table, project="archive")]
+
+
+class TestTheAddressOfAnAccessMember:
+    @pytest.mark.parametrize("table", ["loans", "fines"])
+    def test_two_projects_with_one_dataset_name_keep_the_readers_of_both(self, table):
+        contract = _granted(*_two_projects(table))
+        members = _emit(contract)[DATASET_MEMBER]
+        assert sorted(body["project"] for body in members.values()) == ["archive", "library-prod"]
+        assert {body["member"] for body in members.values()} == {READER}
+        assert DATASET_AS_BEFORE not in members
+        forgotten = get_iac_plugin("gcp").standalone_forgotten(contract)
+        assert f"{DATASET_MEMBER}.{DATASET_AS_BEFORE}" in forgotten
+
+    def test_so_do_two_tables_of_one_name_in_them(self):
+        exposes = [*_two_projects(), _expose("adults", "fines"), _expose("adults", "rooms")]
+        exposes[3]["binding"]["location"]["project"] = "archive"
+        contract = _granted(*exposes, to=["loans_0", "loans_1"])
+        members = _emit(contract)[TABLE_MEMBER]
+        assert sorted(body["project"] for body in members.values()) == ["archive", "library-prod"]
+        assert len({body["table_id"] for body in members.values()}) == 2
+        forgotten = get_iac_plugin("gcp").standalone_forgotten(contract)
+        assert len([address for address in forgotten if address.startswith(TABLE_MEMBER)]) == 1
+
+    def test_and_two_in_a_shared_pool(self):
+        """There a member named no project, so both were made in the provider's."""
+        contract = _granted(*_two_projects(), packaging=POOL)
+        members = _emit(contract)[TABLE_MEMBER]
+        assert sorted(body["project"] for body in members.values()) == ["archive", "library-prod"]
+        assert POOL_AS_BEFORE not in members
+
+    def test_no_address_depends_on_the_order(self):
+        one, other = (
+            {name: body["project"] for name, body in _emit(contract)[DATASET_MEMBER].items()}
+            for contract in (_granted(*_two_projects()), _granted(*reversed(_two_projects())))
+        )
+        assert one == other and len(one) == 2
+
+    @pytest.mark.parametrize(
+        "others",
+        [
+            [],
+            [_expose("adults", "fines")],
+            [_expose("adults", project=None)],
+            [_expose("children", project="archive")],
+        ],
+        ids=["alone", "another table", "the project left out", "another dataset elsewhere"],
+    )
+    def test_every_other_address_is_unchanged(self, others):
+        contract = _granted(_expose("adults"), *others)
+        assert DATASET_AS_BEFORE in _emit(contract)[DATASET_MEMBER]
+        assert not [a for a in get_iac_plugin("gcp").standalone_forgotten(contract) if "_iam_" in a]
+        pool = _emit(_granted(_expose("adults"), *others, packaging=POOL))[TABLE_MEMBER]
+        assert "project" not in pool[POOL_AS_BEFORE]
 
 
 class TestAModuleAppliedByHand:
@@ -316,6 +397,49 @@ class TestWhichAddressAStateFollows:
             _made(other, _values("children", policy_id="main")),
         )
         assert same_objects(plan).moved == {old: new}
+
+    @pytest.mark.parametrize("held", ["library-prod", "archive"])
+    @pytest.mark.parametrize("kind", [DATASET_MEMBER, TABLE_MEMBER])
+    def test_an_access_member_follows_its_project(self, kind, held):
+        """Destroyed at one address and made at the other, the access could be gone after it."""
+
+        def member(project: Any, who: str = READER) -> Dict[str, Any]:
+            place = {"project": project, "dataset_id": "adults", "role": ROLE, "member": who}
+            return {**place, "table_id": "loans"} if kind == TABLE_MEMBER else place
+
+        before = member(held)
+        if kind == TABLE_MEMBER:  # as the provider keeps it in the state
+            before["table_id"] = f"projects/{held}/datasets/adults/tables/loans"
+        plan = _plan(
+            _gone(f"{kind}.old", before),
+            _made(f"{kind}.library-prod", member("library-prod")),
+            _made(f"{kind}.archive", member("archive")),
+            _made(f"{kind}.other", member(held, "group:desk@library.org")),
+        )
+        pairs = same_objects(plan)
+        assert pairs.moved == {f"{kind}.old": f"{kind}.{held}"} and not pairs.uncertain
+
+    @pytest.mark.parametrize("stays", ["library-prod", "archive"])
+    def test_a_pools_member_goes_back_with_the_table_that_stays(self, stays):
+        """There the member that stays names no project, so the plan does not either."""
+        there = {"dataset_id": "adults", "table_id": "loans"}
+        member = {**there, "role": ROLE, "member": READER}
+        projects = ["library-prod", "archive"]
+        plan = _plan(
+            *(_gone(f"{TABLE_MEMBER}.{p}", {**member, "project": p}) for p in projects),
+            _made(f"{TABLE_MEMBER}.short", member),
+            _kept(OLD, {**there, "project": stays}),
+        )
+        (leaves,) = set(projects) - {stays}
+        pairs = same_objects(plan)
+        assert pairs.moved == {f"{TABLE_MEMBER}.{stays}": f"{TABLE_MEMBER}.short"}
+        assert pairs.destroyed == (f"{TABLE_MEMBER}.{leaves}",) and not pairs.uncertain
+
+    def test_a_grant_that_is_withdrawn_is_still_destroyed(self):
+        gone = {"project": "library-prod", "dataset_id": "adults", "role": ROLE, "member": READER}
+        kept = {**gone, "member": "group:desk@library.org"}
+        plan = _plan(_gone(f"{DATASET_MEMBER}.a", gone), _kept(f"{DATASET_MEMBER}.b", kept))
+        assert not same_objects(plan) and not same_objects(plan).moved
 
     def test_the_plan_that_follows_it_is_settled(self):
         moved = _change(ADULTS, _values("adults"), _values("adults"), "no-op", previous_address=OLD)

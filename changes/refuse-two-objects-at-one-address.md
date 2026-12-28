@@ -13,8 +13,10 @@
   builds. `fluid apply` stops before it asks AWS anything, so no sign-in is needed to see it.
 - The check covers what the module writes for the exposes on Snowflake (databases, schemas, tables,
   views, warehouses), AWS (Glue databases and tables, S3 buckets, Kinesis streams, Redshift external
-  schemas) and Google Cloud (Cloud Storage buckets, Pub/Sub topics and subscriptions). Two exposes on
-  the same object are still one resource.
+  schemas) and Google Cloud (Cloud Storage buckets, Pub/Sub topics and subscriptions). A table that
+  forge-cli only maintains counts too, with its bucket and database: a team's bucket `lake-raw`
+  beside the product's own `lake.raw` is refused, not taken over. Two exposes on the same object are
+  still one resource.
 
 ### Upgrade notes
 
