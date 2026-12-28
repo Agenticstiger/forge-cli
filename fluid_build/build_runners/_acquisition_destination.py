@@ -228,3 +228,53 @@ def refused_destination(exposes: Sequence[Mapping[str, Any]], stream_count: int)
         if reason:
             return f"destination: {reason}"
     return ""
+
+
+def new_place(product_id: str, build_id: str) -> str:
+    """What to do before an incremental build writes to another place: its position is kept for
+    the build, whatever the place."""
+    return (
+        "The build goes on from its last position, whatever the place: before its first run into "
+        f"a new place, remove .fluid/runs/{product_id}/{build_id}/cursors/ beside the contract, or "
+        "only newer rows arrive there."
+    )
+
+
+def run_that_wrote(records: Sequence[Any], stream: str, uri: str) -> str:
+    """The id of the newest run in ``records`` that landed ``stream`` at ``uri``, else ``""``.
+    Up to 0.55.0 a record names the object only by the stream, in ``facets.landed``."""
+    for record in map(_mapping, records):
+        landed = _mapping(_mapping(record.get("facets")).get("landed"))
+        by_stream = _mapping(landed.get("destinations")).get(stream)
+        streams = record.get("streams")
+        for result in map(_mapping, streams if isinstance(streams, list) else []):
+            if (result.get("name"), result.get("state")) == (stream, "succeeded"):
+                if uri in (result.get("destination"), by_stream):
+                    return str(record.get("run_id"))
+    return ""
+
+
+def refused_append(expose: Mapping[str, Any], uri: str, run_id: str, *, partitions: str) -> str:
+    """Why this run cannot append to ``uri``, the object in a bucket that ``run_id`` wrote: a
+    store replaces an object whole. ``partitions``: the state folder of a build that could write
+    a partitioned table instead, else ``""``."""
+    from fluid_build.iac.providers.aws import _glue_table_declared
+    from fluid_build.iac.providers.aws_layout import partitioned_hive_table
+
+    binding = _mapping(expose.get("binding"))
+    keyed = {**_mapping(binding.get("location")), "partitionBy": ["key"]}
+    reason = (
+        f"destination: this run would replace {uri}, which run {run_id} of this build wrote, with "
+        "its new rows only. Mode incremental_append cannot add rows to one object in a bucket. Use "
+        "mode full_refresh, which writes all rows in each run"
+    )
+    if _platform(binding) != "aws" or not _glue_table_declared(binding):
+        return f"{reason}, or a location.path that is another one in each run."
+    # The table reads one path: with another one in each run it would show only the last run.
+    if not partitions or not partitioned_hive_table({**binding, "location": keyed}):
+        return f"{reason}."
+    return (
+        f"{reason}, or set binding.location.partitionBy, so that each run adds files. For "
+        f"partitionBy, first move {partitions} beside the contract away: the build then starts "
+        "anew and writes all rows into the partitions."
+    )
