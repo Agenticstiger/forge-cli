@@ -24,6 +24,7 @@ from ..base import UnsupportedBindingError
 from ..naming import safe_ident, tofu_ref, unique_ident
 from ..provider_match import is_cloud
 from .snowflake_bindings import snowflake_column_name
+from .snowflake_public import PUBLIC
 from .snowflake_tags import _COLUMN_RELATIONS, _expose_object
 
 _APPLICATION = "snowflake_table_column_masking_policy_application"
@@ -247,7 +248,7 @@ def _guard_list(contract: Mapping[str, Any]) -> List[_Guard]:
         depends: List[str] = []
         if not placement.database_referenced:
             depends.append(f"snowflake_database.{db_res}")
-        if not placement.schema_referenced:
+        if not placement.schema_referenced and schema != PUBLIC:
             depends.append(f"snowflake_schema.{sc_res}")
             in_schema: Any = tofu_ref(f"snowflake_schema.{sc_res}.fully_qualified_name")
         else:

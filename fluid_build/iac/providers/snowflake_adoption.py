@@ -50,6 +50,7 @@ from ..._errors import spell
 from ..naming import TofuExpr
 from .snowflake_identifiers import identifier_problem, quoted_path
 from .snowflake_ownership import marker_line, with_marker
+from .snowflake_public import PUBLIC
 
 _LOG = logging.getLogger(__name__)
 
@@ -116,8 +117,12 @@ def _created_database(resources: Mapping[str, Any], value: Any) -> str:
 
 
 def _created_schemas(resources: Mapping[str, Any]) -> Set[Tuple[str, str]]:
-    """``(database, schema)`` of every schema the module creates in a database it creates."""
-    found: Set[Tuple[str, str]] = set()
+    """``(database, schema)`` of every schema the module creates in a database it creates, and
+    the ``PUBLIC`` each such database comes with."""
+    found: Set[Tuple[str, str]] = {
+        (_text(body.get("name")), PUBLIC)
+        for body in (resources.get("snowflake_database") or {}).values()
+    }
     section = resources.get("snowflake_schema")
     for body in (section or {}).values() if isinstance(section, Mapping) else ():
         if isinstance(body, Mapping):

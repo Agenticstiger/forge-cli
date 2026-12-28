@@ -251,6 +251,7 @@ def kind_reads(contract: Mapping[str, Any]) -> Mapping[str, Any]:
     from ..packaging import resolve_packaging
     from .snowflake import _literal_ident, _placement
     from .snowflake_columns import _like_pattern, _quoted
+    from .snowflake_public import PUBLIC
 
     cid = safe_ident(contract.get("id") or contract.get("name") or "product")
     packaging = resolve_packaging(contract)
@@ -260,7 +261,7 @@ def kind_reads(contract: Mapping[str, Any]) -> Mapping[str, Any]:
         depends: List[str] = []
         if not placement.database_referenced:
             depends.append(f"snowflake_database.{safe_ident(f'{cid}_{database}')}")
-        if not placement.schema_referenced:
+        if not placement.schema_referenced and schema != PUBLIC:
             sc_res = safe_ident(f"{cid}_{database}_{schema}")
             depends.append(f"snowflake_schema.{sc_res}")
             in_schema: Any = tofu_ref(f"snowflake_schema.{sc_res}.fully_qualified_name")

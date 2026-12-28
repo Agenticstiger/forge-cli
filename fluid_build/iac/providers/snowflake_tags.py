@@ -68,6 +68,7 @@ from ..importer import ImportBlock
 from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..packaging import ContainerDecision, PackagingError, resolve_packaging
 from ..provider_match import is_cloud
+from . import snowflake_public
 from .snowflake_bindings import snowflake_column_name
 from .snowflake_platform import is_snowflake_cataloged, is_snowflake_iceberg
 
@@ -995,7 +996,8 @@ def import_blocks(
     this cannot plan is the emitter's to refuse. Creating a tag over an existing one fails, so
     each is imported once the schema that holds it is in state (``id_from``): its
     ``fully_qualified_name`` completes the id. Associations are never imported: creating one sets
-    the tag, which is idempotent.
+    the tag, which is idempotent. In the product's own ``PUBLIC`` the database completes
+    the id, and in a shared database's there is no import (:mod:`snowflake_public`).
     """
     if not schema_keys or (not exposes and not other_objects):
         return []
@@ -1010,12 +1012,20 @@ def import_blocks(
         _LOG.warning("snowflake: no tag import candidates", exc_info=True)
         return []
     home = min(schema_keys)
+    holder, prefix = f"snowflake_schema.{home}", "{}."
+    public = snowflake_public.owned(contract).get(home)
+    if public is not None:
+        database, referenced = public
+        if referenced:  # another product's tag may sit there: take none over
+            return []
+        holder = f"snowflake_database.{safe_ident(f'{cid}_{database}')}"
+        prefix = f'{{}}."{snowflake_public.PUBLIC}".'
     return [
         ImportBlock(
             to=f"snowflake_tag.{tag_key(cid, name)}",
-            id='{}."' + name + '"',
+            id=f'{prefix}"{name}"',
             best_effort=True,
-            id_from=(f"snowflake_schema.{home}", "fully_qualified_name"),
+            id_from=(holder, "fully_qualified_name"),
         )
         for name in sorted(names)
     ]

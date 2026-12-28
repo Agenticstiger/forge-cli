@@ -211,8 +211,8 @@ def _plan_infrastructure(
             }
         )
 
-    # Ensure schema exists
-    if db_name and schema_name:
+    # Ensure schema exists. PUBLIC comes with its database and is only named.
+    if db_name and schema_name and schema_name != "PUBLIC":
         actions.append(
             {
                 "id": f"schema_{db_name}_{schema_name}",
