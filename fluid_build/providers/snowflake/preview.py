@@ -175,6 +175,26 @@ class SourceSchema:
     objects: Tuple[str, ...]
 
 
+#: A policy ``fluid apply`` attaches to a table for the contract's ``policy.authz``: its
+#: ``POLICY_KIND``, the column of a masking policy (empty for a row access policy) and its name.
+Declared = Tuple[str, str, str]
+
+
+def _lacking(declared: Iterable[Declared], rows: Iterable[Mapping[str, Any]]) -> Optional[str]:
+    """Which of ``declared`` is not in force in ``rows`` (``POLICY_REFERENCES`` of the table)."""
+    there = {
+        tuple(str(r.get(k) or "") for k in ("policy_kind", "ref_column_name", "policy_name"))
+        for r in rows
+        if str(r.get("policy_status") or "").upper() == "ACTIVE"
+    }
+    missing = sorted(d for d in declared if d not in there)
+    masked = [column for kind, column, _name in missing if kind == "MASKING_POLICY"]
+    out = [f"the masking policy on {', '.join(masked)}"] if masked else []
+    if len(masked) < len(missing):
+        out.append("the row access policy")
+    return " and ".join(out) or None
+
+
 @dataclass(frozen=True)
 class Target:
     """The schemas a preview of this contract clones, and its tag home."""
@@ -182,6 +202,8 @@ class Target:
     contract_id: str
     schemas: Tuple[SourceSchema, ...]
     tag_home: Tuple[str, str]
+    #: By (database, schema, table), the policies the contract declares there.
+    declared: Mapping[Tuple[str, str, str], FrozenSet[Declared]] = field(default_factory=dict)
 
     @property
     def databases(self) -> Tuple[str, ...]:
@@ -193,6 +215,37 @@ class Target:
 
 def _refuse_target(message: str, *suggestions: str) -> PreviewRefusal:
     return PreviewRefusal("preview_contract_unsupported", message, suggestions)
+
+
+def _declared_policies(
+    resources: Mapping[str, Any], schemas: Mapping[str, Tuple[str, str]]
+) -> Dict[Tuple[str, str, str], FrozenSet[Declared]]:
+    """The :data:`Declared` policies of each table of the module ``resources``; ``schemas`` holds
+    the database and name of each schema by its reference. Refuses a policy whose table is not
+    found: a copy it is not asked about would be open."""
+
+    def named(kind: str, reference: Any) -> str:
+        key = str(reference).removeprefix(f"${{{kind}.").removesuffix(".fully_qualified_name}")
+        return str(resources[kind][key]["name"])
+
+    found: Dict[str, Set[Declared]] = {}
+    for body in resources.get("snowflake_table_column_masking_policy_application", {}).values():
+        policy = named("snowflake_masking_policy", body["masking_policy"])
+        found.setdefault(str(body["table"]), set()).add(
+            ("MASKING_POLICY", str(body["column"]), policy)
+        )
+    places: Dict[str, Tuple[str, str, str]] = {}
+    for key, body in resources.get("snowflake_table", {}).items():
+        table = f"${{snowflake_table.{key}.fully_qualified_name}}"
+        for row in body.get("row_access_policy") or []:
+            policy = named("snowflake_row_access_policy", row["policy_name"])
+            found.setdefault(table, set()).add(("ROW_ACCESS_POLICY", "", policy))
+        if str(body.get("schema")) in schemas:
+            places[table] = (*schemas[str(body["schema"])], str(body["name"]))
+    lost = sorted(set(found) - set(places))
+    if lost:
+        raise _refuse_target(f"The table of a mask or row filter is not found: {', '.join(lost)}.")
+    return {places[table]: frozenset(policies) for table, policies in found.items()}
 
 
 def target_of(contract: Mapping[str, Any]) -> Target:
@@ -279,7 +332,13 @@ def target_of(contract: Mapping[str, Any]) -> Target:
         SourceSchema(database, schema, tuple(sorted(names)))
         for (database, schema), names in sorted(objects.items())
     )
-    return Target(str(contract.get("id") or ""), schemas, (home_db, home_body["name"]))
+    named = {f"${{snowflake_schema.{key}.name}}": place for place, key in owned.items()}
+    return Target(
+        str(contract.get("id") or ""),
+        schemas,
+        (home_db, home_body["name"]),
+        _declared_policies(resources, named),
+    )
 
 
 # --------------------------------------------------------------------------------------------
@@ -884,22 +943,35 @@ def _policy_text(session: Session, database: str, schema: str, name: str, kind: 
     return signature, returns, body
 
 
-def _policies(
+#: The kind of policy that deletes expired rows. A clone carries none, and it restricts no reader.
+_EXPIRY = "STORAGE_LIFECYCLE_POLICY"
+
+
+def _policy_rows(
     session: Session, database: str, schema: str, name: str, kind: str
-) -> Set[Tuple[str, str, str, str, str, str, PolicyText]]:
-    """``(kind, column, argument columns, policy, tag, status, text)`` of every policy on table or
-    view ``name``: the database and schema of a policy are left out (a clone's policies are copies
-    with the same names), its text is kept, so a copy whose source policy changed since does not
-    match, nor one whose source policy now reads another column."""
+) -> List[Dict[str, Any]]:
+    """Every policy ``POLICY_REFERENCES`` lists on table or view ``name``."""
     domain = "view" if kind in _VIEWS else "table"
-    rows = session.query(
+    return session.query(
         "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_KIND, REF_COLUMN_NAME, REF_ARG_COLUMN_NAMES, "
         "POLICY_NAME, TAG_NAME, POLICY_STATUS "
         f"FROM TABLE({q(database)}.INFORMATION_SCHEMA.POLICY_REFERENCES("
         f"REF_ENTITY_NAME => {lit(_fqn(database, schema, name))}, REF_ENTITY_DOMAIN => {lit(domain)}))"
     )
+
+
+def _policies(
+    session: Session, rows: Iterable[Mapping[str, Any]]
+) -> Set[Tuple[str, str, str, str, str, str, PolicyText]]:
+    """``(kind, column, argument columns, policy, tag, status, text)`` of every policy in ``rows``
+    (:func:`_policy_rows`) that a copy must have too, so not of an :data:`_EXPIRY`: the database
+    and schema of a policy are left out (a clone's policies are copies with the same names), its
+    text is kept, so a copy whose source policy changed since does not match, nor one whose source
+    policy now reads another column."""
     out = set()
     for r in rows:
+        if str(r.get("policy_kind") or "").upper() == _EXPIRY:
+            continue
         policy = str(r.get("policy_name") or "")
         text = _policy_text(
             session,
@@ -1050,6 +1122,8 @@ class Parity:
     database: Optional[str]  #: why every object is held back, if it is
     #: Each schema a role may still hold a grant in: why. Its copies may well match.
     closed: Mapping[str, str] = field(default_factory=dict)
+    #: (schema, name) of each table that keeps the rows its source deletes when they expire.
+    keeps_rows: Tuple[Tuple[str, str], ...] = ()
 
     @property
     def views_blocked(self) -> bool:
@@ -1081,14 +1155,51 @@ def _view_queries(session: Session, database: str, schema: str) -> Dict[str, str
     return {_plain(r.get("name")): str(r.get("text") or "") for r in rows}
 
 
+def _columns(
+    session: Session, database: str, schemas: Sequence[str]
+) -> Dict[Tuple[str, str], Set[str]]:
+    """The columns of each table and view in ``schemas``, by (schema, name)."""
+    listed = ", ".join(lit(s) for s in schemas)
+    out: Dict[Tuple[str, str], Set[str]] = {}
+    for row in session.query(
+        f"SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME FROM {q(database)}."
+        f"INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA IN ({listed})"
+    ):
+        place = (str(row.get("table_schema")), str(row.get("table_name")))
+        out.setdefault(place, set()).add(str(row.get("column_name")))
+    return out
+
+
+def _why_columns_differ(source: Optional[Set[str]], copy: Optional[Set[str]]) -> Optional[str]:
+    """Why the columns of a copy hold it back, or ``None``: it has one its source lost."""
+    if not source or not copy:
+        return "its columns, or those of its source, cannot be read by the running role"
+    lost = sorted(copy - source)
+    if not lost:
+        return None
+    return (
+        f"its source no longer has the column {', '.join(lost)}: destroy and create the preview "
+        "again"
+    )
+
+
 def _why_policies_differ(
-    session: Session, database: str, preview: str, schema: str, name: str, kind: str
+    session: Session,
+    declared: Iterable[Declared],
+    source_rows: Sequence[Mapping[str, Any]],
+    copy_rows: Sequence[Mapping[str, Any]],
 ) -> Optional[str]:
-    """Why the policies on a copy do not match those on its source, or ``None``."""
+    """Why the policies on a copy hold it back, or ``None``: its source lacks one the contract
+    declares, or the copy does not match its source."""
     from .preview_policies import why_held_back
 
-    source = _policies(session, database, schema, name, kind)
-    copy = _policies(session, preview, schema, name, kind)
+    lacking = _lacking(declared, source_rows)
+    if lacking is not None:
+        return (
+            f"its source lacks {lacking}, which the contract declares: when fluid apply has put "
+            "that on the source, destroy and create the preview again"
+        )
+    source, copy = _policies(session, source_rows), _policies(session, copy_rows)
     if source != copy:
         return "its policies are not those of its source"
     for *_where, policy, _tag, _status, (_signature, _returns, body) in sorted(copy):
@@ -1136,14 +1247,20 @@ def parity_of(
     schemas: Sequence[str],
     running: RoleClosure,
     check: _TagCheck,
+    declared: Optional[Mapping[Tuple[str, str, str], FrozenSet[Declared]]] = None,
 ) -> Parity:
     """The :class:`Parity` of ``preview`` against ``database``. A copy matches when
 
     * ``running``, the role that runs create, owns it and its source, so create can confirm the
       policies of both;
+    * it has no column that its source lost since;
+    * its source carries the policies the contract declares for it (``declared``, :class:`Target`): a
+      build that makes a table again leaves it bare until the next apply, and a clone of it is
+      as bare;
     * it carries the policies of its source (``POLICY_REFERENCES``) and no other, on the same
       columns, with the same signature, return type and body, so a policy attached, changed or
-      removed on the source since the clone does not match;
+      removed on the source since the clone does not match. A storage lifecycle policy, which no
+      clone carries, does not count: the table is named in ``keeps_rows``;
     * none of them may answer differently there (:mod:`.preview_policies`), for example from a
       mapping table that is as old as the clone;
     * a view has the text its source has now, and does not ask who is reading.
@@ -1166,6 +1283,9 @@ def parity_of(
         for s in sorted({s for s, _name, kind in objects if kind in _VIEWS})
     }
 
+    source_columns, copy_columns = (_columns(session, d, schemas) for d in (database, preview))
+    keeps_rows: List[Tuple[str, str]] = []
+
     def why(schema: str, name: str, kind: str) -> Optional[str]:
         if any(check(schema, name) for check in not_ours):
             return "create cannot confirm its policies: the running role does not own it and its source"
@@ -1174,7 +1294,14 @@ def parity_of(
             reason = why_hidden(text) or check.why_object(session, side, schema, name)
             if reason is not None:
                 return reason
-        reason = _why_policies_differ(session, database, preview, schema, name, kind)
+        place = (schema, name)
+        source, copy = (_policy_rows(session, d, *place, kind) for d in (database, preview))
+        if any(str(r.get("policy_kind") or "").upper() == _EXPIRY for r in source):
+            keeps_rows.append(place)
+        wanted = (declared or {}).get((database, *place), frozenset())
+        reason = _why_columns_differ(
+            source_columns.get(place), copy_columns.get(place)
+        ) or _why_policies_differ(session, wanted, source, copy)
         if reason is not None or kind not in _VIEWS:
             return reason
         now, then = (t.get(name, "") for t in texts[schema])
@@ -1184,7 +1311,8 @@ def parity_of(
         return None if reason is None else f"its text {reason}"
 
     failing = {(s, n): reason for s, n, k in objects if (reason := why(s, n, k)) is not None}
-    return Parity(failing, held_schemas, _why_database_open(session, database))
+    why_all = _why_database_open(session, database)
+    return Parity(failing, held_schemas, why_all, keeps_rows=tuple(keeps_rows))
 
 
 def reviewer_grants(
@@ -1675,20 +1803,24 @@ def _check_nothing_else(
 def _grant_reviewers(
     session: Session,
     record: pe.PreviewRecord,
+    target: Target,
     running: RoleClosure,
     reviewers: Sequence[RoleClosure],
     progress: _Progress,
     still_open: Mapping[str, Mapping[str, str]],
-) -> Tuple[List[Tuple[str, str, str]], List[str]]:
-    """``(SELECT grants made, objects held back)``: each reviewer's grants, then a read that
-    the preview carries no grant but those. An object is named once, with its reviewers. A schema
-    in ``still_open`` gets no USAGE, and its objects are held back for the reason given there."""
+) -> Tuple[List[Tuple[str, str, str]], List[str], List[str]]:
+    """``(SELECT grants made, objects held back, tables that keep expired rows)``: each reviewer's
+    grants, then a read that the preview carries no grant but those. An object is named once, with
+    its reviewers. A schema in ``still_open`` gets no USAGE, and its objects are held back for the
+    reason given there."""
     granted: List[Tuple[str, str, str]] = []
     held_back: Dict[str, List[str]] = {}
     planned: Set[Tuple[str, str, str]] = set()
     check = _TagCheck.of(running, record) if reviewers else _TagCheck(None)
     parities = {
-        d.preview: parity_of(session, d.source, d.preview, d.schemas, running, check)
+        d.preview: parity_of(
+            session, d.source, d.preview, d.schemas, running, check, target.declared
+        )
         for d in record.databases
         if reviewers
     }
@@ -1721,7 +1853,9 @@ def _grant_reviewers(
     for database in record.databases:
         given = [s for s in database.schemas if s not in still_open[database.preview]]
         _check_nothing_else(session, database, given if reviewers else [], planned)
-    return granted, [f"{name} (for {', '.join(roles)})" for name, roles in held_back.items()]
+    keeps_rows = [f"{p}.{s}.{n}" for p, parity in parities.items() for s, n in parity.keeps_rows]
+    back = [f"{name} (for {', '.join(roles)})" for name, roles in held_back.items()]
+    return granted, back, keeps_rows
 
 
 def _inventory(
@@ -1921,6 +2055,22 @@ def held_back_line(record: pe.PreviewRecord) -> List[str]:
     ]
 
 
+#: What the note of a table that keeps the rows its source deletes starts with; its name follows.
+_KEEPS_ROWS = "keeps expired rows: "
+
+
+def kept_rows_line(record: pe.PreviewRecord) -> List[str]:
+    """The line, if any, that names the tables whose source deletes expired rows."""
+    names = [n[len(_KEEPS_ROWS) :] for n in record.notes if n.startswith(_KEEPS_ROWS)]
+    if not names:
+        return []
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return [
+        "These tables of the preview keep the rows that their source deletes when they expire, "
+        f"because a clone carries no storage lifecycle policy: {', '.join(names[:5])}{more}"
+    ]
+
+
 def _closing_warnings(views: Sequence[str]) -> List[str]:
     out: List[str] = []
     if views:
@@ -1974,8 +2124,8 @@ def create(
     try:
         _make(session, target, options, checked, expires, progress)
         still_open = _make_private_all(session, record, checked.reviewers, progress)
-        granted, held_back = _grant_reviewers(
-            session, record, checked.closure, checked.reviewers, progress, still_open
+        granted, held_back, keeps_rows = _grant_reviewers(
+            session, record, target, checked.closure, checked.reviewers, progress, still_open
         )
         calls, views, semantic, missing, warnings = _inventory(
             session, record, target, checked.closure
@@ -2002,9 +2152,17 @@ def create(
         semantic_views_reading_source=tuple(semantic),
         not_cloned=tuple(missing),
         seconds=round(time.monotonic() - started, 2),
-        notes=tuple(f"{_HELD_BACK}{name}" for name in held_back),
+        notes=(
+            *(f"{_HELD_BACK}{name}" for name in held_back),
+            *(f"{_KEEPS_ROWS}{name}" for name in keeps_rows),
+        ),
     ).validate()
-    warnings += held_back_line(record) + _closing_warnings(views) + semantic_views_line(record)
+    warnings += (
+        held_back_line(record)
+        + kept_rows_line(record)
+        + _closing_warnings(views)
+        + semantic_views_line(record)
+    )
     return CreateResult(record, warnings, progress.statements)
 
 

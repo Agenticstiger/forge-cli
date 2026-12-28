@@ -106,6 +106,24 @@ class TestCreate:
             text = " ".join((shown.out + shown.err).split())
             assert f"{P}.LENDING.MODEL" in text and "still read the source's tables" in text
 
+    def test_create_and_list_name_a_table_whose_source_deletes_expired_rows(
+        self, project, monkeypatch, capsys
+    ) -> None:
+        account = Snowflake()
+        account.policies = {
+            "LIBRARY.LENDING.LOANS": [
+                {"policy_kind": "STORAGE_LIFECYCLE_POLICY", "policy_status": "ACTIVE"}
+            ]
+        }
+        _use(monkeypatch, account.session())
+        assert cli.run_create(_args(reviewer_roles=["REVIEW"])) == 0
+        made = capsys.readouterr()
+        assert cli.run_list(_args()) == 0
+        listed = capsys.readouterr()
+        for shown in (made, listed):
+            text = " ".join((shown.out + shown.err).split())
+            assert f"no storage lifecycle policy: {P}.LENDING.LOANS" in text
+
     def test_a_failed_privacy_step_writes_a_failed_record_and_says_how_to_finish(
         self, project, monkeypatch
     ) -> None:
