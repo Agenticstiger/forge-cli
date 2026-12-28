@@ -800,7 +800,7 @@ jobs:
           FLUID_KAFKA_LIVE_BOOTSTRAP: 127.0.0.1:29092
           FLUID_KAFKA_LIVE_CONTAINER: ${{ env.SR_KAFKA }}
           FLUID_SR_LIVE_CONTAINER: ${{ env.SR_REGISTRY }}
-        run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py tests/integration/test_kafka_topic_live.py tests/integration/test_profile_kafka_live.py tests/integration/test_profile_kafka_registry_live.py --junitxml=confluent-sr.xml
+        run: python -m pytest -v -m emulated_heavy tests/integration/test_confluent_schema_registry_live.py tests/integration/test_kafka_topic_live.py tests/integration/test_profile_kafka_live.py tests/integration/test_profile_kafka_registry_live.py tests/integration/test_live_tests_real_address_guard.py --junitxml=confluent-sr.xml
 
       # pytest exits 0 on an all-skipped run. This does not.
       # The allowlist comment is for a test name below that ends in "secret", which the
@@ -813,6 +813,7 @@ jobs:
             --require "Kafka topics=tests/integration/test_kafka_topic_live.py" \
             --require "Kafka topic profiles=tests/integration/test_profile_kafka_live.py" \
             --require "Profiles of registry records=tests/integration/test_profile_kafka_registry_live.py" \
+            --require "Address guard of the live tests=tests/integration/test_live_tests_real_address_guard.py" \
             --allow-skip "tests/integration/test_profile_kafka_live.py::test_an_account_that_may_read_the_topic_alone_reads_it_over_tls=needs a SASL_SSL listener of the broker (FLUID_KAFKA_LIVE_SECURE_*); this job starts a plaintext one" \
             --allow-skip "tests/integration/test_profile_kafka_live.py::test_a_wrong_password_and_an_unknown_authority_are_named_without_a_secret=needs a SASL_SSL listener of the broker (FLUID_KAFKA_LIVE_SECURE_*); this job starts a plaintext one" \
             --allow-skip "tests/integration/test_profile_kafka_registry_live.py::test_a_registry_that_asks_for_a_login_gets_it=needs a registry that asks for a login (FLUID_SR_LIVE_SECURE_*); this job starts one without"

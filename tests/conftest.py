@@ -1014,6 +1014,10 @@ def _disable_ssrf_guard_for_unit_tests(request):
     The guard itself is tested explicitly in ``tests/util/test_safe_http.py``
     — we DON'T noop there. Detection by path so the policy stays local
     to one file even if new tests land for the guard later.
+
+    A test marked ``emulated_heavy`` keeps the guard too: it talks to a real
+    service at an address that resolves, and the clients of a schema registry,
+    of Kafka Connect and of a catalog refuse a request that was not pinned.
     """
     fspath = str(getattr(request.node, "fspath", "") or "")
     # Files that exercise the SSRF guard end-to-end and therefore need the
@@ -1025,7 +1029,8 @@ def _disable_ssrf_guard_for_unit_tests(request):
         "tests/build_runners/test_deployment_host_policy_real_pin_hook.py",
         "tests/profiler/test_kafka_registry.py",
     )
-    if any(marker in fspath for marker in _real_guard_files):
+    live = request.node.get_closest_marker("emulated_heavy") is not None
+    if live or any(marker in fspath for marker in _real_guard_files):
         yield
         return
 
