@@ -35,7 +35,9 @@
   it failed. The new file repeats only what makes a dataset, a bucket, a database or a topic.
 - A Snowflake flow reads its user and password from two Prefect `Secret` blocks,
   `snowflake-user` and `snowflake-password`. The file says how to make them. The account is always
-  yours, from your own environment (`SNOWFLAKE_ACCOUNT`), never the contract's.
+  yours, never the contract's: the command takes it from your own environment
+  (`SNOWFLAKE_ACCOUNT`) and writes it into the file. To run the flow against another account, make
+  the file again.
 - `schedule: daily`, `weekly` and `monthly` in an exported AWS flow mean midnight, as everywhere
   else. The file said 02:00.
 - An `aws.redshift.execute_sql` task needs `params.database`. The file filled in `dev`.
