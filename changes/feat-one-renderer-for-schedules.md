@@ -68,3 +68,7 @@
   yours, from `SNOWFLAKE_ACCOUNT`, because the job logs in with your user and password: a
   contract bound to another account is refused, and so is an account from the project's own
   `.env` file.
+- `fluid validate --format json` and `--format sarif` give the warning about a root
+  `providerActions` the code `ERR_CONTRACT_UNSCHEDULED_PROVIDER_ACTION`. It was
+  `ERR_CONTRACT_UNRENDERED_ORCHESTRATION_TASK`, which stays for the entries of
+  `orchestration.tasks`.

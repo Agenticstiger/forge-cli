@@ -6,8 +6,7 @@
     file under `runtime/out`, an Iceberg table among them. It is refused, with the field to
     add;
   - a `location.path` from a variable, such as `{{ env.LAKE }}`, was judged before the variable
-    was read. A `gs://` value became a local file of that name and is refused now, and an `s3://`
-    value lands in the bucket;
+    was read. A `gs://` value is refused with the reason, and an `s3://` value lands in the bucket;
   - a further output of the build on `kubernetes`, `postgres` or another platform the build cannot
     write to was one warning. It is refused, as the first output is. One on `pgvector`, `kafka` or
     `confluent` stays a warning: another stage delivers it.

@@ -17,6 +17,8 @@
   `1orders` moves from `orders_dag.py` to `task_1orders_dag.py`, and with
   `fluid scaffold-composer` from `orders.py` to `task_1orders.py`. With both files in the folder
   Airflow runs the tasks twice. The new DAG starts without the history of the old one.
+  `fluid export` keeps `1orders_dag.py`. For a contract with scheduled builds,
+  `fluid generate schedule` refuses such an id, as before: rename the contract.
 - **Two contracts that got the same name now stop the second command**, and the message says what
   helps: another folder, another id for one of the two contracts or builds, or
   `fluid generate schedule --dag-id`. If you renamed a contract, delete the file it had under its

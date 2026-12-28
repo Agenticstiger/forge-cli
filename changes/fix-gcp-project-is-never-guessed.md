@@ -21,5 +21,6 @@
   `binding.location.project`. Without one, the module of `fluid generate iac` and `fluid apply`
   leaves out what a trigger adds, such as a Cloud Scheduler job, and a warning says so.
 - When several of the variables name different projects, the order above decides now. Before,
-  `GOOGLE_CLOUD_PROJECT` came first and `FLUID_PROJECT` second. For `fluid diff`,
-  `FLUID_PROJECT` is also the default of `--project`, which wins over all of them.
+  `GOOGLE_CLOUD_PROJECT` came first and `FLUID_PROJECT` second; for `fluid export` it was the other
+  way round. For `fluid diff`, `FLUID_PROJECT` is also the default of `--project`, which wins over
+  all of them.
