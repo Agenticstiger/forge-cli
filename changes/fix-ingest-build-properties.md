@@ -4,7 +4,8 @@
   builds these three engines read `properties.dlt`, `properties.meltano`, `properties.airbyte`, and
   for Meltano `properties.delivery` and `properties.quality`, from the first build, whichever build
   ran. The second build could load the first one's source. Two builds of different engines, both
-  without an `id`, landed in the first one's expose; each lands in its own now.
+  without an `id`, landed in the first one's expose; each lands in the expose its
+  `outputs` name now.
 
 ### Upgrade notes
 
