@@ -81,7 +81,6 @@ _NO_LEGAL_NAME = (
     "The legal data holder is written with the legal name of an organization, which the "
     "contract does not give."
 )
-_MISSING = "The contract does not say it, and the specification requires it."
 _CREDENTIAL = "It can hold a credential."
 _METADATA_REASONS.update(
     {
