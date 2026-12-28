@@ -136,6 +136,24 @@ def models_beside(
     )
 
 
+def models_named_like_exposes(
+    contract: Mapping[str, Any],
+    build: Mapping[str, Any],
+    project: Optional[Path],
+    *,
+    own_folder: bool = False,
+) -> FrozenSet[str]:
+    """The exposes ``build`` does not write that a model of another dbt build in the folder
+    ``project`` is named after, whoever writes them. Without its entry in ``schema.yml`` such a
+    model would lose the version of the expose and build a table of the bare name."""
+    if own_folder or project is None or not (project / "models").is_dir():
+        return frozenset()
+    named = not_of(contract, build) & _stage_writers(contract, build).keys()
+    return frozenset(
+        path.stem for path in (project / "models").rglob("*.sql") if path.stem in named
+    )
+
+
 def _starts_with(path: Path, header: str) -> bool:
     try:
         return path.read_text(encoding="utf-8").startswith(header)
