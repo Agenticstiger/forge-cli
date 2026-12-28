@@ -20,6 +20,7 @@ import yaml
 
 from fluid_build.cli import main, mcp_output_port
 from fluid_build.cli._common import CLIError
+from tests.build_runners.test_connector_names import _build
 from tests.output_ports._serve_harness import serve_runner
 
 pytest.importorskip("duckdb")
@@ -178,6 +179,108 @@ def test_what_only_a_local_apply_refuses_is_served(serve: Any) -> None:
         contract, logging.getLogger("test"), command="mcp output-port serve"
     )
     assert refusal is None
+
+
+def _ingest(build_id: str, engine: str = "kafka-connect", **settings: Any) -> Dict[str, Any]:
+    return {**_build(build_id, engine, **settings), "outputs": ["loans"]}
+
+
+def _served_before(kind: str) -> Dict[str, Any]:
+    """A contract that an earlier release served and that ``fluid plan`` refuses for a build, or
+    for an expose that is not the one served."""
+    contract = _contract()
+    if kind == "a bucket written as an address":
+        location = {"bucket": "s3://library-lake", "path": "fines/", "database": "library"}
+        fines = _contract()["exposes"][0]
+        fines["exposeId"] = "fines"
+        fines["binding"] = {
+            "platform": "aws",
+            "format": "parquet",
+            "location": {**location, "table": "fines", "region": "eu-central-1"},
+        }
+        contract["exposes"].append(fines)
+    elif kind == "a data profile bound as a table":
+        fixture = Path(__file__).parents[1] / "fixtures/contracts/data_profile"
+        profiled = yaml.safe_load((fixture / "library_loans_077.yaml").read_text("utf-8"))
+        profiled["exposes"][1]["binding"]["location"]["table"] = "loans_profile"
+        contract = {**profiled, "exposes": [*contract["exposes"], *profiled["exposes"]]}
+        contract["exposes"][0]["exposeId"] = "shelf"
+    elif kind == "an image signature":
+        signature = {"image_signature": {"verifier": "cosign", "publicKey": "kms://library/key"}}
+        contract["builds"] = [_ingest("loans", **signature)]
+    elif kind == "one connector name for two builds":
+        contract["builds"] = [_ingest("loans"), _ingest("fines")]
+    elif kind == "one id for two builds":
+        contract["builds"] = [
+            _ingest("loans", connector_name="desk-loans"),
+            _ingest("loans", connector_name="desk-fines"),
+        ]
+    else:
+        assert kind == "a sink that does not say what it does with changes"
+        contract["fluidVersion"] = "0.7.7"
+        fines = _contract()["exposes"][0]
+        fines["exposeId"] = "fines"
+        fines["binding"] = {
+            "platform": "aws",
+            "format": "iceberg",
+            "location": {
+                **{"bucket": "library-lake", "region": "eu-central-1"},
+                **{"database": "library", "table": "fines"},
+            },
+        }
+        fines["contract"]["schema"][0]["semanticType"] = "primary_key"
+        contract["exposes"].append(fines)
+        build = _ingest("fines", "debezium", server={"sink": {"type": "iceberg"}})
+        build["properties"]["debezium"]["deployment"] = {"mode": "embedded"}
+        build["properties"]["sink"] = {"format": "iceberg"}
+        build["outputs"] = ["fines"]
+        contract["builds"] = [build]
+    return contract
+
+
+@pytest.mark.parametrize("command", ["serve", "doctor"])
+@pytest.mark.parametrize(
+    ("kind", "refusal"),
+    [
+        ("a bucket written as an address", "bucket_is_an_address"),
+        ("a data profile bound as a table", "data_profile_binding_refused"),
+        ("an image signature", "image_signature"),
+        ("one connector name for two builds", "same Kafka Connect cluster"),
+        ("one id for two builds", "already used by"),
+        ("a sink that does not say what it does with changes", "sink_changes_refused"),
+    ],
+)
+def test_what_stops_a_build_or_an_apply_is_served(
+    serve: Any, path: Path, capsys: Any, kind: str, refusal: str, command: str
+) -> None:
+    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
+
+    contract = _served_before(kind)
+    with pytest.raises(CLIError) as refused:
+        _gate_contract_for_plan_or_apply(contract, logging.getLogger("test"), command="plan")
+    said = refused.value.context.get("errors") or [refused.value.event]
+    assert len(said) == 1 and refusal in said[0], said
+
+    served = contract["exposes"][0]["exposeId"]
+    if command == "serve":
+        code, said, started = serve(contract, expose_id=served)
+        assert code == 0, said
+        assert len(started) == 1
+        return
+    path.write_text(yaml.safe_dump(contract), encoding="utf-8")
+    capsys.readouterr()
+    main(["mcp", "output-port", "doctor", str(path), "--expose-id", served, "--json"])
+    checks = {check["name"]: check for check in json.loads(capsys.readouterr().out)["checks"]}
+    assert checks["contract_valid"]["status"] == "ok", checks["contract_valid"]
+
+
+def test_an_expose_id_used_twice_is_refused(serve: Any) -> None:
+    """The port finds what it serves, and the policy it serves it under, by that id."""
+    contract = _contract()
+    contract["exposes"].append(_contract()["exposes"][0])
+    code, said, started = serve(contract, expose_id="loans")
+    assert code == 1 and not started
+    assert "'loans' is already used by" in said
 
 
 def _doctor(path: Path, capsys: Any, *, as_json: bool) -> Any:

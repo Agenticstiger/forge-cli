@@ -62,7 +62,9 @@
 
 - **Existing exports change the next time they are written.** An ODPS 4.1 or 4.2 document
   written again from the same contract can lose or change the values listed above. An ODCS
-  export of a contract with `qos.latencyP95` writes `latencyP95` in place of `latency`.
+  export of a contract with `qos.latencyP95` writes `latencyP95` in place of `latency`. An ODCS file
+  that an earlier version wrote still holds that value as `latency`, and an import now keeps it as a
+  label: export the file again from the FLUID contract.
 - A definition of `metadata.sla.declarative` named like an output's (`default`) is written
   beside it as `default-2`, not in place of it.
 - A consumer that reads `SLA.availability` or `SLA.freshness` from the ODPS document of a

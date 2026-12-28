@@ -121,6 +121,8 @@ def test_two_debezium_builds_with_one_server_name_are_refused():
     (message,) = _messages(_build("loans", "debezium"), fines)
     assert "server name 'bronze_library_desk'" in message
     assert "set properties.debezium.server_name (or topic.prefix" in message
+    # With a connector name each, both can be running: the new name is not free for its readers.
+    assert "If both run" in message and "move its readers" in message
     fines["properties"]["debezium"]["server_name"] = "desk_fines"
     assert _messages(_build("loans", "debezium"), fines) == []
 

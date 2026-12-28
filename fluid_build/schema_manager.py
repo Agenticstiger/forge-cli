@@ -1195,6 +1195,7 @@ class FluidSchemaManager:
         schema_version: Optional[Union[str, SchemaVersion]] = None,
         offline_only: bool = False,
         locate: Optional[Callable[..., Optional[str]]] = None,
+        served_only: bool = False,
     ) -> ValidationResult:
         """
         Validate a FLUID contract against appropriate schema.
@@ -1209,6 +1210,8 @@ class FluidSchemaManager:
             locate: For a path in ``contract``, the fragment it was written in
                 (``fragments/x.yaml:21``), or ``None`` for the root contract;
                 an error in a fragment is prefixed with it
+            served_only: For a command that only reads the exposes, an MCP output port
+                (:meth:`check_whole_contract`)
 
         Returns:
             ValidationResult with details
@@ -1258,7 +1261,9 @@ class FluidSchemaManager:
             if JSONSCHEMA_AVAILABLE and "$schema" in schema:
                 # Use JSON Schema validation
                 schema_valid = self._validate_with_jsonschema(contract, schema, result, locate)
-                is_valid = self.check_whole_contract(contract, result, schema_valid=schema_valid)
+                is_valid = self.check_whole_contract(
+                    contract, result, schema_valid=schema_valid, served_only=served_only
+                )
                 is_valid = is_valid and schema_valid
             else:
                 # Fallback to a minimal required-field check only when the
@@ -1286,7 +1291,12 @@ class FluidSchemaManager:
         return result
 
     def check_whole_contract(
-        self, contract: Dict[str, Any], result: ValidationResult, *, schema_valid: bool
+        self,
+        contract: Dict[str, Any],
+        result: ValidationResult,
+        *,
+        schema_valid: bool,
+        served_only: bool = False,
     ) -> bool:
         """The checks of a whole contract that JSON Schema cannot express, added to ``result``:
         managed streaming (only when ``schema_valid``: it reads shapes the schema has checked),
@@ -1296,8 +1306,14 @@ class FluidSchemaManager:
         The one list of these checks for both reports of ``fluid validate``: a contract file's
         (:meth:`validate_contract`) and a bundle's (``cli/validate.py``, which pipeline stage 2
         and ``fluid ship`` run). A check written anywhere else does not reach a bundle.
+
+        ``served_only`` is for a command that builds and deploys nothing, an MCP output port. It
+        finds its expose by the id, so an id used twice is an error there too. The other checks
+        are about what a build or a provider does, and do not run.
         """
         try:
+            if served_only:
+                return self._validate_unique_expose_ids(contract, result)
             valid = self._validate_managed_streaming(contract, result) if schema_valid else True
             # Read apart from the schema's verdict: it looks at the ids only and skips every
             # other shape, so a contract with this and another problem reports both in one run.

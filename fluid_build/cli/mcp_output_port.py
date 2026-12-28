@@ -635,15 +635,14 @@ def _contract_refusal(contract: Any, logger: logging.Logger, *, command: str) ->
     """Why ``contract`` does not pass the schema check, or ``None`` when it does.
 
     The function that ``fluid plan`` and ``fluid apply`` call for it, offline: what the gateway
-    enforces is what the contract says in the words of its schema. Without the two refusals about
-    what the local provider would write, since nothing is written. A text and not an error,
-    because standard output belongs to the MCP client."""
+    enforces is what the contract says in the words of its schema. Without the refusals about what
+    a build or a provider would make of the contract (``served_only``), since the port makes
+    nothing: a contract that cannot be applied as it stands can still be served. A text and not an
+    error, because standard output belongs to the MCP client."""
     from fluid_build.cli.plan import _gate_contract_for_plan_or_apply
 
     try:
-        _gate_contract_for_plan_or_apply(
-            contract, logger, command=command, local_iceberg=False, local_masking=False
-        )
+        _gate_contract_for_plan_or_apply(contract, logger, command=command, served_only=True)
     except CLIError as exc:
         said = exc.context.get("errors") or [
             exc.context.get("error") or exc.context.get("message") or exc.event
