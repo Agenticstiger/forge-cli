@@ -126,18 +126,32 @@ _WRITES: Mapping[str, Callable[[_Expose], Iterator[_Claim]]] = {
 }
 
 
-def _claims(contract: Mapping[str, Any], cloud: str, cid: str) -> Iterator[_Claim]:
-    placement = import_module(f"{__package__}.providers.{cloud}")._placement
-    packaging = resolve_packaging(contract)
+def _bound_to(contract: Mapping[str, Any], cloud: str) -> List[Mapping[str, Any]]:
+    """The exposes of ``contract`` that name a place on ``cloud``."""
     exposes = contract.get("exposes")
+    found: List[Mapping[str, Any]] = []
     for exposure in exposes if isinstance(exposes, (list, tuple)) else ():
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, cloud):
             continue
-        loc = binding.get("location")
-        if isinstance(loc, Mapping):
-            place = placement(packaging, exposure)
-            yield from _WRITES[cloud](_Expose(contract, cid, exposure, binding, loc, place))
+        if isinstance(binding.get("location"), Mapping):
+            found.append(exposure)
+    return found
+
+
+def _claims(contract: Mapping[str, Any], cloud: str, cid: str) -> Iterator[_Claim]:
+    exposes = _bound_to(contract, cloud)
+    if len(exposes) < 2:
+        # One expose writes one object of a type, so it meets nothing. ``fluid plan`` asks for
+        # every cloud, and loading an emitter is slow: a contract without a pair loads none.
+        return
+    placement = import_module(f"{__package__}.providers.{cloud}")._placement
+    packaging = resolve_packaging(contract)
+    for exposure in exposes:
+        binding = exposure["binding"]
+        place = placement(packaging, exposure)
+        one = _Expose(contract, cid, exposure, binding, binding["location"], place)
+        yield from _WRITES[cloud](one)
 
 
 def shared_address_refusals(

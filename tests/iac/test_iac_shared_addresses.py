@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
+import sys
 from typing import Any, Dict, List
 
 import pytest
@@ -290,3 +292,36 @@ class TestContainersThatDependOnThePackaging:
         with pytest.raises(UnsupportedBindingError) as caught:
             _module(_contract(one, two, packaging={"mode": "isolated"}))
         assert "warehouses DESK-WH and DESK_WH both resolve" in str(caught.value)
+
+
+#: Runs the check of ``fluid plan`` in a fresh process and prints the emitters it loaded.
+_LOADED = """
+import json, sys
+from fluid_build.cli.plan import _refuse_shared_addresses
+_refuse_shared_addresses(json.loads(sys.argv[1]))
+clouds = ("aws", "gcp", "snowflake")
+print(json.dumps([c for c in clouds if f"fluid_build.iac.providers.{c}" in sys.modules]))
+"""
+
+
+class TestPlanLoadsNoEmitterItDoesNotNeed:
+    """``fluid plan`` asks for every cloud, and an emitter takes longer to load than the check."""
+
+    @pytest.mark.parametrize(
+        "exposes, loaded",
+        [
+            ([_expose(n, "local", "parquet", path=f"out/{n}.parquet") for n in ("a", "b")], []),
+            ([_aws("a", bucket="shelf"), _sf("b", "LIBRARY", "DESK", "LOANS")], []),
+            ([_aws("a", bucket="shelf"), _aws("b", bucket="desk")], ["aws"]),
+        ],
+        ids=["local only", "one expose per cloud", "two on AWS"],
+    )
+    def test_an_emitter_is_loaded_only_for_two_exposes_of_its_cloud(self, exposes, loaded):
+        done = subprocess.run(
+            [sys.executable, "-c", _LOADED, json.dumps(_contract(*exposes))],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout.splitlines()[-1]) == loaded
