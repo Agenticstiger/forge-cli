@@ -104,6 +104,11 @@ _FIX = (
 )
 
 
+#: How each refusal of another account ends. ``fluid diff`` applies nothing to begin with and
+#: says in its place that the state was not compared (``cli/_diff_state.py``).
+NOT_APPLIED = "Nothing was applied."
+
+
 def _refusal(message: str, *remediation: str) -> UnsupportedBindingError:
     return UnsupportedBindingError("snowflake-account", message, tuple(remediation))
 
@@ -534,7 +539,7 @@ def check_session(contract: Mapping[str, Any], env: Mapping[str, str]) -> List[N
         if not _same_name(account, live):
             raise _refusal(
                 f"{label} names a different account from the one the Snowflake settings "
-                f"({_SETTINGS}) name. Nothing was applied.",
+                f"({_SETTINGS}) name. {NOT_APPLIED}",
                 _FIX,
             )
     return []
@@ -557,7 +562,7 @@ def explain_account_failure(output: str) -> Optional[UnsupportedBindingError]:
         return None
     return _refusal(
         "the contract declares a binding.location.account, but the Snowflake session is "
-        "connected to a different account. Nothing was applied.",
+        f"connected to a different account. {NOT_APPLIED}",
         _FIX,
     )
 
