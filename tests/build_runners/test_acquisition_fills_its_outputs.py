@@ -9,7 +9,6 @@ wrote over its rows. One stream and two outputs filled the first only. Both ende
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
