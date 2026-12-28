@@ -1182,6 +1182,7 @@ class OdpsProvider(BaseProvider):
 
         # ``3.2.0``, not ``v3.2.0``: ODPS names the version of the standard, not an apiVersion.
         self.odcs_contract_version = odcs_normalize(odcs_version).lstrip("v")
+        self.odcs_version_given = odcs_version not in (None, "")
 
     @property
     def odps_version(self) -> str:

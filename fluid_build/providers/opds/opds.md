@@ -265,7 +265,12 @@ A reader finds the output of a data access profile by its contract profile's `id
 output's contract id (`exposes[].contract.id`, else `<product id>.<exposeId>`). That profile is of
 type ODCS for an output named with `--odcs-url`, else of type FLUID. A required value
 that neither a flag nor the contract states is written as a default, named on stderr and marked
-`default` in the report. The mapping is
+`default` in the report.
+
+FLUID has no field for a language: names and descriptions are written under `en`, or the two
+letters `--language` gives. An ODCS profile names the version `--odcs-version` gives, since the
+export does not read the contract at its address; without the flag 3.1.0 is written as a
+default. The report lists each part of the contract that the document does not hold. The mapping is
 published in `open-data-protocol/fluid` under `interop/odps/`.
 
 ## Implementation Details

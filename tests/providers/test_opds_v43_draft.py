@@ -14,9 +14,10 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
 import yaml
@@ -60,6 +61,7 @@ def _options(**changes: Any) -> DraftOptions:
         "visibility": "organisation",
         "status": "draft",
         "product_type": "derived data",
+        "language": "en",
     }
     values.update(changes)
     return DraftOptions(**values)
@@ -544,6 +546,7 @@ def test_a_required_value_nobody_states_is_marked_default_and_named() -> None:
         "visibility": "private",
         "status": "draft",
         "type": "dataset",
+        "language": "en",
     }
 
 
@@ -575,3 +578,197 @@ def test_a_port_type_is_declared_only_when_the_format_says_it(fmt: str, mark: st
         if entry["at"].endswith("/outputPortType")
     ]
     assert found == mark
+
+
+# ── no part is lost without a word ────────────────────────────────────────
+
+EVERY_PART = INTEROP.parent / "odps_draft" / "every-part.fluid.json"
+
+
+def _every_part() -> Dict[str, Any]:
+    return json.loads(EVERY_PART.read_text(encoding="utf-8"))
+
+
+def _leaves(node: Any, at: str = "") -> Iterator[str]:
+    if isinstance(node, dict) and node:
+        for key, value in node.items():
+            yield from _leaves(value, f"{at}/{str(key).replace('~', '~0').replace('/', '~1')}")
+    elif isinstance(node, list) and node:
+        for index, value in enumerate(node):
+            yield from _leaves(value, f"{at}/{index}")
+    else:
+        yield at
+
+
+@pytest.mark.parametrize("contract", [_every_part(), _fluid()], ids=["every-part", "bike-trips"])
+def test_every_part_of_a_contract_is_written_or_listed(contract: Dict[str, Any]) -> None:
+    rendered = _rendered(copy.deepcopy(contract), contract_url=BASE + "c.yaml")
+    places = {entry.get("from") for entry in rendered["values"]}
+    places |= {entry["from"] for entry in rendered["left_out"]}
+    places -= {None, "", "/"}
+    lost = [
+        at
+        for at in _leaves(contract)
+        # The id of an output names its profiles.
+        if not at.endswith("/exposeId")
+        and not any(at == place or at.startswith(f"{place}/") for place in places)
+    ]
+    assert lost == []
+
+
+def test_a_part_of_a_written_rule_or_location_is_listed() -> None:
+    left_out = {entry["from"] for entry in _rendered(_every_part())["left_out"]}
+    rule = "/exposes/0/contract/dq/rules/0"
+    assert {f"{rule}/tags", f"{rule}/labels", f"{rule}/id", f"{rule}/severity"} <= left_out
+    assert rule not in left_out
+    assert {
+        "/exposes/0/binding/location/path",
+        "/exposes/0/binding/location/region",
+        "/exposes/0/contract/dq/monitoring",
+        "/exposes/0/qos/labels",
+        "/metadata/tags",
+    } <= left_out
+
+
+def test_the_reason_for_createdat_does_not_deny_the_field() -> None:
+    reasons = {e["from"]: e["why"] for e in _rendered(_every_part())["left_out"]}
+    assert reasons["/metadata/createdAt"] == "FLUID does not say what was created."
+
+
+def test_an_owner_with_a_legal_name_is_named_part_by_part() -> None:
+    contract = _every_part()
+    contract["metadata"]["owner"] = {"organization": "Example AG", "team": "trips"}
+    rendered = _rendered(contract)
+    sources = {e.get("from") for e in rendered["values"] if "/dataHolder/" in e["at"]}
+    assert sources == {"/metadata/owner/organization"}
+    assert "/metadata/owner/team" in {e["from"] for e in rendered["left_out"]}
+
+
+def test_a_compression_is_named_where_the_contract_holds_it() -> None:
+    rendered = _rendered(_every_part())
+    (found,) = [e["from"] for e in rendered["values"] if e["at"].endswith("/compression")]
+    assert found == "/exposes/0/binding/properties/compression"
+    assert not [e for e in rendered["left_out"] if e["from"] == "/exposes/0/binding/properties"]
+
+
+# ── the language and the ODCS version ─────────────────────────────────────
+
+
+def _marked(rendered: Dict[str, Any], at: str) -> str:
+    (mark,) = [e["mark"] for e in rendered["values"] if e["at"] == at]
+    return mark
+
+
+def test_a_language_nobody_states_is_marked_default_and_named() -> None:
+    rendered = _rendered(_every_part())
+    assert _marked(rendered, "/product/details/en") == "default"
+    assert "language" in {entry["field"] for entry in rendered["defaulted"]}
+
+
+def test_the_language_given_is_the_language_of_names_and_descriptions() -> None:
+    contract = _every_part()
+    contract["exposes"][0]["description"] = "Alle Fahrten"
+    rendered = _rendered(contract, language="de")
+    product = rendered["artifacts"]["product"]
+    assert rendered["validation"]["valid"], rendered["validation"]
+    assert list(product["details"]) == ["de"]
+    access = product["dataAccess"]["default"]
+    assert list(access["name"]) == list(access["description"]) == ["de"]
+    assert "language" not in {entry["field"] for entry in rendered["defaulted"]}
+
+
+@pytest.mark.parametrize("language", ["", "deu", "DE", "d1", "de\n"])
+def test_a_language_that_is_not_two_small_letters_is_refused(language: str) -> None:
+    with pytest.raises(ProviderError, match="--language"):
+        _rendered(_every_part(), language=language)
+
+
+@pytest.mark.parametrize(("given", "mark"), [(None, "default"), ("3.2.0", "supplied")])
+def test_the_version_of_an_odcs_profile_says_who_states_it(given: Optional[str], mark: str) -> None:
+    options = DraftOptions(odcs_urls={"api": BASE + "api.odcs.yaml"})
+    provider = OdpsProvider(version="4.3-draft", odcs_version=given, draft=options)
+    rendered = provider.render(_every_part())
+    assert _marked(rendered, "/product/contract/api/version") == mark
+    assert _marked(rendered, "/product/contract/lake/version") == "declared"
+    named = [e for e in rendered["defaulted"] if "ODCS" in e["field"]]
+    assert bool(named) is (given is None)
+
+
+def test_the_command_takes_a_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = _export("odps-4.3-draft", "--language", "de", "--out", "product.json")
+    assert _cli(tmp_path, monkeypatch, *argv) == 0
+    document = json.loads((tmp_path / "product.json").read_text(encoding="utf-8"))
+    assert list(document["product"]["details"]) == ["de"]
+
+
+@pytest.mark.parametrize(
+    ("owner", "why"),
+    [
+        ({"team": "t", "email": "t@example.org"}, "legal name of an organization"),
+        ({"organization": "Example AG", "email": "no address"}, "not an email address"),
+    ],
+)
+def test_the_reason_for_an_email_that_is_not_written(owner: Dict[str, str], why: str) -> None:
+    contract = _every_part()
+    contract["metadata"]["owner"] = owner
+    reasons = {e["from"]: e["why"] for e in _rendered(contract)["left_out"]}
+    assert why in reasons["/metadata/owner/email"]
+
+
+#: Parts of a document that say what kind of thing it is, or that the export words itself.
+_OF_THE_EXPORT = re.compile(
+    r"/(schema|version)"
+    r"|/product/contract/[^/]+/(scope|type|hashType)"
+    r"|/product/dataAccess/[^/]+/contract/\$ref"
+    r"|/product/(SLA|dataQuality)/declarative/[^/]+/description/en"
+    r"|/product/(SLA|dataQuality)/declarative/[^/]+/dimensions/\d+/(dimension|unit|description)"
+)
+
+
+@pytest.mark.parametrize("language", [None, "de"])
+def test_every_value_of_the_contract_or_a_flag_is_marked(language: Optional[str]) -> None:
+    rendered = _render(_fluid(), _options(language=language))
+    # The mark of the language is of the key alone, not of what stands under it.
+    marked = [
+        entry["at"]
+        for entry in rendered["values"]
+        if not re.fullmatch(r"/product/details/[a-z]{2}", entry["at"])
+    ]
+    unmarked = [
+        at
+        for at in _leaves(rendered["artifacts"])
+        if not _OF_THE_EXPORT.fullmatch(at)
+        and not any(at == place or at.startswith(f"{place}/") for place in marked)
+    ]
+    assert unmarked == []
+
+
+def test_each_default_is_named_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = _export("odps-4.3-draft", "--odcs-url", "trips=" + BASE + "t.yaml", "--out", "p.json")
+    assert _cli(tmp_path, monkeypatch, *argv) == 0
+    said = " ".join(capsys.readouterr().err.split())
+    for default in (
+        "visibility: private",
+        "language: en",
+        "version of the ODCS profiles: 3.1.0",
+    ):
+        assert default in said
+
+
+@pytest.mark.parametrize("name", ["a@b", "orders/daily", "a[bold]b"])
+def test_the_report_points_at_a_name_as_the_document_holds_it(name: str) -> None:
+    contract = _every_part()
+    contract["exposes"][1]["exposeId"] = name
+    contract["metadata"]["$note"] = "kept"
+    rendered = _rendered(contract)
+    plain = name.replace("/", "~1")
+    assert _marked(rendered, f"/product/contract/{plain}/id") == "declared"
+    listed = {entry["from"]: entry["why"] for entry in rendered["left_out"]}
+    assert "/metadata/$note" in listed
+    assert not [why for why in listed.values() if "credential" in why]
+    reference = rendered["artifacts"]["product"]["dataAccess"]
+    assert all("$ref" in item["contract"] for item in reference.values())

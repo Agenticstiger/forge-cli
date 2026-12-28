@@ -8,3 +8,6 @@ ODPS means the Open Data Product Specification. Version 4.3 is a development dra
 
 The tests compare what the exporter states, and what it leaves out, with these files. Do not edit
 them: copy them again from the specification repository.
+
+One addition is ahead of that commit: `bike-trips.origin.yaml` marks the version of the two output
+contract profiles.

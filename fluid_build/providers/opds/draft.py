@@ -17,12 +17,13 @@ marked in the mapping report as ``declared`` (the contract says it), ``inferred`
 from a part of the contract that says something else), ``supplied`` (the caller gives it) or
 ``default`` (the specification requires it and nobody states it);
 ``observed``, a measurement, is never written, since an export reads no data. What the
-document does not hold is listed with the reason.
+document does not hold is listed with the reason, part by part.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,7 +49,7 @@ from .opds import (
     safe_url,
     sanitize,
 )
-from .statements import leave_out, quality_targets, service_levels
+from .statements import _pointer_part, leave_out, quality_targets, service_levels
 from .versions import DRAFT_VERSION, declared_version, schema_url
 
 if TYPE_CHECKING:
@@ -74,9 +75,53 @@ _OUTPUT_REASONS = {
     "kind": "The specification has no field for the kind of an output.",
 }
 _NOT_AN_ADDRESS = "A path or a table name is not an address for consumers."
+_NOT_IN_THE_ADDRESS = "accessURL holds the address alone. This part of the location is not added."
 _TEAM = "A team is not the legal data holder."
+_NO_LEGAL_NAME = (
+    "The legal data holder is written with the legal name of an organization, which the "
+    "contract does not give."
+)
 _MISSING = "The contract does not say it, and the specification requires it."
 _CREDENTIAL = "It can hold a credential."
+_METADATA_REASONS.update(
+    {
+        "createdAt": "FLUID does not say what was created.",
+        "language": "It is not a field of the contract. --language names the language.",
+        "tags": "The tags of the contract itself are written. These are not added to them.",
+    }
+)
+
+#: Why a part is left out, by where it is. The first that matches the whole place wins.
+_REASONS: Tuple[Tuple[str, str], ...] = (
+    *((f"/{key}", why) for key, why in _ROOT_REASONS.items()),
+    *((f"/metadata/{key}", why) for key, why in _METADATA_REASONS.items()),
+    ("/metadata/owner/team", _TEAM),
+    ("/lifecycle/state", _NOT_THE_STATUS),
+    *((rf"/exposes/\d+/{key}", why) for key, why in _OUTPUT_REASONS.items()),
+    (r"/exposes/\d+/binding/platform", "The specification has no field for the platform."),
+    (r"/exposes/\d+/binding/format", "The list of formats of the specification does not take it."),
+    (r"/exposes/\d+/binding/location/.+", _NOT_IN_THE_ADDRESS),
+    (
+        r"/exposes/\d+/binding/properties/compression",
+        "The specification names none, gzip and zstd only.",
+    ),
+    (
+        r"/exposes/\d+/contract/schema",
+        "The specification does not list columns. The contract profile leads there.",
+    ),
+    (r".*/rules/\d+/id", "A quality target of the specification has no id."),
+    (r".*/rules/\d+/severity", "A quality target of the specification has no severity."),
+)
+
+#: Containers whose parts are looked at one by one, whatever else names them: an entry for a
+#: whole output or binding says something about a profile, not that every part of it is told.
+_OPENED = re.compile(
+    r"(?:/metadata(?:/owner)?|/lifecycle|/exposes(?:/\d+(?:/binding|/contract)?)?)?"
+)
+_RULE = re.compile(r"/exposes/\d+/contract/(?:dq|quality)/rules/\d+")
+#: The parts of a rule that its quality targets are made of.
+_RULE_PARTS = ("type", "selector", "threshold", "operator", "description")
+_LANGUAGE = re.compile(r"[a-z]{2}")
 
 
 @dataclass(frozen=True)
@@ -93,6 +138,8 @@ class DraftOptions:
     visibility: Optional[str] = None
     status: Optional[str] = None
     product_type: Optional[str] = None
+    #: The language of the names and descriptions, two small letters. FLUID has no field for it.
+    language: Optional[str] = None
 
 
 def file_digest(path: Path) -> str:
@@ -120,6 +167,8 @@ def _address(value: str, option: str) -> str:
 
 
 def _check(options: DraftOptions, expose_ids: List[str]) -> None:
+    if options.language is not None and not _LANGUAGE.fullmatch(options.language):
+        raise ProviderError("--language takes two small letters, such as de.")
     if options.contract_url:
         _address(options.contract_url, "--contract-url")
     for name, url in options.odcs_urls.items():
@@ -172,22 +221,25 @@ def build_draft(
     _check(options, [str(expose.get("exposeId") or "") for _, expose in exposes])
     metadata = contract.get("metadata")
     metadata = metadata if isinstance(metadata, Mapping) else {}
-    lang = metadata.get("language")
-    lang = lang if isinstance(lang, str) and len(lang) == 2 and lang.isalpha() else "en"
+    lang = options.language or "en"
 
     report = _Report(left_out)
     product: Dict[str, Any] = {
         "details": {lang: _details(contract, metadata, options, lang, report, defaulted)}
     }
+    if options.language is None:
+        why = "FLUID has no field for a language. --language names it."
+        report.mark(f"/product/details/{lang}", "default", note=why)
+        defaulted.append({"field": "language", "value": lang, "why": why})
     product["contract"], profile_of = _contract_profiles(
-        provider, contract, exposes, options, report
+        provider, contract, exposes, options, report, defaulted
     )
     _statements(provider, contract, product, report)
-    data_access = _data_access(provider, contract, profile_of, report)
+    data_access = _data_access(provider, contract, profile_of, lang, report)
     if data_access:
         product["dataAccess"] = data_access
     _data_holder(provider, metadata, product, lang, report)
-    _account(contract, metadata, exposes, report)
+    _account(contract, report)
 
     product = sanitize(product)
     # A value the checks dropped from the document is left out, not written.
@@ -271,6 +323,9 @@ def _details(
         tags, source = metadata.get("tags"), "/metadata/tags"
     if isinstance(tags, list) and tags:
         put("tags", list(tags), "declared", source)
+        for number, tag in enumerate(tags):
+            if isinstance(tag, str) and not _is_written(tag):
+                leave_out(report.left_out, f"{source}/{number}", _CREDENTIAL)
     version = get_contract_version(contract)
     if version:
         source = "/version" if contract.get("version") else "/metadata/version"
@@ -295,6 +350,7 @@ def _contract_profiles(
     exposes: List[Tuple[int, Mapping[str, Any]]],
     options: DraftOptions,
     report: _Report,
+    defaulted: List[Dict[str, str]],
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[int, str]]:
     """``product.contract`` and, for each output (by ``id()``), the name of its profile."""
     at = "/product/contract/default"
@@ -343,13 +399,23 @@ def _contract_profiles(
         odcs = expose_id in options.odcs_urls
         profile: Dict[str, Any] = {"scope": "data", "type": "ODCS" if odcs else "FLUID"}
         version = provider.odcs_contract_version if odcs else fluid_version
+        at = f"/product/contract/{_pointer_part(key)}"
         if version:
             profile["version"] = str(version)
+            if not odcs:
+                report.mark(f"{at}/version", "declared", "/fluidVersion")
+            elif provider.odcs_version_given:
+                report.mark(f"{at}/version", "supplied")
+            else:
+                why = "The export does not read that contract. --odcs-version names its version."
+                report.mark(f"{at}/version", "default", note=why)
+                entry = {"field": "version of the ODCS profiles", "value": str(version), "why": why}
+                if entry not in defaulted:
+                    defaulted.append(entry)
         profile["id"] = contract_of
         declared = expose.get("contract")
         own = isinstance(declared, Mapping) and declared.get("id")
         source = f"/exposes/{index}/contract/id" if own else f"/exposes/{index}/exposeId"
-        at = f"/product/contract/{_json_pointer_part(key)}"
         report.mark(f"{at}/id", "declared", source)
         url = options.odcs_urls[expose_id] if odcs else options.contract_url
         if url:
@@ -380,6 +446,7 @@ def _data_access(
     provider: "OdpsProvider",
     contract: Mapping[str, Any],
     profile_of: Dict[int, str],
+    lang: str,
     report: _Report,
 ) -> Dict[str, Dict[str, Any]]:
     """``product.dataAccess``: how each output is read, linked to its contract profile."""
@@ -390,18 +457,18 @@ def _data_access(
     _leave_out_outputs(exposes, profiles, report.left_out)
     for key, expose, built in profiles:
         source = f"/exposes/{index_of[id(expose)]}"
-        at = f"/product/dataAccess/{_json_pointer_part(key)}"
+        at = f"/product/dataAccess/{_pointer_part(key)}"
         item: Dict[str, Any] = {}
         for named in ("title", "exposeId"):
             value = expose.get(named)
             if isinstance(value, str) and value:
-                item["name"] = {"en": value}
-                report.mark(f"{at}/name/en", "declared", f"{source}/{named}")
+                item["name"] = {lang: value}
+                report.mark(f"{at}/name/{lang}", "declared", f"{source}/{named}")
                 break
         described = _description_text(expose.get("description"))
         if described:
-            item["description"] = {"en": described}
-            report.mark(f"{at}/description/en", "declared", f"{source}/description")
+            item["description"] = {lang: described}
+            report.mark(f"{at}/description/{lang}", "declared", f"{source}/description")
 
         binding = expose.get("binding")
         binding = binding if isinstance(binding, Mapping) else {}
@@ -413,10 +480,15 @@ def _data_access(
             report.mark(f"{at}/outputPortType", "declared", f"{source}/binding/format")
         else:
             report.mark(f"{at}/outputPortType", "inferred", f"{source}/binding")
-        for named in ("format", "compression"):
-            if named in built:
-                item[named] = built[named]
-                report.mark(f"{at}/{named}", "declared", f"{source}/binding/{named}")
+        if "format" in built:
+            item["format"] = built["format"]
+            held = "binding/format" if binding.get("format") else "format"
+            report.mark(f"{at}/format", "declared", f"{source}/{held}")
+        if "compression" in built:
+            item["compression"] = built["compression"]
+            own = str(binding.get("compression") or "").strip().lower() == built["compression"]
+            held = "binding/compression" if own else "binding/properties/compression"
+            report.mark(f"{at}/compression", "declared", f"{source}/{held}")
 
         url, place = _consumer_address(binding.get("location"))
         if url:
@@ -453,93 +525,69 @@ def _data_holder(
 ) -> None:
     owner = metadata.get("owner")
     holder = provider._extract_data_holder_info(owner, lang) if owner else {}
-    if holder:
-        product["dataHolder"] = holder
-        for key in holder[lang]:
-            report.mark(f"/product/dataHolder/{lang}/{key}", "declared", "/metadata/owner")
-
-
-def _leave_rest(
-    report: _Report,
-    where: str,
-    mapping: Any,
-    written: Tuple[str, ...],
-    reasons: Mapping[str, str],
-) -> None:
-    """List the keys of ``mapping`` that are neither in ``written`` nor the source of a value."""
-    if not isinstance(mapping, Mapping):
+    named = owner if isinstance(owner, Mapping) else {}
+    if not holder:
+        for key in ("name", "email", "description"):
+            if key in named:
+                leave_out(report.left_out, f"/metadata/owner/{key}", _NO_LEGAL_NAME)
         return
-    read = {entry.get("from", "") for entry in report.values}
-    for key in mapping:
-        source = f"{where}/{key}"
-        if key not in written and source not in read:
-            # A key is contract text too, and the report quotes it.
-            if sanitize(str(key)) != str(key):
-                source = f"{where}/***"
-            leave_out(report.left_out, source, reasons.get(key, _NO_FIELD))
+    product["dataHolder"] = holder
+    if "email" in named and "email" not in holder[lang]:
+        leave_out(report.left_out, "/metadata/owner/email", "It is not an email address.")
+    organization = str(named.get("organization") or "").strip()
+    sources = {
+        "legalName": "organization" if organization else "org",
+        "contactName": "name",
+        "email": "email",
+        "description": "description",
+    }
+    for key in holder[lang]:
+        at = f"/product/dataHolder/{lang}/{key}"
+        report.mark(at, "declared", f"/metadata/owner/{sources[key]}")
 
 
-def _account(
-    contract: Mapping[str, Any],
-    metadata: Mapping[str, Any],
-    exposes: List[Tuple[int, Mapping[str, Any]]],
-    report: _Report,
-) -> None:
+def _why_left_out(at: str) -> str:
+    return next((why for place, why in _REASONS if re.fullmatch(place, at)), _NO_FIELD)
+
+
+def _leave_unread(left_out: List[Dict[str, str]], node: Any, at: str, read: set) -> None:
+    """List what of ``node``, the part of the contract at ``at``, nothing in ``read`` holds:
+    the whole part when nothing of it is, else each of its own parts in turn."""
+    parts: List[Tuple[Any, Any]] = []
+    if isinstance(node, Mapping):
+        parts = list(node.items())
+    elif isinstance(node, list):
+        parts = list(enumerate(node))
+    if not (parts and _OPENED.fullmatch(at)):
+        if at in read:
+            return
+        if not (parts and any(source.startswith(f"{at}/") for source in read)):
+            leave_out(left_out, at, _why_left_out(at))
+            return
+    for key, child in parts:
+        # A key is contract text too, and the report quotes it.
+        if sanitize(str(key)) != str(key):
+            leave_out(left_out, f"{at}/***", _NO_FIELD)
+            continue
+        _leave_unread(left_out, child, f"{at}/{_pointer_part(str(key))}", read)
+
+
+def _account(contract: Mapping[str, Any], report: _Report) -> None:
     """List every part of the contract that nothing above wrote or listed."""
-    root = ("id", "name", "description", "fluidVersion", "tags", "version", "exposes", "metadata")
-    lifecycle = contract.get("lifecycle")
-    if isinstance(lifecycle, Mapping):
-        root += ("lifecycle",)
-        _leave_rest(report, "/lifecycle", lifecycle, (), {"state": _NOT_THE_STATUS})
-    _leave_rest(report, "", contract, root, _ROOT_REASONS)
-    handled = (
-        "language",
-        "owner",
-        "value_proposition",
-        "version",
-        "created_at",
-        "updated_at",
-        "tags",
-    )
-    _leave_rest(report, "/metadata", metadata, handled, _METADATA_REASONS)
-    owner = metadata.get("owner")
-    if isinstance(owner, Mapping):
-        named = bool(owner.get("organization") or owner.get("org"))
-        kept = ("organization", "org", "name", "email", "description") if named else ()
-        _leave_rest(report, "/metadata/owner", owner, kept, {"team": _TEAM})
-    elif owner:
-        leave_out(report.left_out, "/metadata/owner", _TEAM)
-
-    for index, expose in exposes:
-        source = f"/exposes/{index}"
-        handled = ("exposeId", "title", "description", "binding", "contract", "qos")
-        _leave_rest(report, source, expose, handled, _OUTPUT_REASONS)
-        _leave_rest(
-            report,
-            f"{source}/binding",
-            expose.get("binding"),
-            ("format", "location", "compression"),
-            {"platform": "The specification has no field for the platform."},
-        )
-        section = expose.get("contract")
-        _leave_rest(
-            report,
-            f"{source}/contract",
-            section,
-            ("id", "dq", "quality", "invariants"),
-            {
-                "schema": "The specification does not list columns. The contract profile leads there."
-            },
-        )
-        _leave_rule_parts(report, source, section)
-
-
-def _leave_rule_parts(report: _Report, source: str, section: Any) -> None:
-    """A quality target has no id and no severity."""
-    dq = section.get("dq") if isinstance(section, Mapping) else None
-    rules = dq.get("rules") if isinstance(dq, Mapping) else None
-    for number, rule in enumerate(rules if isinstance(rules, list) else []):
-        for key in ("id", "severity"):
-            if isinstance(rule, Mapping) and key in rule:
-                why = f"A quality target of the specification has no {key}."
-                leave_out(report.left_out, f"{source}/contract/dq/rules/{number}/{key}", why)
+    # How the product is built is listed whole, beside what is said about its schedules.
+    for key in ("builds", "build"):
+        if key in contract:
+            leave_out(report.left_out, f"/{key}", _BUILD)
+    read = {entry["from"] for entry in report.left_out}
+    for entry in report.values:
+        source = entry.get("from")
+        if not source:
+            continue
+        if _RULE.fullmatch(source):
+            read.update(f"{source}/{part}" for part in _RULE_PARTS)
+        else:
+            read.add(source)
+    # The id of an output names its profiles.
+    exposes = contract.get("exposes") or []
+    read.update(f"/exposes/{index}/exposeId" for index in range(len(exposes)))
+    _leave_unread(report.left_out, contract, "", read)

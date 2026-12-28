@@ -34,6 +34,7 @@ _FLAGS = {
     "product_type": "--product-type",
     "odcs_version": "--odcs-version",
     "report": "--report",
+    "language": "--language",
 }
 
 
@@ -48,6 +49,7 @@ def add_arguments(export: argparse.ArgumentParser) -> None:
         "product_type": ("WORD", "the type of the product, such as 'derived data'"),
         "odcs_version": ("VERSION", "the ODCS version an ODCS profile names"),
         "report": ("FILE", "write where each value comes from and what was left out"),
+        "language": ("XX", "the language of names and descriptions, en when not given"),
     }
     export.add_argument(
         _FLAGS["odcs_url"],
@@ -143,6 +145,7 @@ def export(args: argparse.Namespace, contract: Dict[str, Any], logger: logging.L
             visibility=args.visibility,
             status=args.product_status,
             product_type=args.product_type,
+            language=args.language,
         )
         provider = OdpsProvider(
             version=DRAFT_VERSION, odcs_version=args.odcs_version, draft=options

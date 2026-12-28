@@ -33,11 +33,16 @@ bike-trips.odps.yaml:
     from: /exposes/0/exposeId
   - at: /product/contract/trips/url
     mark: supplied
+  - at: /product/contract/trips/version
+    mark: supplied
   - at: /product/contract/station_use/id
     mark: declared
     from: /exposes/1/contract/id
   - at: /product/contract/station_use/url
     mark: supplied
+  - at: /product/contract/station_use/version
+    mark: declared
+    from: /fluidVersion
   - at: /product/SLA/declarative/default/dimensions/0/objective
     mark: declared
     from: /exposes/0/qos/availability
