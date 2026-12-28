@@ -385,12 +385,15 @@ class TestHandlersNoteTheirFailure:
 
 
 def test_forge_prints_a_typed_user_errors_fix(tmp_path, capsys, monkeypatch):
-    """``_run_main`` prints what the ``--agent`` event carries, a FluidUserError's fix too."""
+    """``_run_main`` prints what the ``--agent`` event carries, a FluidUserError's fix too, and
+    the reason."""
     from fluid_build._errors import FluidUserError
     from fluid_build.cli import forge as forge_mod
 
     def _fail(args, logger):
-        raise FluidUserError(what="The target is locked.", why="w", fix="Unlock it first.", doc="")
+        raise FluidUserError(
+            what="The target is locked.", why="shed.lock is there.", fix="Unlock it first.", doc=""
+        )
 
     monkeypatch.chdir(tmp_path)
     for var in ("FLUID_FORGE_NO_PICKER", "FLUID_FORGE_NO_WELCOME", "FLUID_FORGE_NO_PREVIEW"):
@@ -406,4 +409,5 @@ def test_forge_prints_a_typed_user_errors_fix(tmp_path, capsys, monkeypatch):
 
     printed = capsys.readouterr()
     assert "Forge failed: The target is locked." in printed.out
+    assert "shed.lock is there." in printed.out
     assert "Unlock it first." in printed.out

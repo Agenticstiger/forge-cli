@@ -220,6 +220,7 @@ def test_jdbc_forged_product_id_drops_a_trailing_newline(monkeypatch, tmp_path):
             tables=None,
             name=name,
             output=str(out),
+            force=True,
         )
         assert _forge_data_model_jdbc._run_from_jdbc_source(args, logging.getLogger("test")) == 0
         return yaml.safe_load(out.read_text(encoding="utf-8"))["id"]

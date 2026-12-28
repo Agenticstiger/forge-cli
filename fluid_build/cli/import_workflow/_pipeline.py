@@ -50,13 +50,11 @@ DOC = "https://agenticstiger.github.io/forge_docs/cli/import.html"
 @dataclass
 class CodeImporter(Importer):
     """What ``fluid import airflow`` and ``fluid import pyspark`` share: they read a directory,
-    propose products with :func:`run_import`, and never replace a proposal a person has edited
-    (``--force`` does)."""
+    and propose products with :func:`run_import`."""
 
     #: The tool name ``run_import`` is called with.
     tool: ClassVar[str] = ""
     name: str = ""
-    guards_overwrite: bool = True
 
     def can_import(self, source: str) -> bool:
         return Path(source).is_dir()

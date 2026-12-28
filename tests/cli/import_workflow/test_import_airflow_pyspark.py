@@ -744,7 +744,6 @@ def test_the_written_contracts_validate_and_are_read_back_by_fluid_validate(proj
         (("airflow", "dags", "--dags", "d"), "--dags does not apply to `fluid import airflow`"),
         (("--conventions", "c.yaml"), "--conventions applies to `fluid import <tool> <source>`"),
         (("--dry-run",), "--dry-run applies to `fluid import <tool> <source>`"),
-        (("--force",), "--force applies to `fluid import <tool> <source>`"),
         (("pyspark", "jobs", "--url", "https://x"), "--url requires --registry"),
         (("pyspark", "jobs", "--registry", "confluent"), "--registry confluent requires --url"),
         (

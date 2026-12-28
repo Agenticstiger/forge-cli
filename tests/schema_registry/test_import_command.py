@@ -251,9 +251,13 @@ class TestConfluent:
         assert not Path("contract.orders.fluid.yaml").exists()
         assert validate(Path("sub/dir/c.fluid.yaml")).is_valid
 
-    def test_an_existing_file_is_overwritten_like_the_other_importers(self, fake):
+    def test_an_existing_file_is_overwritten_only_with_force(self, fake):
         Path("contract.orders.fluid.yaml").write_text("stale", encoding="utf-8")
-        run(parse("schema-registry", "orders-value", "--registry", "confluent", "--url", URL), LOG)
+        argv = ["schema-registry", "orders-value", "--registry", "confluent", "--url", URL]
+        with pytest.raises(FluidUserError, match="refusing to overwrite"):
+            run(parse(*argv), LOG)
+        assert Path("contract.orders.fluid.yaml").read_text(encoding="utf-8") == "stale"
+        run(parse(*argv, "--force"), LOG)
         assert "fluidVersion" in Path("contract.orders.fluid.yaml").read_text(encoding="utf-8")
 
     def test_a_json_schema_subject_imports_as_json(self, fake):

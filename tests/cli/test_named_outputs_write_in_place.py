@@ -27,6 +27,7 @@ import pytest
 import yaml
 
 import fluid_build
+from fluid_build.cli._errors import FluidUserError
 from fluid_build.cli.core import FluidCLIError
 from tests.cli.test_forge_writes_in_place import _kept, _link, garden  # noqa: F401 - fixture
 
@@ -67,7 +68,7 @@ def _market(path: str) -> int:
     return generate_output([], SimpleNamespace(format="json", output=path), None, _LOG)
 
 
-def _blueprint(path: str) -> int:
+def _blueprint(path: str, force: bool = False) -> int:
     from fluid_build.cli import marketplace
 
     args = SimpleNamespace(
@@ -76,15 +77,18 @@ def _blueprint(path: str) -> int:
         interactive=False,
         output=path,
         submit=False,
+        force=force,
     )
     with patch.object(marketplace, "console", MagicMock()):
         return marketplace.instantiate_blueprint(args, _LOG, None)
 
 
-def _odcs_import(path: str) -> int:
+def _odcs_import(path: str, force: bool = False) -> int:
     from fluid_build.cli.odcs import _run_odcs_import
 
-    return _run_odcs_import(SimpleNamespace(odcs_file="odcs.yaml", output=path, format="yaml"))
+    return _run_odcs_import(
+        SimpleNamespace(odcs_file="odcs.yaml", output=path, format="yaml", force=force)
+    )
 
 
 def _odcs_report(path: str) -> int:
@@ -127,6 +131,22 @@ _WRITERS: Dict[str, Tuple[Callable[[str], int], str]] = {
 }
 
 
+#: The writers of a contract: they write over no file that holds something else, nor at a link
+#: (``cli/_existing_files``), and each of them with ``--force``.
+_CONTRACTS: Dict[str, Callable[[str], int]] = {
+    "market-blueprint": lambda path: _blueprint(path, force=True),
+    "odcs-import": lambda path: _odcs_import(path, force=True),
+    "odps-import": _cli(
+        "odps",
+        "import",
+        "bitol/commerce.orders-product.odps.yaml",
+        "--out",
+        "{out}",
+        "--force",
+    ),
+}
+
+
 def _refused_outside(write: Callable[[str], int], path: str, capfd: pytest.CaptureFixture) -> None:
     """``write`` stops with ``output_path_leads_outside``: raised, or shown with exit 1."""
     try:
@@ -139,7 +159,7 @@ def _refused_outside(write: Callable[[str], int], path: str, capfd: pytest.Captu
     assert "symbolic link that leads outside" in shown.out + shown.err
 
 
-@pytest.mark.parametrize("writer", sorted(_WRITERS))
+@pytest.mark.parametrize("writer", sorted(set(_WRITERS) - set(_CONTRACTS)))
 def test_a_named_output_replaces_a_link_at_its_name(beds, writer: str) -> None:
     root, shed = beds
     write, holds = _WRITERS[writer]
@@ -149,6 +169,20 @@ def test_a_named_output_replaces_a_link_at_its_name(beds, writer: str) -> None:
 
     _kept(shed)
     assert not out.is_symlink() and holds in out.read_text()
+
+
+@pytest.mark.parametrize("writer", sorted(_CONTRACTS))
+def test_a_contract_is_not_written_at_a_link(beds, writer: str) -> None:
+    root, shed = beds
+    out = _link(root, "out.txt", shed / "notes.txt")
+
+    for write in (_WRITERS[writer][0], _CONTRACTS[writer]):
+        try:
+            assert write("out.txt") == 1
+        except FluidUserError as refused:
+            assert "is a link: name the file it leads to" in refused.fix
+        _kept(shed)
+        assert out.is_symlink()
 
 
 @pytest.mark.parametrize("writer", sorted(_WRITERS))
@@ -172,7 +206,7 @@ def test_a_named_output_is_written_in_place_over_an_existing_one(beds, writer: s
     out.write_text("an earlier run\n")
     before = out.stat().st_ino
 
-    _WRITERS[writer][0]("out.txt")
+    _CONTRACTS.get(writer, _WRITERS[writer][0])("out.txt")
 
     assert out.stat().st_ino == before and _WRITERS[writer][1] in out.read_text()
 

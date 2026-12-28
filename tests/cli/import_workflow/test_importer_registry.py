@@ -346,22 +346,19 @@ def test_the_handler_refuses_contracts_of_the_wrong_shape(eps, tmp_path, bad):
     assert not (tmp_path / "out.fluid.yaml").exists()
 
 
-def test_a_plugin_that_guards_overwrite_never_replaces_a_different_file(eps, tmp_path):
-    class Guarded(_Plugin):
-        guards_overwrite = True
+@pytest.mark.parametrize("guards", [None, True, False])  # a plugin written for 0.55 may set it
+def test_a_plugin_never_replaces_a_different_file(eps, tmp_path, guards):
+    class Plugin(_Plugin):
+        guards_overwrite = guards
 
-    eps(_EP("guarded", Guarded), _EP("plain", _Plugin))
+    eps(_EP("mine", Plugin))
     target = tmp_path / "out.fluid.yaml"
     target.write_text("id: edited by hand\n", encoding="utf-8")
     with pytest.raises(FluidUserError) as refused:
-        _run(tmp_path, "guarded", split_by=None)
+        _run(tmp_path, "mine", split_by=None)
     assert "refusing to overwrite 1 existing file(s)" in refused.value.what
     assert target.read_text(encoding="utf-8") == "id: edited by hand\n"
-    assert _run(tmp_path, "guarded", split_by=None, force=True) == 0
-    assert yaml.safe_load(target.read_text(encoding="utf-8"))["id"] == "from-plugin"
-    # an importer that does not guard overwrites, as importers always have
-    target.write_text("id: edited by hand\n", encoding="utf-8")
-    assert _run(tmp_path, "plain", split_by=None) == 0
+    assert _run(tmp_path, "mine", split_by=None, force=True) == 0
     assert yaml.safe_load(target.read_text(encoding="utf-8"))["id"] == "from-plugin"
 
 
@@ -397,9 +394,7 @@ def test_listing_plugins_does_not_import_an_importer_plugin(eps):
     assert ep.loads == 0  # imported when `fluid import my-tool` asks for it, not by a listing
 
 
-def test_a_link_at_the_output_path_is_not_written_through_even_by_an_importer_that_overwrites(
-    eps, tmp_path
-):
+def test_a_link_at_the_output_path_is_not_written_through(eps, tmp_path):
     eps(_EP("plain", _Plugin))
     victim = tmp_path / "victim.txt"
     victim.write_text("keep me\n", encoding="utf-8")
@@ -415,12 +410,11 @@ def test_a_link_at_the_output_path_is_not_written_through_even_by_an_importer_th
     assert victim.read_text(encoding="utf-8") == "keep me\n"
 
 
-def test_a_directory_at_the_output_path_is_refused(eps, tmp_path):
+def test_a_directory_at_the_output_path_takes_the_contract(eps, tmp_path):
     eps(_EP("plain", _Plugin))
     (tmp_path / "out.fluid.yaml").mkdir()
-    with pytest.raises(FluidUserError) as refused:
-        _run(tmp_path, "plain", split_by=None)
-    assert "not regular files" in refused.value.what
+    assert _run(tmp_path, "plain", split_by=None) == 0
+    assert (tmp_path / "out.fluid.yaml" / "contract.from-plugin.fluid.yaml").is_file()
 
 
 def test_several_contracts_need_a_directory_for_out_not_a_file(eps, tmp_path):

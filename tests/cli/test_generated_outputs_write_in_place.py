@@ -124,14 +124,16 @@ def _data_model(root: Path, out: str, *extra: str) -> int:
 
 
 @pytest.mark.parametrize("name", ["out.yaml", "out.yaml.model.json", "out.yaml.model.md"])
-def test_a_data_model_file_replaces_a_link_at_its_name(garden, name: str) -> None:
+def test_a_data_model_file_is_not_written_at_a_link(garden, name: str) -> None:
     root, shed = garden
     written = _link(root, name, shed / "notes.txt")
 
-    assert _data_model(root, "out.yaml") == 0
+    for extra in ((), ("--force",)):
+        assert _data_model(root, "out.yaml", *extra) == 1
 
-    _kept(shed)
-    assert not written.is_symlink() and written.stat().st_size > 0
+        _kept(shed)
+        assert written.is_symlink()
+        assert [p for p in os.listdir(root) if p.startswith("out.yaml")] == [name]
 
 
 @pytest.mark.parametrize("flag", ["--output", "--emit-ddl-dir"])

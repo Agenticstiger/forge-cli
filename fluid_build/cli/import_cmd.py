@@ -63,8 +63,8 @@ def _positive_int(text: str) -> int:
 
 
 def _add_code_importer_arguments(parser: argparse.ArgumentParser) -> None:
-    """The arguments of ``fluid import airflow|pyspark``, and of ``--dry-run`` and ``--force``,
-    which every importer takes."""
+    """The arguments of ``fluid import airflow|pyspark``, ``--dry-run``, which every importer takes,
+    and ``--force``, which the directory scan takes too."""
     parser.add_argument(
         "--split-by",
         dest="split_by",
@@ -112,8 +112,7 @@ def _add_code_importer_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help=(
             "Overwrite a contract file that already exists and differs from what the import "
-            "writes. airflow and pyspark never replace such a file without it; the other "
-            "importers always overwrite"
+            "writes. Without it the import stops and writes nothing"
         ),
     )
 
@@ -557,6 +556,31 @@ def _pass_validation(
     return False
 
 
+def _write_scanned(contracts: List[Dict[str, Any]], folder: Path, *, force: bool) -> None:
+    """Write the contracts of a scan to the scanned directory, over no file that holds something
+    else (:mod:`fluid_build.cli._existing_files`).
+
+    Filenames are sanitized to prevent path-traversal from maliciously named source models (e.g.
+    a dbt model called ``../../evil``)."""
+    from fluid_build.cli import _existing_files
+    from fluid_build.util.own_files import write_text
+
+    files = []
+    for i, contract in enumerate(contracts):
+        name = _safe_contract_filename(contract.get("name", f"contract-{i}"), i)
+        text = yaml.dump(contract, default_flow_style=False, sort_keys=False)
+        files.append((folder / f"{name}.fluid.yaml", text))
+    planned = _existing_files.look_at(files)
+    _existing_files.refuse(planned, force=force, out=None)
+
+    def say(file: _existing_files.Planned) -> None:
+        verb = {"new": "✅ Generated"}.get(file.state, _existing_files.done(file.state))
+        if RICH_AVAILABLE:
+            console.print(f"{verb}: [cyan]{file.path.name}[/cyan]")
+
+    _existing_files.write(planned, lambda f: write_text(f.path, f.text), say)
+
+
 def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
     """Directory-scan import (dbt through its manifest / Terraform / SQL)."""
     # Resolve the directory to scan — default is cwd.  We temporarily
@@ -647,19 +671,7 @@ def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:
         if not _pass_validation(contracts, scan_results["project_type"], logger):
             return 1
 
-        # Write contracts to the scanned directory.  Filenames are
-        # sanitized to prevent path-traversal from maliciously named
-        # source models (e.g. a dbt model called ``../../evil``).
-        for i, contract in enumerate(contracts):
-            raw_name = contract.get("name", f"contract-{i}")
-            safe_name = _safe_contract_filename(raw_name, i)
-            contract_path = target_path / f"{safe_name}.fluid.yaml"
-
-            with open(contract_path, "w", encoding="utf-8") as f:
-                yaml.dump(contract, f, default_flow_style=False, sort_keys=False)
-
-            if RICH_AVAILABLE:
-                console.print(f"✅ Generated: [cyan]{contract_path.name}[/cyan]")
+        _write_scanned(contracts, target_path, force=bool(getattr(args, "force", False)))
 
         # NOTE: CI/CD scaffolding intentionally not generated here.  Users
         # who want Jenkinsfile / GitHub Actions / GitLab CI / Cloud Build

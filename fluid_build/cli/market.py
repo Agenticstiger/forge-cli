@@ -534,6 +534,11 @@ def register(subparsers: argparse._SubParsersAction):
         help="Fill blueprint parameters via an interactive wizard (used with --instantiate)",
     )
     blueprint_group.add_argument(
+        "--force",
+        action="store_true",
+        help="With --instantiate: overwrite an --output file that holds something else",
+    )
+    blueprint_group.add_argument(
         "--show-template",
         action="store_true",
         help="Show a blueprint's Jinja2 contract template (used with --blueprint-id)",

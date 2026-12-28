@@ -351,6 +351,11 @@ def register(subparsers: argparse._SubParsersAction):
         help="Directory to initialize (default: current directory)",
     )
     p.add_argument(
+        "--force",
+        action="store_true",
+        help="With --discover: overwrite a contract file that holds something else",
+    )
+    p.add_argument(
         "--quiet",
         "-q",
         action="store_true",
@@ -397,6 +402,18 @@ def _enter(args, target_dir: str, logger: logging.Logger, *, dry_run: bool) -> N
     logger.debug("Changed working directory to %s", target_path)
 
 
+def _force_without_discover() -> Exception:
+    from fluid_build.cli._errors import SchemaValidationError
+
+    return SchemaValidationError(
+        what="--force applies to `fluid init --discover`",
+        why="The other modes start a new project and never write over an existing one.",
+        fix="Remove --force, and name a new project or another --dir.",
+        doc="https://agenticstiger.github.io/forge_docs/cli/init.html",
+        extras={"flag": "--force"},
+    )
+
+
 def run(args, logger: logging.Logger) -> int:
     """Main entry point — routes to appropriate handler."""
 
@@ -414,6 +431,9 @@ def run(args, logger: logging.Logger) -> int:
             from fluid_build.cli._init_discover_handler import run_discover
 
             return run_discover(args, logger, uri=discover_uri)
+
+        if getattr(args, "force", False):
+            raise _force_without_discover()
 
         # If --dir is specified, switch to that directory first.
         # F7: route the operator-supplied directory through the

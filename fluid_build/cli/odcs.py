@@ -19,6 +19,7 @@ import click
 from fluid_build._console import _redact_error_str
 from fluid_build.cli import _odcs_version
 from fluid_build.cli._common import CLIError, write_report
+from fluid_build.cli._errors import FluidUserError
 from fluid_build.cli._export_env import resolve_for_export
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.cli.console import error as console_error
@@ -26,6 +27,8 @@ from fluid_build.loader import load_contract
 from fluid_build.providers.odcs import OdcsProvider
 from fluid_build.providers.odcs.versions import SUPPORTED_VERSIONS
 from fluid_build.util.masked_values import mask_emitted
+
+_DOC = "https://agenticstiger.github.io/forge_docs/cli/odcs.html"
 
 
 @click.group(name="odcs")
@@ -191,7 +194,8 @@ def export_command(
     default="yaml",
     help="Output format (default: yaml)",
 )
-def import_command(odcs_file: str, output: Optional[str], format: str):
+@click.option("--force", is_flag=True, help="Overwrite an output file that holds something else")
+def import_command(odcs_file: str, output: Optional[str], format: str, force: bool):
     """
     Import ODCS contract to FLUID format.
 
@@ -213,7 +217,7 @@ def import_command(odcs_file: str, output: Optional[str], format: str):
             output = odcs_path.stem + f"-fluid.{format}"
 
         # Write FLUID contract
-        write_report(output, _contract_text(fluid_contract, format))
+        _write_import(output, _contract_text(fluid_contract, format), force=force)
 
         click.echo(f"✓ Successfully imported to {output}")
 
@@ -228,6 +232,9 @@ def import_command(odcs_file: str, output: Optional[str], format: str):
         click.echo(f"Exposes: {len(exposes)}")
         click.echo(f"Expects: {len(expects)}")
 
+    except FluidUserError as e:  # a file that is there and holds something else
+        click.echo(f"✗ Import failed: {_redact_error_str(f'{e.what}: {e.why} {e.fix}')}", err=True)
+        raise click.Abort()
     except CLIError as e:  # a folder link that leads outside the working folder
         click.echo(f"✗ Import failed: {_redact_error_str(e.message)}", err=True)
         raise click.Abort()
@@ -358,6 +365,9 @@ def register(subparsers) -> None:
     import_cmd.add_argument(
         "--format", "-f", choices=["yaml", "json"], default="yaml", help="Output format"
     )
+    import_cmd.add_argument(
+        "--force", action="store_true", help="Overwrite an output file that holds something else"
+    )
     import_cmd.set_defaults(func=lambda args, logger=None: _run_odcs_import(args))
 
     # odcs validate
@@ -437,6 +447,20 @@ def _run_odcs_export(args):
     return 0
 
 
+def _write_import(output: str, text: str, *, force: bool) -> None:
+    """Write the imported contract, over no file that holds something else."""
+    from fluid_build.cli._existing_files import write_one
+
+    write_one(
+        Path(output),
+        text,
+        lambda content: write_report(output, content),
+        force=force,
+        out="--output",
+        doc=_DOC,
+    )
+
+
 def _run_odcs_import(args):
     """Run ODCS import command."""
     from pathlib import Path
@@ -459,7 +483,11 @@ def _run_odcs_import(args):
         args.output = odcs_path.stem + f"-fluid.{args.format}"
 
     # Write FLUID contract
-    write_report(args.output, _contract_text(fluid_contract, args.format))
+    _write_import(
+        args.output,
+        _contract_text(fluid_contract, args.format),
+        force=bool(getattr(args, "force", False)),
+    )
 
     from fluid_build.cli._import_runs import note_what_runs
 

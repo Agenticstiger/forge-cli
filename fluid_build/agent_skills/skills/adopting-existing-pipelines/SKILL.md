@@ -39,8 +39,8 @@ fluid import airflow dags/ --dry-run
 fluid import pyspark jobs/ --dags dags/ --conventions conventions.yaml --out contracts/
 ```
 
-`--out` is a directory when the import writes several products. A file that exists and
-differs from what the import would write is refused. `--force` replaces it, so ask first:
+`--out` is a directory when the import writes several products, or when it names one that
+exists. A file that exists and differs from what the import would write is refused. `--force` replaces it, so ask first:
 a person may have completed it by hand.
 
 ## 2. Complete what the code cannot say
@@ -98,8 +98,7 @@ my-tool = "my_package.forge_importer:MyImporter"
 The object needs no forge import. It has `import_to_contract(source, *, options)`, which
 returns `(contract, report)`, or `import_to_contracts(source, *, options)` for several
 products. The report has four lists: `mapped_one_to_one`, `required_defaults`,
-`unsupported` and `notes`. Set `guards_overwrite = True` when a person completes what it
-writes. A plugin cannot take a built-in tool's name, two packages that ship one name are both
+`unsupported` and `notes`. A plugin cannot take a built-in tool's name, two packages that ship one name are both
 refused, and `FLUID_PLUGINS_ALLOWLIST` and `FLUID_PLUGINS_BLOCKLIST` apply before it loads.
 
 ## 5. Take over the tables that already exist

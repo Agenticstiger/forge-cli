@@ -52,6 +52,7 @@ from fluid_build._console import _redact_error_str
 from fluid_build.util.masked_values import mask_emitted
 
 from ._common import CLIError, print_cli_error_to_stderr, write_report
+from ._errors import FluidUserError
 from .console import cprint, literal_error_text
 
 # NOTE: ``get_command_center_client`` lives in ``cli._command_center``.
@@ -313,6 +314,9 @@ def register(subparsers: argparse._SubParsersAction):
     )
     instantiate_parser.add_argument("--output", "-o", help="Output file for generated contract")
     instantiate_parser.add_argument(
+        "--force", action="store_true", help="Overwrite an output file that holds something else"
+    )
+    instantiate_parser.add_argument(
         "--validate", action="store_true", default=True, help="Validate generated contract"
     )
     instantiate_parser.add_argument(
@@ -396,6 +400,8 @@ def run(args, logger: logging.Logger) -> int:
     except KeyboardInterrupt:
         console.print("\n[yellow]Operation cancelled by user[/yellow]")
         return 130
+    except FluidUserError:  # says itself what is wrong, why and what to do
+        raise
     except Exception as e:
         logger.error(f"Marketplace command failed: {e}", exc_info=True)
         _say(f"❌ Error: {e}", "red")
@@ -869,11 +875,20 @@ def instantiate_blueprint(args, logger: logging.Logger, api_url: str) -> int:
 
     # Save to file if requested
     if args.output:
+        from ._existing_files import write_one
+
         output_path = Path(args.output)
         try:
             # The file is the operator's contract: it keeps its references (``{{ secret.x }}``,
             # ``${VAR}``), so it is written from the rendered contract, not the masked preview.
-            write_report(args.output, json.dumps(rendered_contract, indent=2))
+            write_one(
+                output_path,
+                json.dumps(rendered_contract, indent=2),
+                lambda content: write_report(args.output, content),
+                force=bool(getattr(args, "force", False)),
+                out="--output",
+                doc="https://agenticstiger.github.io/forge_docs/cli/market.html",
+            )
         except CLIError as refused:  # a folder link that leads outside the working folder
             return print_cli_error_to_stderr(refused)
         console.print(f"\n[green]💾 Saved to: {output_path}[/green]")

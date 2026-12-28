@@ -282,10 +282,15 @@ class TestVendoredSchemaProvenance:
         assert "enum" not in schema["$defs"]["Vendor"]
 
 
+def _write_auxiliary_artifacts(args, *, output_path, logical) -> None:
+    from fluid_build.cli.forge_data_model import _auxiliary_artifacts
+
+    for path, (_kind, text) in _auxiliary_artifacts(args, output_path, logical).items():
+        path.write_text(text, encoding="utf-8")
+
+
 class TestSidecarWriteFormats:
     def test_write_auxiliary_artifacts_json_format(self, tmp_path) -> None:
-        from fluid_build.cli.forge_data_model import _write_auxiliary_artifacts
-
         output_path = tmp_path / "contract.fluid.yaml"
         args = SimpleNamespace(
             emit_osi_sidecar=True,
@@ -300,8 +305,6 @@ class TestSidecarWriteFormats:
         assert validate_osi_document(document) == []
 
     def test_write_auxiliary_artifacts_yaml_default(self, tmp_path) -> None:
-        from fluid_build.cli.forge_data_model import _write_auxiliary_artifacts
-
         output_path = tmp_path / "contract.fluid.yaml"
         args = SimpleNamespace(
             emit_osi_sidecar=True,

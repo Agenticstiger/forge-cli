@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Tuple
 
 import pytest
 
+from fluid_build.cli._errors import FluidUserError
 from fluid_build.cli.security import FluidCLIError
 from fluid_build.util import run_files
 from fluid_build.util.own_files import OwnFileRefused
@@ -213,6 +214,7 @@ def test_the_check_makes_nothing(places: Tuple[Path, Path]) -> None:
 
 def _from_intent(output: Path) -> int:
     from fluid_build.cli.forge_data_model import run_from_intent_command
+    from fluid_build.copilot.cost import reset_run_tracker
 
     Path("intent.yaml").write_text(INTENT, encoding="utf-8")
     args: Dict[str, Any] = {
@@ -230,6 +232,7 @@ def _from_intent(output: Path) -> int:
         "llm_endpoint": None,
         "emit_model_doc": False,
     }
+    reset_run_tracker()  # one record for the process: another test may have left a call in it
     return run_from_intent_command(argparse.Namespace(**args), LOG)
 
 
@@ -474,7 +477,7 @@ def test_a_linked_output_folder_is_refused_before_the_database_is_asked(
     assert asked == [] and list(shed.iterdir()) == []
 
 
-def test_a_link_at_the_contract_s_name_is_replaced(
+def test_a_link_at_the_contract_s_name_is_refused(
     places: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     desk, shed = places
@@ -482,7 +485,8 @@ def test_a_link_at_the_contract_s_name_is_replaced(
     note.write_text("kept", encoding="utf-8")
     _link(desk, "out/loans.fluid.yaml", note)
     run, asked = _from_database(monkeypatch, "out/loans.fluid.yaml")
-    assert run() == 0 and asked == [True]
-    written = desk / "out" / "loans.fluid.yaml"
-    assert not written.is_symlink() and "loan_id" in written.read_text(encoding="utf-8")
+    with pytest.raises(FluidUserError) as refused:
+        run()
+    assert asked == [True] and "is a link: name the file it leads to" in refused.value.fix
+    assert (desk / "out" / "loans.fluid.yaml").is_symlink()
     assert note.read_text(encoding="utf-8") == "kept"

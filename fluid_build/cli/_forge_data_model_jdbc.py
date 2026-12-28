@@ -334,10 +334,19 @@ def _run_from_jdbc_source(
 
     import yaml as _yaml
 
-    write_report(
-        str(output_path),
-        _yaml.safe_dump(as_plain_text(contract, meant=frozenset()), sort_keys=False),
-    )
+    from fluid_build.cli import _existing_files
+    from fluid_build.cli.forge_data_model import DOC
+
+    text = _yaml.safe_dump(as_plain_text(contract, meant=frozenset()), sort_keys=False)
+    planned = _existing_files.look_at([(output_path, text)], devices=True)
+    force = bool(getattr(args, "force", False))
+    if getattr(args, "dry_run", False):
+        cprint("[green]DRY RUN[/green]", end=" ")
+        state = _existing_files.label(planned[0].state, force)
+        cprint_literal(f"Would write contract to {output_path} [{state}]")
+        return 0
+    _existing_files.refuse(planned, force=force, out="--output", named=output_path, doc=DOC)
+    _existing_files.write(planned, lambda f: write_report(str(f.path), f.text))
 
     # Validate the emitted contract in-process before reporting success.
     # A contract that fails schema validation must never exit 0 — the
@@ -359,6 +368,7 @@ def _run_from_jdbc_source(
     cprint(
         f"[green]✓[/green] Forged {len(db.tables)}-table SDP contract from "
         f"{args.source} into [cyan]{output_path}[/cyan]"
+        + ("" if planned[0].state == "new" else f" ({_existing_files.done(planned[0].state)})")
     )
     return 0
 

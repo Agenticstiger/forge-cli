@@ -10,6 +10,7 @@ Re-exported by ``forge_modes`` so patches targeting
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -25,6 +26,22 @@ try:
 except ImportError:  # pragma: no cover
     Console = None  # type: ignore[assignment]
     RICH_AVAILABLE = False
+
+
+def there_already(target_dir: Path, console: Any, *names: str) -> bool:
+    """Whether one of the files a scaffold writes is there already; says so. A scaffold starts a
+    new project, so it replaces nothing and has no flag that does."""
+    there = [name for name in names if os.path.lexists(target_dir / name)]
+    if not there:
+        return False
+    found = f"{' and '.join(there)} already exist{'s' if len(there) == 1 else ''} in {target_dir}"
+    way_on = "Nothing was written. Move it away first or use a different --target-dir."
+    if console:
+        console.print(literal_error_text(found, "yellow"))
+        console.print(f"[dim]{way_on}[/dim]")
+    else:
+        console_error(f"{found}. {way_on}")
+    return True
 
 
 def run_template_mode(
@@ -80,11 +97,17 @@ def run_template_mode(
         ForgeEngine()
         logger.info("📝 Generating %s project...", template_name)
 
+        there = there_already(target_dir, console, "contract.fluid.yaml", "README.md")
         if args.dry_run if hasattr(args, "dry_run") else False:
+            if there:
+                return 0
             logger.info("DRY RUN: Would create project in %s", target_dir)
             logger.info("Template: %s", metadata.name)
             logger.info("Description: %s", metadata.description)
             return 0
+
+        if there:
+            return 1
 
         target_dir.mkdir(parents=True, exist_ok=True)
         # Templates emit fluid-schema-0.7.x contracts directly via the

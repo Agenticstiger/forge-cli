@@ -7,18 +7,24 @@ import argparse
 import json
 import logging
 import os
+from pathlib import Path
 
 from ._common import CLIError
+from ._errors import FluidUserError
 from ._io import atomic_write
 from ._logging import info
 
 COMMAND = "product-new"
+_DOC = "https://agenticstiger.github.io/forge_docs/cli/product-new.html"
 
 
 def register(subparsers: argparse._SubParsersAction):
     p = subparsers.add_parser(COMMAND, help="Bootstrap a new product skeleton")
     p.add_argument("--id", required=True, help="Product id, e.g., gold.customer360_v1")
     p.add_argument("--out-dir", default="products", help="Where to create files")
+    p.add_argument(
+        "--force", action="store_true", help="Overwrite a contract file that holds something else"
+    )
     p.set_defaults(cmd=COMMAND, func=run)
 
 
@@ -66,7 +72,6 @@ def run(args, logger: logging.Logger) -> int:
     try:
         pid = args.id
         base = os.path.join(args.out_dir, pid.replace(".", "_"))
-        os.makedirs(base, exist_ok=True)
         from fluid_build._schema_versions import latest_bundled_version
 
         contract = {
@@ -76,8 +81,24 @@ def run(args, logger: logging.Logger) -> int:
             "name": pid.split(".")[-1],
         }
         path = os.path.join(base, "contract.fluid.json")
-        atomic_write(path, json.dumps(contract, indent=2))
+
+        def make(text: str) -> None:
+            os.makedirs(base, exist_ok=True)
+            atomic_write(path, text)
+
+        from ._existing_files import write_one
+
+        write_one(
+            Path(path),
+            json.dumps(contract, indent=2),
+            make,
+            force=bool(getattr(args, "force", False)),
+            out="--out-dir",
+            doc=_DOC,
+        )
         info(logger, "product_new_written", path=path)
         return 0
+    except FluidUserError:
+        raise
     except Exception as e:
         raise CLIError(1, "product_new_failed", {"error": str(e)})
