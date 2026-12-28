@@ -298,6 +298,7 @@ class Snowflake:
         self.views: Dict[str, str] = {}  # the query of a view, by its full name
         self.definitions: Dict[str, Answer] = {}  # what GET_DDL gives, by full name
         self.tags: Dict[str, Rows] = {}  # the tags of a table or view, by its full name
+        self.columns: Dict[str, List[str]] = {}  # those of a table or view, by its full name
 
     def execute(self, sql: str) -> None:
         if sql.startswith("CREATE TRANSIENT DATABASE"):
@@ -411,6 +412,14 @@ class Snowflake:
                 if "VIEW" in o["table_type"]
             ]
 
+        def columns(sql: str) -> Rows:
+            database = re.search(r'FROM "([^"]+)"', sql).group(1)  # type: ignore[union-attr]
+            return [
+                {"table_schema": schema, "table_name": name, "column_name": column}
+                for schema, name in ((o["table_schema"], o["table_name"]) for o in self.objects)
+                for column in self.columns.get(f"{database}.{schema}.{name}", ["LOAN_ID"])
+            ]
+
         def tag_refs(sql: str) -> Rows:
             name = re.search(r"TAG_REFERENCES\('([^']+)'", sql).group(1)  # type: ignore[union-attr]
             if not name.startswith('"'):
@@ -447,6 +456,7 @@ class Snowflake:
             (r"SHOW SEMANTIC VIEWS IN SCHEMA", []),
             (r"SHOW TAGS IN SCHEMA", [{"name": t} for t in sp.PREVIEW_TAGS]),
             (r"INFORMATION_SCHEMA.TABLES", _tables(self.objects)),
+            (r"INFORMATION_SCHEMA\.COLUMNS", columns),
             (r"TABLE_PRIVILEGES", table_privileges),
             (r"SHOW GRANTS ON", grants_on),
             (r"POLICY_REFERENCES", policies),
