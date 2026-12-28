@@ -20,7 +20,8 @@ from ._common import CLIError
 
 LF_HELP = (
     "Linux Foundation ODPS (--emit opds) version to write: 4.1 or 4.2 (default: 4.2, or the "
-    "ODPS_VERSION environment variable). 4.2 names the data contract of each data access profile"
+    "ODPS_VERSION environment variable). 4.2 names the data contract of each data access profile. "
+    "4.3-draft is the development draft, not released, written only when named so"
 )
 BITOL_HELP = (
     "Bitol ODPS (--emit odps-bitol) version to write: v1.0.0 or v1.1.0 (default: v1.1.0, or the "

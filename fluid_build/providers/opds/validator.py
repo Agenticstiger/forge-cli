@@ -27,6 +27,14 @@ Provenance of the vendored file:
 * sha256: ``7f6a1cb0ad1e22fb24d8cdab94d0aa11113206f76981e016d907ab0bdd00a66e``,
   pinned by ``tests/test_odps_vendored_schema.py``
 
+``opds-schema-v4.3-draft.json`` is the schema of the 4.3 **development draft**, not released,
+vendored unchanged from ``drafts/semantics/schema/odps.json`` of
+github.com/Open-Data-Product-Initiative/semantics (Apache-2.0):
+
+* Commit: ``c5bb79f07658ec7f7a3cb13f3e27dd26df3e6de8`` (2026-12-22).
+* sha256: ``ce3cf8c0a13c847c23f5c1d128eef64606d6a0e2d5fca5d6d0ccc5236744f4f3``, pinned by
+  ``tests/test_odps_vendored_schema.py``.
+
 ``opds-schema-v4.2.0.json`` is the schema of ODPS 4.2, vendored the same way:
 
 * URL: https://opendataproducts.org/v4.2/schema/odps.json (fetched 2026-12-18)
@@ -217,7 +225,7 @@ def _basic_validation(opds_data: Dict[str, Any], version: str) -> Tuple[bool, Op
 
     # Check for required top-level fields based on the OPDS v4.1 schema, whose
     # ``product.details`` structure 4.2 keeps
-    if version in ("4.1", "4.2"):
+    if version in ("4.1", "4.2", "4.3-draft"):
         # OPDS v4.1 and v4.2 use nested structure: schema, version, product
         if "product" in opds_data:
             product = opds_data["product"]

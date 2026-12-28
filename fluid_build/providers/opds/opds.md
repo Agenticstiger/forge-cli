@@ -245,6 +245,34 @@ value the contract does not state.
   percentage, its operator is `>=` (or `== 1`) and its `selector` names a column. Only
   `completeness` and `uniqueness` ask for all rows without a `threshold`.
 
+## The 4.3 development draft
+
+The Open Data Product Specification 4.3 is a development draft, not released. It is written only
+when asked for by name (`4.3-draft`), by `draft.py`:
+
+```bash
+fluid odps export contract.fluid.yaml --spec odps-4.3-draft \
+  --contract-url https://example.org/contracts/product.fluid.yaml \
+  --odcs-url trips=https://example.org/contracts/trips.odcs.yaml \
+  --build product.tgz --build-url https://example.org/builds/product.tgz \
+  --visibility organisation --product-status draft --product-type "derived data" \
+  --out product.odps.json --report product.origin.yaml
+
+fluid plan product.tgz --odps product.odps.json   # stops unless the bytes are the pinned ones
+```
+
+A reader finds the output of a data access profile by its contract profile's `id`, which is the
+output's contract id (`exposes[].contract.id`, else `<product id>.<exposeId>`). That profile is of
+type ODCS for an output named with `--odcs-url`, else of type FLUID. A required value
+that neither a flag nor the contract states is written as a default, named on stderr and marked
+`default` in the report.
+
+FLUID has no field for a language: names and descriptions are written under `en`, or the two
+letters `--language` gives. An ODCS profile names the version `--odcs-version` gives, since the
+export does not read the contract at its address; without the flag 3.1.0 is written as a
+default. The report lists each part of the contract that the document does not hold. The mapping is
+published in `open-data-protocol/fluid` under `interop/odps/`.
+
 ## Implementation Details
 
 ### Architecture

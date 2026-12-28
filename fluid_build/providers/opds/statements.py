@@ -91,6 +91,11 @@ class Output:
     expose: Mapping[str, Any]
 
 
+def _pointer_part(key: str) -> str:
+    """``key`` as one part of a JSON pointer."""
+    return key.replace("~", "~0").replace("/", "~1")
+
+
 def leave_out(left_out: List[Dict[str, str]], source: str, why: str) -> None:
     left_out.append({"from": source, "why": why})
 
@@ -112,9 +117,13 @@ def _availability(target: Any) -> Optional[Any]:
 
 
 def service_levels(
-    outputs: Sequence[Output], left_out: List[Dict[str, str]], written: Written
+    outputs: Sequence[Output],
+    left_out: List[Dict[str, str]],
+    written: Written,
+    sources: Optional[List[Tuple[str, str]]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """``SLA.declarative``: for each output the ``uptime`` its ``qos.availability`` states."""
+    """``SLA.declarative``: for each output the ``uptime`` its ``qos.availability`` states.
+    ``sources`` collects, for each value, its place in the block and in the contract."""
     declarative: Dict[str, Dict[str, Any]] = {}
     for output in outputs:
         qos = _mapping(output.expose.get("qos"))
@@ -135,6 +144,9 @@ def service_levels(
         if not written(title):
             leave_out(left_out, f"{source}/availability", _UNNAMEABLE)
             continue
+        if sources is not None:
+            place = f"{_pointer_part(output.key)}/dimensions/0/objective"
+            sources.append((place, f"{source}/availability"))
         declarative[output.key] = {
             "description": {"en": title},
             "dimensions": [
@@ -311,9 +323,13 @@ def _text_left_out(
 
 
 def quality_targets(
-    outputs: Sequence[Output], left_out: List[Dict[str, str]], written: Written
+    outputs: Sequence[Output],
+    left_out: List[Dict[str, str]],
+    written: Written,
+    sources: Optional[List[Tuple[str, str]]] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """``dataQuality.declarative``: for each output the targets its rules state."""
+    """``dataQuality.declarative``: for each output the targets its rules state.
+    ``sources`` collects, for each value, its place in the block and in the contract."""
     declarative: Dict[str, Dict[str, Any]] = {}
     for output in outputs:
         place, rules = _rules_of(output, left_out)
@@ -328,6 +344,10 @@ def quality_targets(
                 leave_out(left_out, source, reason)
             else:
                 _text_left_out(rule, entries, source, left_out)
+            if sources is not None:
+                for position in range(len(dimensions), len(dimensions) + len(entries)):
+                    at = f"{_pointer_part(output.key)}/dimensions/{position}/objective"
+                    sources.append((at, source))
             dimensions.extend(entries)
         if dimensions:
             declarative[output.key] = {

@@ -87,3 +87,25 @@ def test_the_exporter_writes_the_url_the_specification_publishes_each_schema_at(
 
     assert schema_url("4.1") == ODPS_4_1_SCHEMA_URL
     assert schema_url("4.2") == _UPSTREAM_4_2_URL
+
+
+_SCHEMA_4_3_DRAFT = (
+    Path(fluid_build.__file__).parent / "providers" / "opds" / "opds-schema-v4.3-draft.json"
+)
+_UPSTREAM_4_3_COMMIT = "c5bb79f07658ec7f7a3cb13f3e27dd26df3e6de8"  # pragma: allowlist secret
+_UPSTREAM_4_3_SHA256 = (
+    "ce3cf8c0a13c847c23f5c1d128eef64606d6a0e2d5fca5d6d0ccc5236744f4f3"  # pragma: allowlist secret
+)
+
+
+def test_vendored_4_3_draft_schema_is_the_upstream_file() -> None:
+    assert hashlib.sha256(_SCHEMA_4_3_DRAFT.read_bytes()).hexdigest() == _UPSTREAM_4_3_SHA256
+
+
+def test_provenance_names_the_draft_commit_and_says_it_is_not_released() -> None:
+    from fluid_build.providers.opds import validator
+
+    doc = validator.__doc__ or ""
+    assert _UPSTREAM_4_3_COMMIT in doc
+    assert _UPSTREAM_4_3_SHA256 in doc
+    assert "not released" in doc
