@@ -431,9 +431,7 @@ def _emit_set(opts: st.ShipOptions) -> List[str]:
 
     with st._quiet_probe():
         try:
-            return parse_emit_set(
-                opts.emit or None, reference_only=False, logger=logging.getLogger()
-            )
+            return parse_emit_set(opts.emit or None, reference_only=False, logger=LOG)
         except FanoutError as exc:
             raise ReleaseError(f"--emit {opts.emit}: {exc}") from None
 
@@ -750,22 +748,45 @@ def publish(
         raise ReleaseError(f"cannot publish {release_dir}: {exc.strerror or exc}") from None
 
 
-def signer(opts: st.ShipOptions) -> Optional[Callable[[Path], None]]:
-    """What ``--sign`` does to the index before the release is renamed into place, or ``None``:
-    signs ``release.json`` with cosign (``opts.sign_key``, else keyless; ``opts.signing_config``
-    names another Sigstore) and turns a refusal into a :class:`ReleaseError`."""
-    if not opts.sign:
-        return None
+class IndexSigner:
+    """What ``--sign`` does to the index before the release is renamed into place: signs
+    ``release.json`` with cosign (``opts.sign_key``, else keyless; ``opts.signing_config`` names
+    another Sigstore) and turns a refusal into a :class:`ReleaseError`."""
 
-    def sign(index: Path) -> None:
+    def __init__(self, opts: st.ShipOptions) -> None:
+        self.opts = opts
+        self.began = self.signed = False
+
+    def __call__(self, index: Path) -> None:
         from . import _release_signature
 
+        self.began = True
         try:
-            _release_signature.sign_release(index, opts.sign_key, opts.signing_config)
+            _release_signature.sign_release(index, self.opts.sign_key, self.opts.signing_config)
         except _release_signature.SigningRefused as exc:
+            self.began = False  # the refusal says itself what cosign may have left
             raise ReleaseError(str(exc)) from None
+        self.signed = True
 
-    return sign
+    def left_behind(self) -> str:
+        """For a release that is not put in place after cosign ran, also when it was interrupted:
+        a sentence on what the signature left with a public service, or ``""``."""
+        from . import _signing_notice
+
+        left = self.began and _signing_notice.left_behind(
+            self.opts.sign_key,
+            RELEASE_INDEX,
+            signing_config=self.opts.signing_config,
+            certain=self.signed,
+        )
+        if not left:
+            return ""
+        return f"{RELEASE_INDEX} was {'signed' if self.signed else 'being signed'}: {left}"
+
+
+def signer(opts: st.ShipOptions) -> Optional[IndexSigner]:
+    """The :class:`IndexSigner` of a run with ``--sign``, or ``None``."""
+    return IndexSigner(opts) if opts.sign else None
 
 
 def unpublish(staging: Path) -> None:

@@ -196,7 +196,8 @@ _REGISTRY: List[_SettingSpec] = [
     ),
     _SettingSpec(
         key="FLUID_DBT_PROBE_SECONDS",
-        description="How long a dbt build waits for `dbt --version` before it stops.",
+        description="How long a dbt build waits for `dbt --version` before it stops. Above 300 it "
+        "is also the limit for `dbt ls`.",
         default=60.0,
         cast=lambda v: _to_float(v, default=60.0),
         category="runtime",

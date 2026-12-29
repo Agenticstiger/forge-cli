@@ -489,6 +489,22 @@ def _source_catalog(arguments: Dict[str, Any], build_adapter: Any) -> Dict[str, 
         needs = "; ".join(_MISSING_ARGUMENT_HINTS[key] for key in missing)
         raise McpToolUsageError(f"source_catalog kind={kind} needs {needs}.")
 
+    from fluid_build.copilot.catalog._caller_named import catalog_call, refusal_behind
+
+    with catalog_call():
+        try:
+            return _read_source(kind, arguments, build_adapter, fqn, detailed)
+        except Exception as exc:
+            refusal = refusal_behind(exc)
+            if refusal is None:
+                raise
+    raise McpToolRefusal(mask_emitted(str(refusal)))
+
+
+def _read_source(
+    kind: str, arguments: Dict[str, Any], build_adapter: Any, fqn: str, detailed: bool
+) -> Dict[str, Any]:
+    """Build the adapter and read ``kind`` with it."""
     from fluid_build.copilot.catalog.base import CatalogConfigError
     from fluid_build.copilot.catalog.credentials import CredentialNotFoundError
 
@@ -711,6 +727,39 @@ def _gate_inline_host_identity(resolver: Any) -> None:
     resolver.resolve = _resolve
 
 
+def _gate_inline_server(resolver: Any, *, metadata_service: bool) -> None:
+    """Hold an inline login to servers its caller may reach through this one, on ``resolver``.
+
+    The caller names the server, so without this they could have this host connect to any address
+    inside its network. Asked whatever ``--allow-metadata-service`` says: that option is about
+    whose identity is used, this about where the call goes. A saved source is the operator's.
+    See :mod:`fluid_build.copilot.catalog._caller_named`.
+    """
+    from fluid_build.copilot.catalog._caller_named import (
+        CallerNamedHostError,
+        CatalogCall,
+        current_call,
+    )
+
+    resolve = resolver.resolve
+
+    def _resolve(**kwargs: Any) -> Any:
+        credentials = resolve(**kwargs)
+        if kwargs.get("inline_credentials"):
+            call = current_call() or CatalogCall()
+            try:
+                call.names_server_of(
+                    credentials,
+                    kwargs.get("catalog_name") or "catalog",
+                    metadata_service=metadata_service,
+                )
+            except CallerNamedHostError as exc:
+                raise McpToolRefusal(str(exc)) from None
+        return credentials
+
+    resolver.resolve = _resolve
+
+
 def _build_source_adapter_impl(
     arguments: Dict[str, Any],
     *,
@@ -739,7 +788,8 @@ def _build_source_adapter_impl(
     ``--allow-metadata-service`` or ``FLUID_ALLOW_METADATA_SERVICE=1`` —
     see :func:`_metadata_service_opt_in`. The same opt-in governs inline
     credentials whose ``auth_method`` selects the host's identity — see
-    :func:`_gate_inline_host_identity`.
+    :func:`_gate_inline_host_identity`. The server an inline block names is
+    judged too — see :func:`_gate_inline_server`.
 
     The resolver merges keyring + ``~/.fluid/sources.yaml`` into a
     typed Credentials object the adapter consumes. Each adapter's
@@ -782,8 +832,11 @@ def _build_source_adapter_impl(
             f"Unknown source-catalog adapter: {source!r}. Supported: {supported}."
         )
     resolver = CredentialResolver(allow_metadata_service=use_metadata_service)
-    if inline and not _operator_allows_metadata_service(allow_metadata_service):
-        _gate_inline_host_identity(resolver)
+    if inline:
+        own_identity = _operator_allows_metadata_service(allow_metadata_service)
+        if not own_identity:
+            _gate_inline_host_identity(resolver)
+        _gate_inline_server(resolver, metadata_service=own_identity)
     adapter_cls = _import_adapter_class(_SOURCE_ADAPTERS[source])
     return adapter_cls.from_resolver(
         resolver, credential_id=credential_id, inline_credentials=inline

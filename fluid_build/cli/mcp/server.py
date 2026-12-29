@@ -14,6 +14,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import functools
+import inspect
 import json
 import logging
 import threading
@@ -122,12 +123,44 @@ def _get_mcp_app() -> "FastMCP":
         # is the whole point of the laziness.
         globals()["Context"] = Context
 
-        app = ServerCls(name="forge-cli-mcp", instructions=SERVER_INSTRUCTIONS)
+        class Server(ServerCls):  # type: ignore[misc, valid-type]
+            async def call_tool(self, name: str, *args: Any, **named: Any) -> Any:
+                try:
+                    return await super().call_tool(name, *args, **named)
+                except Exception as exc:
+                    _log_refused_arguments(name, exc)
+                    raise
+
+        app = Server(name="forge-cli-mcp", instructions=SERVER_INSTRUCTIONS)
         for fn, tool_kwargs in _PENDING_TOOLS:
             app.tool(**tool_kwargs)(fn)
         _register_artifact_resource(app)
         _mcp_app = app
     return _mcp_app
+
+
+def _log_refused_arguments(name: str, exc: BaseException) -> None:
+    """One line for a call whose arguments do not fit the tool. It names the tool's own parameters
+    only: the values are the caller's, and so is a name the tool does not have."""
+    from pydantic import ValidationError
+
+    # ``UnexpectedToolError``: the tool itself failed, which has a line of its own.
+    refused = exc.__cause__
+    if type(exc).__name__ == "UnexpectedToolError" or not isinstance(refused, ValidationError):
+        return
+    known = {fn.__name__: inspect.signature(fn).parameters for fn, _kwargs in _PENDING_TOOLS}
+    if name not in known:
+        return
+    given = {str(error["loc"][0]) for error in refused.errors() if error["loc"]}
+    fields = sorted(given & set(known[name])) + (["(unknown)"] if given - set(known[name]) else [])
+    logger.info("mcp_tool_arguments_refused tool=%s fields=%s", name, ",".join(fields))
+
+
+def _shown(value: Any) -> str:
+    """``value`` on one line of a log: masked, with no control character."""
+    from fluid_build._console import _show_controls, one_line
+
+    return _show_controls(one_line(value))
 
 
 #: Set by ``fluid mcp serve --transport http`` (:func:`serve_tools_off_loop`).
@@ -190,7 +223,6 @@ async def _dispatch_sync_tool(name: str, arguments: Dict[str, Any]) -> Dict[str,
     check_tool_permission = __import__(
         "fluid_build.cli.mcp.policy", fromlist=["check_tool_permission"]
     ).check_tool_permission
-    check_tool_permission(name, arguments, policy=_policy())
     call = functools.partial(
         _call_tool,
         name,
@@ -209,6 +241,7 @@ async def _dispatch_sync_tool(name: str, arguments: Dict[str, Any]) -> Dict[str,
         return artifacts.offload_if_large(call(), tool=name, hint=hint)
 
     try:
+        check_tool_permission(name, arguments, policy=_policy())
         if _TOOLS_OFF_LOOP:
             # As asyncio.to_thread does: the call keeps this request's context.
             context = contextvars.copy_context()
@@ -216,7 +249,11 @@ async def _dispatch_sync_tool(name: str, arguments: Dict[str, Any]) -> Dict[str,
                 _tool_executor(), functools.partial(context.run, call_and_offload)
             )
         return call_and_offload()
-    except McpToolRefusal as exc:
+    except Exception as exc:
+        # The library writes such a line below WARNING, among others with session ids.
+        logger.warning("mcp_tool_failed tool=%s reason=%s", name, _shown(exc))
+        if not isinstance(exc, McpToolRefusal):
+            raise
         # Surface the refusal (which names the server flag to set) as the
         # SDK's ToolError; SDK 2.x would mask a bare RuntimeError.
         from fluid_build._mcp_compat import get_tool_error

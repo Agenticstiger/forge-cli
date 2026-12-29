@@ -135,6 +135,7 @@ def test_the_names_agree_with_the_modules_that_read_them() -> None:
         "GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES",
         "CLOUDSDK_CONFIG",
         "DOCKER_CONFIG",
+        "REGISTRY_AUTH_FILE",
         "DOCKER_HOST",
         # A knob nobody has listed yet is protected by its shape.
         "FLUID_SOMETHING_NEW_URL",

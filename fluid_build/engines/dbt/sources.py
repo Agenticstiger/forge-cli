@@ -26,7 +26,14 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 import yaml
 
 from fluid_build._errors import FluidUserError, doc_url
-from fluid_build.util.dbt_jinja import GeneratedJinja, dbt_name, inert, jinja_text, unsafe
+from fluid_build.util.dbt_jinja import (
+    GeneratedJinja,
+    UnsafeDbtName,
+    dbt_name,
+    inert,
+    jinja_text,
+    unsafe,
+)
 from fluid_build.util.freshness import iso_duration_to_freshness_unit
 from fluid_build.util.upstream_discovery import discover_upstream_products
 
@@ -219,6 +226,8 @@ def generate_sources(
 
     _refuse_glue_upstreams(contract, build, canonical, upstream_index, platform)
     _refuse_upstream_credentials(canonical, upstream_index, platform)
+    bare = _dbt_writes_bare(contract, build, platform)
+    _refuse_upstream_sql(canonical, upstream_index, platform, bare=bare)
 
     # Group tables by (database_expr, schema_expr) so multi-schema lineage
     # lands in separate dbt source blocks.
@@ -226,7 +235,7 @@ def generate_sources(
     order: List[Tuple[str, str]] = []
 
     for port in canonical:
-        resolved, expose = _resolve_binding(port, upstream_index, platform=platform)
+        resolved, expose = _resolve_binding(port, upstream_index, platform=platform, bare=bare)
         key = (resolved["database_expr"], resolved["schema_expr"])
         if key not in grouped:
             grouped[key] = []
@@ -382,6 +391,59 @@ def _refuse_glue_upstreams(
     refuse(fields)
 
 
+def _dbt_writes_bare(
+    contract: Mapping[str, Any], build: Optional[Mapping[str, Any]], platform: Optional[str]
+) -> bool:
+    """Whether dbt writes the relations of this project without quotes. The adapter it runs with
+    decides, and not what the contract of a consumed product says."""
+    from fluid_build.util.dbt_engine import adapter_for_build, dbt_engine_adapter
+
+    from ._upstream_text import WRITES_QUOTES
+
+    runs_on: List[Any] = [platform]
+    if build is not None:
+        execution = build.get("execution")
+        runtime = execution.get("runtime") if isinstance(execution, Mapping) else None
+        # The runner takes the platform of the build before that of an expose.
+        runs_on.append(runtime.get("platform") if isinstance(runtime, Mapping) else None)
+        runs_on.append(dbt_engine_adapter(build.get("engine")))
+        runs_on.append(adapter_for_build(build, contract))
+    return any(str(name).strip().lower() not in WRITES_QUOTES for name in runs_on if name)
+
+
+def _refuse_upstream_sql(
+    canonical: List[Any], upstream_index: Any, platform: Optional[str], *, bare: bool
+) -> None:
+    """Refuse a consumed product whose names or condition would be SQL (:mod:`._upstream_text`)."""
+    from ._upstream_text import refuse_upstream_text, relation_field, upstream_refusals
+
+    for port in canonical:
+        resolved, expose = _resolve_binding(port, upstream_index, platform=platform, bare=bare)
+        if not isinstance(expose, Mapping):
+            continue
+        product, exposed = port.get("reference"), port.get("id")
+        freshness = _freshness_block(port, expose)
+        cursor = resolved.get("loaded_at_field") or resolved.get("loaded_at_field_unverified")
+        fields = upstream_refusals(
+            expose, cursor if freshness else None, freshness, _PLACEHOLDER_RE, bare=bare
+        )
+        refuse_upstream_text(product, exposed, fields, bare=bare)
+        location = (expose.get("binding") or {}).get("location")
+        if (
+            isinstance(location, Mapping)
+            and location.get("path")
+            and relation_field(location, _PLACEHOLDER_RE, bare=bare) is None
+        ):
+            _logger.warning(
+                "sources: the expose %r of the product %r names files by a path and no table, "
+                "which dbt cannot read here. sources.yml names the table %s: change it there, or "
+                "have the product name its table",
+                exposed,
+                product,
+                str(exposed).upper(),
+            )
+
+
 class UpstreamCredentialError(FluidUserError):
     """An upstream contract names a credential-shaped variable in a location."""
 
@@ -443,6 +505,7 @@ def _resolve_binding(
     upstream_index: Mapping[str, Mapping[str, Any]],
     *,
     platform: Optional[str] = None,
+    bare: bool = False,
 ) -> Tuple[Dict[str, Optional[str]], Optional[Mapping[str, Any]]]:
     """Resolve a consume to ``({database_expr, schema_expr, identifier,
     loaded_at_field}, matched_upstream_expose)``.
@@ -473,7 +536,7 @@ def _resolve_binding(
                 "schema_expr": _normalize_placeholder(
                     location.get("schema") or location.get("dataset")
                 ),
-                "identifier": _identifier_from_location(location, expose_id),
+                "identifier": _identifier_from_location(location, expose_id, bare=bare),
             }
             verified, unverified = _cursor_field_for_expose(upstream, expose)
             resolved["loaded_at_field"] = verified
@@ -495,11 +558,14 @@ def _resolve_binding(
 def _identifier_from_location(
     location: Mapping[str, Any],
     default: str,
+    *,
+    bare: bool = False,
 ) -> Optional[str]:
-    for key in ("table", "object", "view", "path"):
-        value = location.get(key)
-        if isinstance(value, str) and value.strip():
-            return _normalize_placeholder(value)
+    from ._upstream_text import relation_field
+
+    field = relation_field(location, _PLACEHOLDER_RE, bare=bare)
+    if field is not None:
+        return _normalize_placeholder(location[field])
     if default:
         return default.upper()
     return None

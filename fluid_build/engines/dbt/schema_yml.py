@@ -157,6 +157,7 @@ def generate_schema_yml(
     own_place: AbstractSet[str] = frozenset(),
     left: AbstractSet[str] = frozenset(),
     misplaced: Mapping[str, str] = MappingProxyType({}),
+    beside: AbstractSet[str] = frozenset(),
 ) -> GenerationResult:
     """Generate ``schema.yml`` (dbt tests + Mesh ``access: public``)
     and, when ``mesh_hub`` is set, a companion ``dependencies.yml``.
@@ -212,7 +213,9 @@ def generate_schema_yml(
     An expose in ``elsewhere`` (``_exposes.not_of``) has no entry, and no column has a
     ``relationships`` test on it: this project holds no model of it. A Snowflake expose's model
     is pinned to its declared table (:func:`_build_snowflake_table`), or refused, only where
-    ``build`` writes the expose (``build_writes``). Without ``build``, every expose counts.
+    ``build`` writes the expose (``build_writes``), or another dbt build whose model is in the
+    folder does (``beside``): this file replaces the one that held its pin. Without ``build``,
+    every expose counts.
     A Databricks expose's model takes its declared table as its alias, unless another node of
     the project builds that name; ``on_disk`` are the names in use in the project's folder
     (``_databricks_names``). ``own_place`` are the models whose SQL names their table itself: they
@@ -253,6 +256,7 @@ def generate_schema_yml(
             elsewhere=elsewhere,
             left=left,
             misplaced=misplaced,
+            build=build,
         )
 
     layouts = TableLayouts(contract, build, own_place=own_place) if adapter == "bigquery" else None
@@ -289,7 +293,7 @@ def generate_schema_yml(
             declared_snowflake_table(expose)
             if adapter == "snowflake"
             and expose_id not in left
-            and (build is None or build_writes(contract, build, expose_id))
+            and (build is None or expose_id in beside or build_writes(contract, build, expose_id))
             else None
         )
         sf_governed = sf_table is not None and governs_snowflake_table(contract, expose, index)

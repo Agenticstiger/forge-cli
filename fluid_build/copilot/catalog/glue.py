@@ -29,6 +29,7 @@ existing AWS provider already uses this pattern at
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any, Dict, List, Optional
 
 from fluid_build.copilot.catalog._patterns import (
@@ -42,6 +43,7 @@ from fluid_build.copilot.catalog.base import (
     CatalogError,
 )
 from fluid_build.copilot.catalog.credentials import (
+    CredentialNotFoundError,
     CredentialResolver,
     GlueCredentials,
 )
@@ -54,6 +56,98 @@ from fluid_build.copilot.catalog.models import (
 )
 
 _log = logging.getLogger(__name__)
+
+#: Where botocore says a login came from: the role of the machine (an instance's, a container's or
+#: a pod's), and a profile of ``~/.aws``. A name not listed here is another login.
+_MACHINE_ROLE = frozenset({"iam-role", "container-role", "assume-role-with-web-identity"})
+_PROFILE_LOGIN = frozenset(
+    {
+        "assume-role",
+        "assume-role-with-web-identity",
+        "config-file",
+        "custom-process",
+        "login",
+        "shared-credentials-file",
+        "sso",
+    }
+)
+
+
+def _refuse_another_login(credentials: GlueCredentials, session: Any) -> None:
+    """Refuse a saved source that boto3 would read with another login than the one it names.
+
+    boto3's default chain has more sources than a list of variables here would hold, so botocore
+    is asked where its login came from, and only what was saved is let through: a named profile
+    is that profile's own login, ``instance_profile`` the role of the machine, and ``iam_role``
+    without a profile either the default profile or that role. In Lambda the runtime hands the
+    role over as keys in the environment. The variables a container or a pod gets its role from
+    can be set by hand as well, and cannot be told apart from that.
+    """
+    method_name = credentials.auth_method
+    if not credentials.as_saved or method_name == "iam_key":
+        return
+    login = session.get_credentials()
+    if login is None:
+        # Not left to boto3: its client looks once more, and a login found then is not checked.
+        raise CredentialNotFoundError(
+            message=(
+                f"This Glue source is saved with auth_method {method_name!r}, and boto3 finds no "
+                "login for it on this machine."
+            ),
+            suggestions=[
+                "Give the profile or the machine its login, or save the source with "
+                "auth_method 'iam_key' and its keys."
+            ],
+        )
+    source = str(getattr(login, "method", ""))
+    names = ("AWS_PROFILE", "AWS_DEFAULT_PROFILE")
+    chosen = next((n for n in names if os.environ.get(n) not in (None, "", "default")), None)
+    # Without the role, botocore takes that from a profile.
+    from_pod = all(map(os.environ.get, ("AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN")))
+    is_role = source in _MACHINE_ROLE and (source != "assume-role-with-web-identity" or from_pod)
+    if credentials.profile_name:
+        fits = source in _PROFILE_LOGIN
+    elif source == "env" and os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        fits = True
+    elif method_name == "instance_profile":
+        fits = is_role
+    else:
+        fits = is_role or (source in _PROFILE_LOGIN and chosen is None)
+    if fits:
+        return
+    named = None
+    if credentials.profile_name:
+        found = f"another login of this machine (botocore calls it {source})"
+        ways = [
+            "Give the profile a login of its own in ~/.aws, or save the source with auth_method "
+            "'instance_profile' to read with the role of the machine."
+        ]
+    else:
+        ways = [
+            "To sign in with a profile, save the source with auth_method 'iam_role' and its "
+            "profile_name."
+        ]
+        if source == "env":
+            named, found = "AWS_ACCESS_KEY_ID", "the keys of AWS_ACCESS_KEY_ID"
+        elif chosen is not None and source in _PROFILE_LOGIN:
+            named, found = chosen, f"the profile {chosen} names"
+        else:
+            found = f"another login of this machine (botocore calls it {source})"
+            ways.append("Or remove that login from ~/.aws where this runs.")
+    if named is not None:
+        ways.append(
+            f"Or unset {named} where this runs. For fluid mcp serve that is the environment of the "
+            "server, which then has to be restarted."
+        )
+        if named != "AWS_DEFAULT_PROFILE":
+            ways.append("On the command line, name no source to sign in with it.")
+    saved = f"auth_method {method_name!r} and " + (
+        "a profile" if credentials.profile_name else "no profile"
+    )
+    raise CredentialNotFoundError(
+        message=f"This Glue source is saved with {saved}, and boto3 would sign in with {found}.",
+        suggestions=ways,
+    )
 
 
 class GlueCatalogAdapter(CatalogAdapter):
@@ -99,7 +193,10 @@ class GlueCatalogAdapter(CatalogAdapter):
         kwargs = self._credentials.to_connection_kwargs()
         try:
             session = boto3.session.Session(**kwargs)
+            _refuse_another_login(self._credentials, session)
             client = session.client("glue")
+        except CredentialNotFoundError:
+            raise
         except Exception as exc:
             raise CatalogConnectionError(
                 message=f"AWS Glue session construction failed: {exc}",
@@ -258,6 +355,7 @@ class GlueCatalogAdapter(CatalogAdapter):
             return {}
         kwargs = self._credentials.to_connection_kwargs()
         session = boto3.session.Session(**kwargs)
+        _refuse_another_login(self._credentials, session)
         lf = session.client("lakeformation")
         resp = lf.get_resource_lf_tags(
             Resource={"Table": {"DatabaseName": database, "Name": table}}

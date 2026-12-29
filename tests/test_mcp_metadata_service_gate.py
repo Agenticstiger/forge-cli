@@ -29,6 +29,7 @@ from fluid_build.cli.mcp import (
     _call_tool,
 )
 from tests._infrastructure.aws_endpoint_logger import AwsEndpointLogger, point_boto3_at
+from tests._infrastructure.lookups import answer_made_up_names
 
 _ENV = "FLUID_ALLOW_METADATA_SERVICE"
 
@@ -53,6 +54,7 @@ def _no_operator_env(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     for name in ("NETRC", "DATAHUB_CLIENT_CERT_PATH"):
         monkeypatch.delenv(name, raising=False)
+    answer_made_up_names(monkeypatch)
 
 
 @pytest.fixture

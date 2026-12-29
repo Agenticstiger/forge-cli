@@ -91,6 +91,8 @@ class DataMeshManagerCatalogAdapter(CatalogAdapter):
         ``httpx.Client`` per call (cheap) so an MCP server can't
         accumulate ambient connections.
         """
+        from fluid_build.copilot.catalog._caller_named import judged_client
+
         url = f"{self._credentials.server.rstrip('/')}{path}"
         kw = self._credentials.to_connection_kwargs()
         api_key = kw["api_key"]
@@ -98,7 +100,7 @@ class DataMeshManagerCatalogAdapter(CatalogAdapter):
         headers.setdefault("Authorization", f"Bearer {api_key}")
         headers.setdefault("Accept", "application/json")
         try:
-            with httpx.Client(timeout=30.0) as client:
+            with judged_client(30.0) or httpx.Client(timeout=30.0) as client:
                 resp = client.request(method, url, headers=headers, **kwargs)
                 resp.raise_for_status()
                 if resp.headers.get("content-type", "").startswith("application/json"):

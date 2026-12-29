@@ -183,3 +183,19 @@ def test_semantic_models_carry_contract_text_as_text() -> None:
     expose["exposeId"] = "orders') }}{{ env_var('SECRET'"
     with pytest.raises(UnsafeDbtName):
         generate_semantic_models(contract)
+
+
+@pytest.mark.parametrize("text", ['orders"', "orders`", "a\u00a0b", "a\u2028b"])
+@pytest.mark.parametrize("where", ["exposeId", "version"])
+def test_a_name_that_ends_the_quotes_dbt_puts_around_it_is_refused(where: str, text: str) -> None:
+    """dbt-adapters before 1.24.6 writes ``"<name>"`` and does not double a quote in the name, so
+    the rest of it was SQL at ``dbt run``. A backtick does the same on BigQuery and Databricks, and
+    on Snowflake there are no quotes. dbt takes no plain space in a name, but an unusual one."""
+    contract = _contract()
+    expose = contract["exposes"][0]
+    if where == "exposeId":
+        expose["exposeId"] = text
+    else:
+        expose["contract"]["version"] = text
+    with pytest.raises(UnsafeDbtName, match="cannot name a dbt node"):
+        generate_schema_yml(contract)

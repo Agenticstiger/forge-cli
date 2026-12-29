@@ -16,7 +16,11 @@ nothing on the target holds, and say nothing:
   ``readers`` only to narrow a column restriction or a row filter; ``writers`` grant nothing
   on either cloud.
 
-The second and third are NOTES (:func:`governance_findings`), never warnings: the contract is
+* On AWS a person of a filtered SAML group who also comes in as a role reads that role's rows.
+* On AWS ``registerLocation: false``, written out, says that somebody else registers the files of
+  a restricted table with Lake Formation, which nothing here checks.
+
+All but the first are NOTES (:func:`governance_findings`), never warnings: the contract is
 right as written, and ``fluid validate --strict``, which ``fluid ship`` runs, does not fail on
 a note. They are the shape of ``iac/masking_gate.py``'s notes, printed by ``fluid plan`` and
 ``fluid apply`` too, and recorded in no plan, so no digest moves.
@@ -201,6 +205,37 @@ def _cloud_findings(exposure: Mapping[str, Any], index: int, cloud: str) -> List
     return [(note, fix)]
 
 
+def _aws_filtered_group_findings(exposure: Mapping[str, Any], index: int) -> List[Tuple[str, str]]:
+    """A row filter on a SAML user or group beside a role that reads every row: its people may
+    come in as both, and a role that writes cannot take a filter of its own."""
+    from .providers.aws import lf_shared_rows
+
+    binding = exposure.get("binding")
+    try:
+        notes = lf_shared_rows(exposure, binding, index)[1] if isinstance(binding, Mapping) else []
+    except (UnsupportedBindingError, ValueError):
+        return []  # refused, which ``fluid validate`` reports as an error
+    fix = "Keep the people of the filtered group from signing in with a role that reads every row"
+    return [(note, fix) for note in notes]
+
+
+def _aws_registered_elsewhere_findings(
+    contract: Mapping[str, Any], exposure: Mapping[str, Any], index: int
+) -> List[Tuple[str, str]]:
+    """A restriction on files whose registration the contract leaves to somebody else."""
+    from .providers.aws import lf_registration_findings
+
+    binding = exposure.get("binding")
+    if not isinstance(binding, Mapping):
+        return []
+    try:
+        notes = lf_registration_findings(contract, exposure, binding, index)[1]
+    except (UnsupportedBindingError, ValueError):
+        return []  # refused, which ``fluid validate`` reports as an error
+    fix = "Look for the location yourself: aws lakeformation list-resources"
+    return [(note, fix) for note in notes]
+
+
 def governance_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """``(note, fix)`` for each governance field a local, AWS or GCP expose declares that the
     target does not apply, in expose order.
@@ -221,6 +256,9 @@ def governance_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
             )
         elif cloud in ("aws", "gcp"):
             found.extend(_cloud_findings(exposure, index, cloud))
+            if cloud == "aws":
+                found.extend(_aws_filtered_group_findings(exposure, index))
+                found.extend(_aws_registered_elsewhere_findings(contract, exposure, index))
     return found
 
 

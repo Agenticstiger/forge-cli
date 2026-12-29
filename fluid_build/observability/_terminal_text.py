@@ -38,7 +38,7 @@ Borrowed:
   tokenizers' ``NormalizedString`` (Apache-2.0) do.
 
 Stdlib only, and imported only for a text that holds ESC, a C1 control or a character that
-renders as nothing, so the ``fluid --help`` path does not load it.
+renders as nothing, or whose two readings by name are joined (:func:`mask_what_either_masks`), so the ``fluid --help`` path does not load it.
 """
 
 from __future__ import annotations
@@ -355,6 +355,24 @@ def _mask(text: str, spans: Iterable[Span], placeholder: str) -> str:
         at = end
     out.append(text[at:])
     return "".join(out)
+
+
+def mask_what_either_masks(text: str, readings: Iterable[str], placeholder: str) -> str:
+    """``text`` with each character masked that one of ``readings`` masks, each a redactor's output
+    for ``text``. Where a reading fits ``text`` in more than one way, what any fit masks is masked.
+    A redactor may put a mark in quotes of its own, so a mark is looked for without the quotes
+    around it; the ones that ``text`` has there stay."""
+    spans: list[Span] = []
+    for reading in readings:
+        for quote in "\"'":
+            reading = reading.replace(quote + placeholder + quote, placeholder)
+        spans += masked_spans(text, reading, placeholder)[0]
+
+    def in_quotes(start: int, end: int) -> bool:
+        return end - start > 1 and text[start] in "\"'" and text[start] == text[end - 1]
+
+    joined = [(a + 1, b - 1) if in_quotes(a, b) else (a, b) for a, b in _merged(spans)]
+    return _mask(text, joined, placeholder)
 
 
 def redact_through_readings(text: str, core: Callable[[str], str], placeholder: str) -> str:

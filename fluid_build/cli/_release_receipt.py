@@ -58,6 +58,7 @@ RECEIPT_EXTENSION = "https://fluid-build.io/receipt/v1"
 SIGNED_SUFFIX = "intoto.jsonl.sigstore.json"
 
 PASS, FAIL, UNDECIDED = 0, 1, 2
+INTERRUPTED = 130  # Ctrl-C
 _S3_TARGET = re.compile(
     r"s3://(?P<bucket>[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])/(?P<key>[^#\s]+)#(?P<version>[A-Za-z0-9._-]{1,1024})"
 )
@@ -899,7 +900,7 @@ def write_receipt(
         ReceiptError: nothing was written (a signing failure, or an actor that is not one), or a
             write failed.
     """
-    from fluid_build.cli import _attestation
+    from fluid_build.cli import _attestation, _signing_notice
 
     given = actor or {}
     try:
@@ -953,7 +954,21 @@ def write_receipt(
     entries.append((name, data))
     written: List[str] = []
     for stored, content in entries:
-        store.write_once(stored, content)
+        try:
+            store.write_once(stored, content)
+        except (ReceiptError, KeyboardInterrupt) as exc:
+            left = _signing_notice.left_behind(key_ref, "this receipt") if sign else ""
+            if not left:
+                raise
+            # The store can have taken the file whose write failed: its answer was lost, or the
+            # read-back after it failed.
+            after = [other for other, _ in entries[len(written) + 1 :]]
+            raise ReceiptError(
+                f"{str(exc) or 'interrupted'}. Stored: {', '.join(written) or 'nothing'}. "
+                f"Perhaps stored: {stored}. Not stored: {', '.join(after) or 'nothing else'}. "
+                f"The receipt was signed: {left}",
+                exc.exit_code if isinstance(exc, ReceiptError) else INTERRUPTED,
+            ) from None
         written.append(stored)
     return Recorded(
         uri=f"{store.shown}{name}",
@@ -1038,7 +1053,7 @@ def _signed(
     """The receipt's Statement and its cosign bundle (signature, certificate, log proof): the
     files stored beside the receipt."""
     from fluid_build._contract_loader import CLIError
-    from fluid_build.cli import _signing
+    from fluid_build.cli import _signing, _signing_notice
 
     stem = name[: -len(".json")]
     body = json.dumps(statement(receipt, data), sort_keys=True, separators=(",", ":")) + "\n"
@@ -1049,9 +1064,20 @@ def _signed(
             result = _signing.sign_blob(str(path), key_ref=key_ref)
         except CLIError as exc:
             raise ReceiptError(f"--sign: {exc.event}; nothing was written", UNDECIDED) from None
+        except KeyboardInterrupt:
+            left = _signing_notice.left_behind(key_ref, "this receipt", certain=False)
+            if not left:
+                raise
+            raise ReceiptError(
+                f"interrupted while cosign signed; nothing was written; {left}", INTERRUPTED
+            ) from None
+        left = ""
+        if _signing_notice.may_have_signed(result):
+            left = _signing_notice.left_behind(key_ref, "this receipt", certain=False)
+        left = left and f"; {left}"
         if result.get("exit_code") != 0:
             raise ReceiptError(
-                "cosign could not sign the receipt; nothing was written" + _cosign_tail(result),
+                f"cosign could not sign the receipt; nothing was written{_cosign_tail(result)}{left}",
                 UNDECIDED,
             )
         try:
@@ -1059,7 +1085,7 @@ def _signed(
             out.append((f"{stem}.{SIGNED_SUFFIX}", Path(result["bundle_path"]).read_bytes()))
         except (OSError, KeyError, TypeError):
             raise ReceiptError(
-                "cosign wrote no bundle where it was asked to; nothing was written",
+                f"cosign wrote no bundle where it was asked to; nothing was written{left}",
                 UNDECIDED,
             ) from None
     return out

@@ -100,17 +100,20 @@ def iceberg_storage(
 
 
 def build_writes(contract: Mapping[str, Any], build: Mapping[str, Any], expose_id: Any) -> bool:
-    """Whether ``build`` writes the expose ``expose_id``, judged among all the contract's builds
-    (``util.contract.builds_writing_expose``): a build with no ``outputs`` writes only what no
-    other build names. The build is found by identity, else by its id, as a caller may hold a
-    copy of the contract's build."""
-    from ...util.contract import builds_writing_expose
+    """Whether the dbt build ``build`` writes the expose ``expose_id``: the rule its project gets
+    its models by (``util.contract.build_models_expose``), so that no model is written for a
+    declared table without the names of that table. Where ``outputs`` name no expose and a build
+    of another engine declares none, that one writes it (``builds_writing_expose``)."""
+    from ...util.contract import build_models_expose, builds_writing_expose, get_build_engine
+    from ...util.dbt_engine import is_dbt_engine
 
-    builds = [b for b in (contract.get("builds") or []) if isinstance(b, Mapping)] or [build]
+    if not build_models_expose(contract, build, expose_id):
+        return False
+    writing = builds_writing_expose(expose_id, contract.get("builds"))
+    others = [b for b in writing if not is_dbt_engine(get_build_engine(b) or "dbt")]
     build_id = build.get("id")
-    return any(
-        b is build or (build_id is not None and b.get("id") == build_id)
-        for b in builds_writing_expose(expose_id, builds)
+    return not others or any(
+        b is build or (build_id is not None and b.get("id") == build_id) for b in writing
     )
 
 

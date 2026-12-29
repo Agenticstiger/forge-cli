@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping, MutableMapping
 from typing import Any, Dict, List, Optional
 
-from fluid_build.providers._export_safety import carried_bucket
+from fluid_build.providers._export_safety import carried_bucket, carried_text
 from fluid_build.providers.base import ProviderError
 from fluid_build.util.contract import get_contract_version
 
@@ -229,16 +229,17 @@ def _description_object(
     fluid: Mapping[str, Any], metadata: Mapping[str, Any], pt: Mapping[str, Any]
 ) -> Optional[Dict[str, Any]]:
     """The ``description`` object an ODCS document gets: the object an import parked, else the
-    contract's own object, or its text as the ``purpose``. A credential in the object (a
-    definition URL with a password, a custom property named like a secret) is left out of it, and
-    ``None`` is returned when nothing is left or there is none."""
+    contract's own object, or its text as the ``purpose``. A credential in it (a definition URL
+    with a password, a custom property named like a secret, a text with one in it, which goes
+    whole) is left out, and ``None`` is returned when nothing is left or there is none."""
     replay_empty = "description" in pt and not pt["description"]
     if "description" in pt:
         original = pt["description"]
     else:
         original = metadata.get("description") or fluid.get("description")
         if isinstance(original, str):
-            return {"purpose": original} if original else None
+            text = carried_text(original, fluid, where="ODCS export (description)")
+            return {"purpose": text} if text else None
         if not (isinstance(original, Mapping) and original):
             return None
     if isinstance(original, Mapping):

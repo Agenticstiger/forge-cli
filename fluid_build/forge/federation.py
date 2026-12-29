@@ -74,6 +74,7 @@ import logging
 import math
 import os
 import re
+import unicodedata
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -97,7 +98,7 @@ from fluid_build._net import _hostname_is_private
 # exactly the drift ``upstreamDigest`` pinning exists to catch. Safe for
 # the light-CLI cold path: ``plan_digest`` imports no package outside stdlib and fluid_build.
 from fluid_build.forge.core.plan_digest import compute_contract_file_digest
-from fluid_build.util.safe_http import MAX_REMOTE_BYTES
+from fluid_build.util.safe_http import MAX_REMOTE_BYTES, UnsafeURLError, safe_httpx_client
 from fluid_build.util.safe_yaml import MAX_YAML_BYTES, UnsafeYamlError, load_yaml_safe
 
 LOG = logging.getLogger("fluid.forge.federation")
@@ -506,6 +507,27 @@ _PASSWORD_ADVICE = (
 )
 
 
+_USER_NAME_ADVICE = (
+    "If it is a plain name, delete the whole 'name@' part; git takes a name it needs from its "
+    "own setting credential.https://<host>.username. If it is a token, make it invalid, and "
+    "name the environment variable that holds the new one in auth.secret_ref; auth.mode says "
+    "how it is sent, and without a mode nothing is sent. An ssh:// endpoint keeps its 'user@'."
+)
+
+
+def _endpoint_holds_user_name(endpoint: str) -> bool:
+    """Whether an ``@`` stands before the host of an endpoint that is no ssh one, as written or
+    percent-encoded. A user name can be a token, and httpx sends it as a login of its own,
+    over http too, past the rules for ``auth.secret_ref``."""
+    scheme = _ENDPOINT_SCHEME_RE.match(endpoint)
+    if scheme is None or scheme.group(1).lower() in _SSH_SCHEMES:
+        return False
+    authority = re.split(r"[/?#]", endpoint[scheme.end() :].lstrip("/"), maxsplit=1)[0]
+    for _ in range(3):  # an address may be percent-encoded more than once
+        authority = unquote(authority)
+    return "@" in authority
+
+
 def _endpoint_holds_password(endpoint: str) -> bool:
     """Whether the userinfo of ``endpoint`` holds a password; a user name alone is none.
 
@@ -539,9 +561,13 @@ def _endpoint_holds_password(endpoint: str) -> bool:
 
 
 def _quoted_endpoint(endpoint: str) -> str:
-    """``endpoint`` for a refusal: as written, or a note when it may hold a password."""
-    before_at = unquote(_ENDPOINT_SCHEME_RE.sub("", endpoint)).rpartition("@")[0]
-    if ":" in before_at:
+    """``endpoint`` for a refusal: as written, or a note when it holds an ``@``, which ends a
+    login, and a user name can be a token. ``git@host:path`` holds none, and stays readable."""
+    plain = endpoint
+    for _ in range(3):  # an address may be percent-encoded more than once
+        plain = unquote(plain)
+    # A wide "@" is no sign of a login for a program, but it is for who typed it.
+    if "@" in unicodedata.normalize("NFKC", plain).removeprefix("git@"):
         return "value not shown: it may hold a password"
     return f"got {endpoint!r}"
 
@@ -550,7 +576,7 @@ def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
     """Validate ``endpoint`` is a safe URL before storing on a workspace.
 
     Returns the trimmed value unchanged on success; raises ``ValueError``
-    otherwise. Three checks:
+    otherwise. Four checks:
 
     1. The value must NOT start with ``-``. Even if a future scheme
        check missed something, the leading-dash check forces git's
@@ -565,8 +591,10 @@ def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
        check to engage.
     3. The userinfo must hold no password (:func:`_endpoint_holds_password`):
        the manifest is a committed file, and ``auth.secret_ref`` names the
-       credential instead. A user name alone (``ssh://git@host/...``) is
-       allowed. The message never quotes the endpoint.
+       credential instead. A user name alone, which can be a token, is for an
+       ssh endpoint only (``ssh://git@host/...``,
+       :func:`_endpoint_holds_user_name`). Neither message quotes the endpoint.
+    4. It must name a host, and hold no character that is not printable.
 
     Note that this is a complement to, not a substitute for, the
     ``--`` separator in the subprocess invocation — defence-in-depth.
@@ -602,6 +630,21 @@ def _validate_federation_endpoint(endpoint: str, *, workspace_id: str) -> str:
             f"federation workspace {workspace_id!r}: endpoint scheme "
             f"{scheme!r} not allowed ({_quoted_endpoint(value)}); allowed schemes: "
             f"{sorted(_FEDERATION_ALLOWED_SCHEMES)}"
+        )
+    if _endpoint_holds_user_name(value):
+        raise ValueError(
+            f"federation workspace {workspace_id!r}: endpoint holds a user name, which can be a "
+            f"token. {_USER_NAME_ADVICE}"
+        )
+    # Without a host, a login in what is appended (a product id) would be read as one.
+    try:
+        host = (urlparse(value).hostname or "").strip(".")
+    except ValueError:  # its text would quote the endpoint
+        host = ""
+    if not host or not value.isprintable():
+        raise ValueError(
+            f"federation workspace {workspace_id!r}: endpoint names no host, or holds a character "
+            f"that is not printable ({_quoted_endpoint(value)})"
         )
     return value
 
@@ -1271,6 +1314,23 @@ def _next_redirect_hop(
     return next_url, {k: v for k, v in headers.items() if k.lower() not in _CREDENTIAL_HEADERS}
 
 
+def _client_for_hop(url: str) -> Any:
+    """The client that asks for ``url``, and for nothing else: one hop, one client.
+
+    The address of a host is looked up once more when the request leaves.
+    :func:`~fluid_build.util.safe_http.safe_httpx_client` checks that address and connects to it,
+    so a name that changes after :func:`_guard_federation_url` leads nowhere else. A host on
+    ``FLUID_FEDERATION_HOST_ALLOWLIST`` is allowed at any address, so there is nothing to check
+    again, and a proxy may know a name that this machine does not. The list counts for the host
+    of this hop only.
+    """
+    import httpx
+
+    host = urlparse(url).hostname or ""
+    make = httpx.Client if _federation_host_on_allowlist(host) else safe_httpx_client
+    return make(timeout=_FEDERATION_HTTP_TIMEOUT, follow_redirects=False, verify=True)
+
+
 def _federation_http_get(
     url: str,
     *,
@@ -1284,7 +1344,8 @@ def _federation_http_get(
     on the client), up to :data:`_FEDERATION_MAX_REDIRECTS` hops. On every
     hop:
 
-    * the ``Location`` host is re-run through :func:`_guard_federation_url`;
+    * the ``Location`` host is re-run through :func:`_guard_federation_url`, and the hop has a
+      client of its own (:func:`_client_for_hop`), so a cookie of one is not sent to the next;
     * an https -> http downgrade is refused (``None``), credential or not;
     * a hop to another origin (scheme, host or effective port differs)
       drops ``Authorization``, ``Proxy-Authorization`` and ``Cookie`` for
@@ -1312,77 +1373,74 @@ def _federation_http_get(
         return None
 
     try:
-        with httpx.Client(
-            timeout=_FEDERATION_HTTP_TIMEOUT,
-            follow_redirects=False,
-            verify=True,
-        ) as client:
-            # SECURITY (unbounded-read OOM): a malicious or misconfigured
-            # federation endpoint could return a multi-GB body and OOM the
-            # stage-7 digest gate of ``fluid apply``. ``client.get`` buffers
-            # the WHOLE body eagerly, so we must stream and cap — mirroring
-            # the streamed per-chunk ceiling in ``safe_http.fetch_bytes``
-            # (shared :data:`MAX_REMOTE_BYTES`). Redirects are detected from
-            # the response status WITHOUT consuming the body, so the SSRF-
-            # safe manual-redirect re-validation below stays intact.
-            def _stream_capped() -> Optional[httpx.Response]:
-                """GET ``current`` with a streamed body cap; re-validate each
-                redirect hop's Location host before following it. Returns the
-                final (non-redirect) response, or ``None`` on too-many-hops /
-                SSRF-blocked redirect / oversized body."""
-                nonlocal current
-                hops = 0
-                hop_headers = dict(headers)
-                while True:
-                    with client.stream("GET", current, headers=hop_headers) as resp:
-                        if resp.is_redirect:
-                            location = resp.headers.get("location")
-                            if not location or hops >= _FEDERATION_MAX_REDIRECTS:
-                                LOG.warning(
-                                    "federation_http_fetch_too_many_redirects: "
-                                    "workspace=%s host=%s",
-                                    workspace.id,
-                                    host,
-                                )
-                                return None
-                            hop = _next_redirect_hop(
-                                current,
-                                str(httpx.URL(current).join(location)),
-                                hop_headers,
-                                workspace_id=workspace.id,
+        # SECURITY (unbounded-read OOM): a malicious or misconfigured
+        # federation endpoint could return a multi-GB body and OOM the
+        # stage-7 digest gate of ``fluid apply``. ``client.get`` buffers
+        # the WHOLE body eagerly, so we must stream and cap — mirroring
+        # the streamed per-chunk ceiling in ``safe_http.fetch_bytes``
+        # (shared :data:`MAX_REMOTE_BYTES`). Redirects are detected from
+        # the response status WITHOUT consuming the body, so the SSRF-
+        # safe manual-redirect re-validation below stays intact.
+        def _stream_capped() -> Optional[httpx.Response]:
+            """GET ``current`` with a streamed body cap; re-validate each
+            redirect hop's Location host before following it. Returns the
+            final (non-redirect) response, or ``None`` on too-many-hops /
+            SSRF-blocked redirect / oversized body."""
+            nonlocal current
+            hops = 0
+            hop_headers = dict(headers)
+            while True:
+                with (
+                    _client_for_hop(current) as client,
+                    client.stream("GET", current, headers=hop_headers) as resp,
+                ):
+                    if resp.is_redirect:
+                        location = resp.headers.get("location")
+                        if not location or hops >= _FEDERATION_MAX_REDIRECTS:
+                            LOG.warning(
+                                "federation_http_fetch_too_many_redirects: workspace=%s host=%s",
+                                workspace.id,
+                                host,
                             )
-                            if hop is None:
-                                return None
-                            current, hop_headers = hop
-                            hops += 1
-                            continue
-                        resp.raise_for_status()
-                        chunks = []
-                        total = 0
-                        for chunk in resp.iter_bytes():
-                            total += len(chunk)
-                            if total > MAX_REMOTE_BYTES:
-                                LOG.warning(
-                                    "federation_http_fetch_body_too_large: "
-                                    "workspace=%s host=%s cap=%s",
-                                    workspace.id,
-                                    host,
-                                    MAX_REMOTE_BYTES,
-                                )
-                                return None
-                            chunks.append(chunk)
-                        # Hydrate ``resp._content`` from the capped read so
-                        # ``.json()`` / ``.text`` work after the stream closes
-                        # (httpx reads ``.text``/``.json`` off ``_content``).
-                        resp._content = b"".join(chunks)
-                        return resp
+                            return None
+                        hop = _next_redirect_hop(
+                            current,
+                            str(httpx.URL(current).join(location)),
+                            hop_headers,
+                            workspace_id=workspace.id,
+                        )
+                        if hop is None:
+                            return None
+                        current, hop_headers = hop
+                        hops += 1
+                        continue
+                    resp.raise_for_status()
+                    chunks = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        total += len(chunk)
+                        if total > MAX_REMOTE_BYTES:
+                            LOG.warning(
+                                "federation_http_fetch_body_too_large: "
+                                "workspace=%s host=%s cap=%s",
+                                workspace.id,
+                                host,
+                                MAX_REMOTE_BYTES,
+                            )
+                            return None
+                        chunks.append(chunk)
+                    # Hydrate ``resp._content`` from the capped read so
+                    # ``.json()`` / ``.text`` work after the stream closes
+                    # (httpx reads ``.text``/``.json`` off ``_content``).
+                    resp._content = b"".join(chunks)
+                    return resp
 
-            resp = _stream_capped()
-            if resp is None:
-                return None
-            if expect_json:
-                return resp.json()
-            return resp.text
+        resp = _stream_capped()
+        if resp is None:
+            return None
+        if expect_json:
+            return resp.json()
+        return resp.text
     except httpx.HTTPStatusError as exc:
         LOG.warning(
             "federation_http_fetch_http_error: workspace=%s host=%s status=%s",
@@ -1390,6 +1448,9 @@ def _federation_http_get(
             host,
             exc.response.status_code,
         )
+        return None
+    except UnsafeURLError as exc:  # its text names the host and the address, never the URL
+        LOG.warning("federation_http_fetch_ssrf_blocked: workspace=%s err=%s", workspace.id, exc)
         return None
     except (httpx.HTTPError, json.JSONDecodeError, ValueError) as exc:
         # Log only the exception class — httpx error messages can echo

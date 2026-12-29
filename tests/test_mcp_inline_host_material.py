@@ -130,6 +130,8 @@ def _isolate(monkeypatch: pytest.MonkeyPatch, host: FakeHost) -> None:
     monkeypatch.delenv("NETRC", raising=False)
     monkeypatch.setenv("HOME", str(host.home))
     monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
+    # The endpoints of these tests are on this machine, which an inline block may not name unlisted.
+    monkeypatch.setenv("FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST", "127.0.0.1,localhost")
     monkeypatch.chdir(host.home)
 
 

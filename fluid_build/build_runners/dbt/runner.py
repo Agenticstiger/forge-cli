@@ -32,7 +32,18 @@ import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 import yaml
 
@@ -56,6 +67,7 @@ from ..base import (
     refuse_continuous_trigger,
     unknown_trigger,
 )
+from ._profile_hosts import DbtProfileHostError, check_artifact_upload
 from .profiles import (
     DbtProfileError,
     DbtRun,
@@ -66,6 +78,9 @@ from .profiles import (
     bigquery_of_the_run,
     resolve_dbt_profiles_dir,
 )
+
+if TYPE_CHECKING:
+    from fluid_build.engines.dbt._old_project import ContractSource
 
 LOG = logging.getLogger("fluid.build_runners.dbt.runner")
 
@@ -971,6 +986,17 @@ def _host_env() -> Dict[str, str]:
     return {**child_environment(dict(os.environ)), **_RUN_PLACE.get({})}
 
 
+def _env_of_dbt(build: Dict[str, Any], compute: Any = None) -> Dict[str, str]:
+    """The variables that the dbt of ``build`` reads: this process's, or in a container those
+    that it is handed (``docker run -e NAME``)."""
+    chosen = compute.environment() if compute is not None else {}
+    env = {**_host_env(), **chosen}
+    if not _dbt_runs_in_container(build):
+        return env
+    handed = {*_container_env(_dbt_launch(build).adapter), *chosen}
+    return {name: value for name, value in env.items() if name in handed}
+
+
 def _build_containerized_dbt_command(
     adapter: str,
     args: List[str],
@@ -1077,8 +1103,10 @@ def build_dbt_command(
     project_config: Optional[Dict[str, Any]] = None,
     apply_mode: Optional[str] = None,
     extra_env: Sequence[str] = (),
+    subcommand: Sequence[str] = ("build",),
 ) -> List[str]:
-    """Build the dbt CLI command for a dbt-based build.
+    """Build the dbt CLI command for a dbt-based build. ``subcommand`` is another dbt command to
+    start in its place, with its own options.
 
     The optional ``apply_mode`` carries the ``fluid apply --mode``
     value. When destructive (``replace`` / ``replace-and-build``) the
@@ -1090,7 +1118,7 @@ def build_dbt_command(
     """
     props = build.get("properties") or {}
     project_config = project_config or _load_dbt_project_config(project_dir)
-    dbt_args = ["build", "--project-dir", str(project_dir)]
+    dbt_args = [*subcommand, "--project-dir", str(project_dir)]
 
     if profiles_dir:
         dbt_args += ["--profiles-dir", str(profiles_dir)]
@@ -1573,12 +1601,14 @@ def _unbound_project_error(build_id: str, project_dir: Path) -> Tuple[str, str]:
     )
 
 
-def _refuse_unbuildable_iceberg(build: Dict[str, Any], contract_dir: Path) -> None:
+def _refuse_unbuildable_iceberg(
+    build: Dict[str, Any], contract_dir: Path, contract: Optional[Mapping[str, Any]] = None
+) -> None:
     """Stop, before dbt runs, a build whose Snowflake Iceberg table the installed dbt-snowflake
     cannot create (``refuse_unbuildable_iceberg``). Nothing is checked when no contract beside
     the build declares one, or the dbt that would run is not a host install with a listed
     version."""
-    contract = _contract_of_build(contract_dir, build)
+    contract = contract if contract is not None else _contract_of_build(contract_dir, build)
     if contract is None:
         return
     from fluid_build.engines.dbt.catalogs_yml import catalog_names, refuse_unbuildable_iceberg
@@ -1601,9 +1631,202 @@ def _refuse_unbuildable_iceberg(build: Dict[str, Any], contract_dir: Path) -> No
         return
 
 
+def _profile_of_another_warehouse(
+    build: Dict[str, Any],
+    project_dir: Path,
+    contract_dir: Path,
+    *,
+    contract: Optional[Mapping[str, Any]],
+    source: Optional["ContractSource"],
+    profiles_dir: Optional[Path],
+    project_config: Dict[str, Any],
+) -> Optional[str]:
+    """Why dbt must not run with the project's own profile, which targets another warehouse than
+    the build's (``refuse_profile_of_another_warehouse``), or ``None``. Asked before anything that
+    the profile's own warehouse needs, such as a BigQuery project: the way on is another one."""
+    # The operator's DBT_PROFILES_DIR, or a profile forge wrote for this run, is not judged.
+    if os.getenv("DBT_PROFILES_DIR") or profiles_dir not in (
+        project_dir / "config" / "dbt",
+        project_dir,
+    ):
+        return None
+    contract = contract if contract is not None else _contract_of_build(contract_dir, build)
+    if contract is None:
+        return None
+    from fluid_build.engines.dbt._old_project import (
+        UntiedModelError,
+        refuse_profile_of_another_warehouse,
+    )
+
+    props = build.get("properties") or {}
+    try:
+        output = _profile_output(
+            profiles_dir,
+            _resolve_dbt_profile_name(props, project_config),
+            props.get("target") or os.getenv("DBT_TARGET"),
+        )
+        refuse_profile_of_another_warehouse(
+            contract, build, project_dir, profiles_dir, output, source=source
+        )
+    except UntiedModelError as refused:
+        return str(refused)
+    except Exception as exc:  # noqa: BLE001 - a contract it cannot read is validate's to name
+        LOG.warning(
+            "dbt_profile_not_checked: build=%s error=%s", build.get("id"), type(exc).__name__
+        )
+    return None
+
+
+def _refuse_old_project(
+    build: Dict[str, Any],
+    project_dir: Path,
+    contract_dir: Path,
+    *,
+    contract: Optional[Mapping[str, Any]],
+    source: Optional["ContractSource"],
+    profiles_dir: Optional[Path],
+    project_config: Dict[str, Any],
+    dry_run: bool,
+    compute: Any = None,
+) -> None:
+    """Stop, before dbt runs, a project whose model of a table with grants or policies on
+    Snowflake, or with a row filter or a column mask on Databricks, builds another table
+    (``refuse_old_project``)."""
+    # The one that apply runs has its environment overlay; the file beside the project has not.
+    contract = contract if contract is not None else _contract_of_build(contract_dir, build)
+    if contract is None:
+        return
+    from fluid_build.engines.dbt._old_project import UntiedModelError, refuse_old_project
+
+    def models_of_run() -> List[Mapping[str, Any]]:
+        return _list_models(
+            build, project_dir, contract_dir, profiles_dir, project_config, compute=compute
+        )
+
+    props = build.get("properties") or {}
+    try:
+        output = _profile_output(
+            profiles_dir or project_dir,
+            _resolve_dbt_profile_name(props, project_config),
+            props.get("target") or os.getenv("DBT_TARGET"),
+        )
+        kind = str(output.get("type") or "")
+        refuse_old_project(
+            contract,
+            build,
+            project_dir,
+            None if dry_run else models_of_run,
+            adapter=None if "{" in kind else kind,
+            source=source,
+            environ=lambda: _env_of_dbt(build, compute),
+        )
+    except UntiedModelError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a contract it cannot read is validate's to name
+        LOG.warning(
+            "dbt_table_names_not_checked: build=%s error=%s", build.get("id"), type(exc).__name__
+        )
+
+
+#: How long dbt may take to list the models of a project, and longer when the operator gives its
+#: probes more time (:data:`DBT_PROBE_SECONDS_ENV`): in a container it installs dbt first.
+_DBT_LIST_SECONDS = 300.0
+
+#: The dbt command that names what a run selects, and the tables of it. It opens no connection.
+#: Not the models alone: a run of seeds then lists seeds, and an empty list is a missing answer.
+_LIST_MODELS = ("ls", "--output", "json", "--output-keys", "resource_type", "name") + (
+    ("database", "schema", "alias", "relation_name", "original_file_path", "config")
+)
+#: Settings of dbt that change what it prints. It is asked with these; a container gets those the
+#: operator set, with these values. The artifact upload is for the run itself.
+_LIST_SETTINGS = {
+    "QUIET": "false",
+    "LOG_LEVEL": "info",
+    "LOG_FORMAT": "text",
+    "USE_COLORS": "false",
+    "UPLOAD_TO_ARTIFACTS_INGEST_API": "false",
+}
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _listed_node(line: str) -> Optional[Mapping[str, Any]]:
+    """The node on a line of ``dbt ls --output json``, itself or in a log line in JSON."""
+    read = json.JSONDecoder().raw_decode  # what follows the object does not matter
+    try:
+        found = read(line, line.index("{"))[0]
+        if isinstance(found, dict) and isinstance(found.get("info"), dict):
+            text = str(found["info"].get("msg"))
+            found = read(text, text.index("{"))[0]
+    except (ValueError, RecursionError):
+        return None
+    return found if isinstance(found, dict) and "original_file_path" in found else None
+
+
+def _list_models(
+    build: Dict[str, Any],
+    project_dir: Path,
+    contract_dir: Path,
+    profiles_dir: Optional[Path],
+    project_config: Dict[str, Any],
+    compute: Any = None,
+) -> List[Mapping[str, Any]]:
+    """The models that the run of ``build`` selects, as dbt itself names them, from the dbt,
+    profile, target, variables and selection of that run."""
+    from fluid_build.engines.dbt._old_project import DbtListError
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    command = build_dbt_command(
+        build,
+        project_dir,
+        profiles_dir=profiles_dir,
+        project_config=project_config,
+        subcommand=_LIST_MODELS,
+        extra_env=tuple(compute.environment()) if compute is not None else (),
+    )
+    cprint("   Asking dbt which tables its models build (dbt ls)")
+    limit = max(_DBT_LIST_SECONDS, _dbt_probe_seconds())
+    # A generated profile takes the warehouse from the environment, also to list the models.
+    env = {**_host_env(), **(compute.environment() if compute is not None else {})}
+    for name, value in _LIST_SETTINGS.items():
+        env.pop(f"DBT_ENGINE_{name}", None)
+        env[f"DBT_{name}"] = value
+    try:
+        done = subprocess.run(
+            command,
+            cwd=contract_dir,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=limit,
+            env=env,
+        )
+    except subprocess.TimeoutExpired:
+        raise DbtListError(
+            f"dbt did not list its models within {limit:g} seconds (more time: "
+            f"{DBT_PROBE_SECONDS_ENV})"
+        ) from None
+    except OSError as exc:
+        raise DbtListError(f"dbt did not start ({type(exc).__name__})") from exc
+    nodes = [node for line in done.stdout.splitlines() if (node := _listed_node(line))]
+    said = _ANSI.sub("", done.stdout + "\n" + done.stderr)
+    # dbt-core says it; dbt 2 ends every listing with "Finished", and heads one that has nodes.
+    nothing = "No nodes selected" in said or (
+        "Finished 'list'" in said and "Selected nodes" not in said
+    )
+    if done.returncode != 0 or not (nodes or nothing):
+        lines = [line.strip() for line in said.splitlines() if line.strip()]
+        # From the error on, else the end. dbt masks its own secrets, forge's redactor the rest.
+        first = next((i for i, line in enumerate(lines) if "error" in line.lower()), -3)
+        raise DbtListError(
+            f"dbt could not list its models (exit code {done.returncode}): "
+            + redact_secret_text(" ".join(lines[first:]))[:400]
+        )
+    return [node for node in nodes if node.get("resource_type") == "model"]
+
+
 def _contract_of_build(contract_dir: Path, build: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The one contract in ``contract_dir`` that declares ``build``, composed where a ``$ref``
-    holds its builds or exposes (``load_contract_fields``); ``None`` when there is none or
+    holds its builds, exposes or grants (``load_contract_fields``); ``None`` when there is none or
     several declare the same build id."""
     from fluid_build.contract_refs import quiet_ref_warnings
     from fluid_build.loader import load_contract_fields
@@ -1619,7 +1842,7 @@ def _contract_of_build(contract_dir: Path, build: Dict[str, Any]) -> Optional[Di
         try:
             # The run composed and reported this contract already; the gate only reads it.
             with quiet_ref_warnings("the dbt runner read this contract for its builds and exposes"):
-                doc = load_contract_fields(path, "builds", "exposes")
+                doc = load_contract_fields(path, "builds", "exposes", "accessPolicy")
         except Exception as exc:  # noqa: BLE001 - an unreadable file declares no build
             LOG.debug("iceberg_gate_skip: path=%s error=%s", path.name, type(exc).__name__)
             continue
@@ -1644,7 +1867,8 @@ def _hand_over_place(
 
     The profiles.yml of a generated project is written once, and the contract that is applied may
     name another place with its ``--env`` overlay. Refused where nothing tells it: the file would
-    fall back to the one it was written with. A variable the operator set tells it."""
+    fall back to the one it was written with. A variable the operator set tells it. A profile of
+    another adapter is asked for nothing: a line left over from BigQuery is not read there."""
     _RUN_PLACE.set({})
     props = build.get("properties") or {}
     output = _profile_output(
@@ -1652,6 +1876,9 @@ def _hand_over_place(
         _resolve_dbt_profile_name(props, project_config),
         props.get("target") or os.getenv("DBT_TARGET"),
     )
+    kind = str(output.get("type") or "").strip().lower()
+    if kind and "{" not in kind and kind != "bigquery":
+        return
     text = ""
     if not output:  # a templated target, for example
         with contextlib.suppress(OSError, ValueError):
@@ -1743,11 +1970,14 @@ def execute_dbt_build(
     apply_mode: Optional[str] = None,
     contract: Optional[Mapping[str, Any]] = None,
     compute: Any = None,
+    source: Optional["ContractSource"] = None,
 ) -> int:
     """Execute a dbt-based build.
 
-    ``contract`` is the one that declares ``build``: a BigQuery profile that forge writes
-    takes its project.
+    ``contract`` is the one that is applied, with its overlay: a BigQuery profile that forge
+    writes takes its project, and what a build writes is judged by it. ``source`` says where it
+    comes from. Without it, the contract file in ``contract_dir`` that declares the build is
+    judged.
 
     ``compute`` (``compute_run.BuildCompute``) is the warehouse the run decided for this
     build, or ``None``: dbt's profile and environment are then what they were.
@@ -1788,6 +2018,7 @@ def execute_dbt_build(
 
     project_config = _load_dbt_project_config(project_dir)
     try:
+        check_artifact_upload(build, project_config)
         profiles_dir, temp_profiles_dir = resolve_dbt_profiles_dir(
             build,
             project_dir,
@@ -1802,19 +2033,44 @@ def execute_dbt_build(
                 snowflake=compute.dbt_profile() if compute is not None else {},
             ),
         )
-        # dbt runs in the folder of the contract, where a relative DBT_PROFILES_DIR starts
-        _hand_over_place(
-            build, contract_dir / (profiles_dir or project_dir), project_config, contract
+        other_warehouse = _profile_of_another_warehouse(
+            build,
+            project_dir,
+            contract_dir,
+            contract=contract,
+            source=source,
+            profiles_dir=profiles_dir,
+            project_config=project_config,
         )
-    except (DbtProfileError, EnvTemplateError) as exc:
+        if other_warehouse is None:
+            # dbt runs in the folder of the contract, where a relative DBT_PROFILES_DIR starts
+            _hand_over_place(
+                build, contract_dir / (profiles_dir or project_dir), project_config, contract
+            )
+    except (DbtProfileError, DbtProfileHostError, EnvTemplateError) as exc:
         # Refused before the profile is written, and before dbt starts.
         _print_typed_error(exc)
         LOG.error("dbt_profile_refused build_id=%s code=%s", build_id, exc.code)
         cprint(f"{'=' * 80}")
         return 1
+    if other_warehouse is not None:
+        console_error(f"Unable to prepare dbt build '{build_id}': {other_warehouse}")
+        cprint(f"{'=' * 80}")
+        return 1
 
     try:
-        _refuse_unbuildable_iceberg(build, contract_dir)
+        _refuse_unbuildable_iceberg(build, contract_dir, contract)
+        _refuse_old_project(
+            build,
+            project_dir,
+            contract_dir,
+            contract=contract,
+            source=source,
+            profiles_dir=profiles_dir,
+            project_config=project_config,
+            dry_run=dry_run,
+            compute=compute,
+        )
         command = build_dbt_command(
             build,
             project_dir,

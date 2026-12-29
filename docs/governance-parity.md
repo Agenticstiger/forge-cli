@@ -118,6 +118,20 @@ The pattern follows ODCS v3, which declares `roles[]` once and binds them per se
   for everyone, not only for the principals the restrictions name.
 * A restriction's `tags` and `labels` are descriptive. On GCP they are written into
   the policy tag's description; Lake Formation permissions have no field for them.
+* On AWS, a reader that is denied or masked a column, or whose rows are filtered, gets no statement
+  in the bucket policy, in whatever account it is: a read from S3 passes Lake Formation. It reads
+  the table through an engine, on a location registered with Lake Formation (`registerLocation`).
+  `bucketPolicy: all-grantees` beside such a reader is refused.
+  `registerLocation: true` registers it, and a destroy of the product takes that away. `false`,
+  written out, says that somebody else registers it: a note, and forge does not check it. Left out,
+  it is a warning, which `--strict` fails on.
+* On AWS, Lake Formation unions grants. A read grant to a set of principals that may hold a
+  denied or masked one (its account, a SAML group its people sign in with) is refused where it
+  still reaches the column, and so is one to a role of an account that is denied as a whole
+  (`column-restriction-unenforceable`). A SAML group that an `allow` names for the column passes:
+  its people then read it, also those who are denied it elsewhere. Of a denied SAML group and
+  another group of its provider or a role of its account that reads the column, `fluid validate`
+  warns, as only the identity provider knows who comes in both ways.
 * On AWS a grant's hand-written `excludedColumns` keeps working. With a restriction
   on the same expose the two must agree, or the emit is refused
   (`column-restriction-conflict`).
@@ -188,6 +202,11 @@ policy:
   filter, with the principal's excluded columns as its column wildcard's exclusions,
   instead of on the table. The masked view of a filtered principal applies the same
   predicate, since the view reads the table as its definer.
+  A read grant to a set that may hold a filtered role is refused, unless the set has the same
+  filter or is a SAML group with a filter of its own, and so is an unfiltered one to a role of an
+  account that is filtered as a whole. An unfiltered SAML group beside a filtered one is a warning,
+  a role beside it a note. For row filters on AWS, and for grants by Lake Formation tag, look
+  yourself who can read the table: `aws lakeformation list-permissions`.
 * **An embedded-SQL build keeps them.** BigQuery removes every row access policy of a
   table that a `WRITE_TRUNCATE` load writes, so a full-refresh build loads with
   `WRITE_TRUNCATE_DATA`, which replaces the rows and keeps the table's policies, tags

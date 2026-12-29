@@ -807,6 +807,9 @@ def _setup_enhanced_logging(
         except Exception as e:
             LOG.warning(f"Failed to setup file logging: {e}")
 
+    from ._logging import leave_libraries_out, wire_log_wanted
+
+    leave_libraries_out(root_logger)
     install_secret_redacting_filter(root_logger)
     # Hand the redactor the literal value of every credential-named env var, so
     # it masks them by exact match instead of by pattern. This is the layer that
@@ -816,15 +819,14 @@ def _setup_enhanced_logging(
     # values never leave the process; the registry is in-memory only.
     register_secrets_from_environ()
 
-    # UX hardening — silence noisy third-party loggers by default.
-    # ``httpx`` emits an INFO-level "HTTP Request: GET ... 200 OK" on
-    # every request, which bleeds onto user terminals during forge /
-    # apply / etc. Operators who want the breadcrumbs surface them
-    # via ``--debug`` / ``FLUID_LOG_LEVEL=DEBUG``. ``litellm`` emits
-    # a similar "LiteLLM completion()" INFO line per call.
-    if numeric > logging.DEBUG:
-        for noisy in ("httpx", "httpcore", "litellm", "LiteLLM", "openai", "anthropic"):
-            logging.getLogger(noisy).setLevel(logging.WARNING)
+    if wire_log_wanted():
+        sys.stderr.write(
+            "FLUID_LOG_WIRE is set: this log shows what the clients send and receive. "
+            "It can hold logins. Do not pass it on.\n"
+        )
+    # litellm prints through a handler of its own, which the filter above does not see.
+    for name in ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
+        logging.getLogger(name).setLevel(logging.NOTSET if wire_log_wanted() else logging.WARNING)
 
     # Return production logger wrapper
     return ProductionLogger(LOG)

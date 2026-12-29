@@ -2721,10 +2721,20 @@ def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
     written (an unset salt, ``k_anonymity``, a non-string declared type), or
     when DuckDB cannot register the UDFs because numpy is missing: the caller
     refuses the run, since landing the column untreated is the one outcome a
-    masking rule rules out.
+    masking rule rules out. One masker treats every stream, so an output with a rule
+    that the first one does not have is refused too (:func:`rules_not_applied`).
     """
-    from .._masking import LandingMasker, require_udf_dependencies
+    from .._acquisition_common import landed_exposes
+    from .._masking import (
+        LandingMasker,
+        MaskingPolicyError,
+        require_udf_dependencies,
+        rules_not_applied,
+    )
 
+    not_applied = rules_not_applied(landed_exposes(ctx, "duckdb"))
+    if not_applied:
+        raise MaskingPolicyError(not_applied)
     cursor_field = ctx.source.cursor_field if ctx.source.mode in _INCREMENTAL_MODES else None
     masker = LandingMasker.for_expose(
         _build_expose(ctx), cursor_field=cursor_field, contract=ctx.contract

@@ -409,7 +409,7 @@ def test_the_bucket_checks_run_before_any_write(tmp_path: Path) -> None:
     done = publish.publish_release(
         tmp_path / "rel", TARGET, clients=s3, require=("versioning", "object-lock")
     )
-    assert (done.written, done.retention) == (4, "GOVERNANCE, 1 days")
+    assert done.written == 4 and str(done.retention).startswith("GOVERNANCE, until 20")
 
 
 def test_object_lock_with_no_default_retention_is_refused(tmp_path: Path) -> None:
@@ -933,8 +933,10 @@ def test_a_bucket_default_under_the_minimum_is_refused_before_anything_is_writte
 @pytest.mark.parametrize("days", [7, 30])
 def test_a_bucket_default_of_at_least_the_minimum_publishes(tmp_path: Path, days: int) -> None:
     sealed(tmp_path / "rel")
-    done = _publish_min(tmp_path, _lock_bucket(days))
-    assert done.retention == f"GOVERNANCE, {days} days" and done.written == 4
+    stamped = _second()
+    done = _publish_min(tmp_path, _lock_bucket(days, clock=stamped))
+    ends = _shown(stamped + timedelta(days=days))
+    assert done.retention == f"GOVERNANCE, until {ends}" and done.written == 4
 
 
 def test_a_years_default_counts_365_days_a_year(tmp_path: Path) -> None:
@@ -1123,7 +1125,9 @@ def test_ship_publishes_when_the_bucket_default_meets_the_minimum(
 ) -> None:
     assert _ship_with_lock(work, bundled, monkeypatch, 30) == 0
     remote = _report(work)["release"]["remote"]
-    assert remote["status"] == "published" and remote["retention"] == "GOVERNANCE, 30 days"
+    assert remote["status"] == "published" and remote["retention"].startswith(
+        "GOVERNANCE, until 20"
+    )
 
 
 def test_ship_exits_1_and_says_why_when_the_bucket_default_is_too_short(
@@ -1135,27 +1139,92 @@ def test_ship_exits_1_and_says_why_when_the_bucket_default_is_too_short(
     assert "--release-to-require object-lock:7" in remote["reason"]
 
 
-@pytest.mark.parametrize("short, refused", [(30, False), (120, True)])
-def test_a_store_that_stamps_no_time_counts_a_fresh_object_from_now(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short: int, refused: bool
+def _shown(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize("require", ["object-lock", "object-lock:7"])
+def test_the_weakest_lock_read_back_is_the_one_reported(tmp_path: Path, require: str) -> None:
+    """The bucket default says COMPLIANCE for 30 days. One object has GOVERNANCE, and another
+    one the earliest end: both count, and the default is not what is reported."""
+    index = sealed(tmp_path / "rel")
+    s3 = _lock_bucket(30, retention=("COMPLIANCE", 30))
+    names = sorted(index["files"])
+    ends = datetime.now(timezone.utc) + timedelta(days=9)
+    s3.modes[f"{_prefix(index)}{names[0]}"] = "GOVERNANCE"
+    s3.locks[f"{_prefix(index)}{names[1]}"] = ends
+
+    done = publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=(require,))
+
+    assert done.retention == f"GOVERNANCE, until {_shown(ends)}"
+
+
+def test_the_weakest_lock_of_another_runs_release_is_reported(tmp_path: Path) -> None:
+    sealed(tmp_path / "one", run_id="run-1")
+    sealed(tmp_path / "two", run_id="run-2")
+    s3 = _lock_bucket(30, retention=("COMPLIANCE", 30))
+    _publish_min(tmp_path, s3, release="one")
+    ends = datetime.now(timezone.utc) + timedelta(days=9)
+    s3.locks[next(k for k in s3.writes if k.endswith("bundle.tgz"))] = ends
+
+    done = _publish_min(tmp_path, s3, release="two")
+
+    assert done.by_another_run and done.retention == f"COMPLIANCE, until {_shown(ends)}"
+
+
+def test_an_object_put_there_ahead_counts_from_its_write_and_its_end_is_reported(
+    tmp_path: Path,
 ) -> None:
-    """With no ``LastModified`` to count from, the reference is the local clock, with the same
-    minute of slack."""
+    """Somebody else wrote the bytes 29 days ago, with a lock that ends 30 days after that. The
+    minimum counts from the write, as for an object of an earlier run, so it is met; what is
+    left of the lock is one day, and that is what the run says."""
+    s3 = _lock_bucket(30)
+    key = _earlier_run_object(tmp_path, s3, timedelta(days=29))
+    ends = s3.modified[("acme-releases", key)] + timedelta(days=30, seconds=1)
+    s3.locks[key] = ends
+
+    done = _publish_min(tmp_path, s3, 30)
+
+    assert done.already == 1 and done.retention == f"GOVERNANCE, until {_shown(ends)}"
+
+
+def test_a_store_that_does_not_say_when_an_object_was_written_is_refused_a_minimum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     sealed(tmp_path / "rel")
-    s3 = _lock_bucket(7)
+    s3 = _lock_bucket(30)
     real = s3.head_object
 
     def unstamped(**kw: Any) -> Any:
-        head = real(**kw)
-        head.pop("LastModified")
-        head["ObjectLockRetainUntilDate"] = datetime.now(timezone.utc) + timedelta(
-            days=7, seconds=-short
-        )
-        return head
+        return {k: v for k, v in real(**kw).items() if k != "LastModified"}
 
     monkeypatch.setattr(s3, "head_object", unstamped)
-    if refused:
-        with pytest.raises(publish.PublishError, match="locked for under 7 days"):
-            _publish_min(tmp_path, s3)
-    else:
-        assert _publish_min(tmp_path, s3).written == 4
+    with pytest.raises(publish.PublishError) as raised:
+        _publish_min(tmp_path, s3)
+    message = str(raised.value)
+    assert "--release-to-require object-lock:7: " in message and "LastModified" in message
+    assert not any(k.endswith("release.json") for k in s3.writes)
+    plain = publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=("object-lock",))
+    assert plain.retention is not None  # without a minimum the write time is not asked for
+
+
+def test_whether_a_lock_has_run_out_is_told_by_the_stores_clock(tmp_path: Path) -> None:
+    """The clock of this machine says that a day is left. The store's says it is over."""
+    sealed(tmp_path / "rel")
+    s3 = _lock_bucket(1, store_time=datetime.now(timezone.utc) + timedelta(days=2))
+    with pytest.raises(publish.PublishError, match="are no longer locked"):
+        publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=("object-lock",))
+
+
+@pytest.mark.parametrize("date", ["", "soon", f"Thu, 24 Dec {'9' * 20} 21:00:00 GMT"])
+def test_a_date_that_is_none_is_no_time(date: str) -> None:
+    assert publish._store_time({"ResponseMetadata": {"HTTPHeaders": {"date": date}}}) is None
+
+
+def test_a_store_that_gives_no_time_is_refused(tmp_path: Path) -> None:
+    sealed(tmp_path / "rel")
+    s3 = _lock_bucket(30, dated=False)
+    with pytest.raises(publish.PublishError, match="no Date"):
+        publish.publish_release(tmp_path / "rel", TARGET, clients=s3, require=("object-lock",))
+    assert not any(k.endswith("release.json") for k in s3.writes)
+    assert publish.publish_release(tmp_path / "rel", TARGET, clients=s3).written > 0

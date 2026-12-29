@@ -1028,6 +1028,11 @@ def _disable_ssrf_guard_for_unit_tests(request):
         "tests/util/test_safe_http_proxies.py",
         "tests/build_runners/test_deployment_host_policy_real_pin_hook.py",
         "tests/profiler/test_kafka_registry.py",
+        "tests/forge/test_federation_address.py",
+        # Their endpoints are on this machine, and what reaches them is what is tested.
+        "tests/test_mcp_inline_named_server.py",
+        "tests/test_mcp_inline_host_material.py",
+        "tests/test_mcp_inline_sdk_host_config.py",
     )
     live = request.node.get_closest_marker("emulated_heavy") is not None
     if live or any(marker in fspath for marker in _real_guard_files):

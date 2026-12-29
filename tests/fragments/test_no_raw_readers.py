@@ -388,6 +388,8 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         *_site("build_runners/dbt/project_files.py", "load_project_config"),
         # The dbt profiles.yml a container run would read, for the AWS profile it names.
         *_site("build_runners/dbt/runner.py", "_profile_output"),
+        # The profiles.yml of the build's dbt project, for the hosts it names.
+        *_site("build_runners/dbt/_profile_hosts.py", "_outputs"),
     ),
     **_register(
         NOT_A_CONTRACT,

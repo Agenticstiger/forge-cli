@@ -34,7 +34,7 @@ import time
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build._contract_loader import applied_plan
 from fluid_build.cli.console import cprint, cprint_literal
@@ -65,7 +65,11 @@ from fluid_build.iac.module import MODULE_FILE_NAME, write_dependency_lock, writ
 from fluid_build.iac.naming import safe_ident
 from fluid_build.iac.placement import (
     check_module_placement,
+    places_to_record,
+    refuse_blocked_module_region,
     refuse_blocked_plan_region,
+    refuse_unreadable_own_plan,
+    region_not_read,
     shell_region_findings,
 )
 from fluid_build.iac.source import contract_source, source_contract_file
@@ -287,6 +291,8 @@ def _apply_via_opentofu(
         plan, changes, shown = _plan_holding_tables(
             eng, logger, held, adoption, plan, changes, shown
         )
+        if not redeclare:
+            shown = _refuse_own_blocked_plan(eng, logger, shown)
         _table_layout.check(eng.plugin, _read(shown), known)
         _table_layout.say(logger, known)
         _same_objects.say_moves(runner.planned_moves(plan))
@@ -588,8 +594,10 @@ def _open_engine(
     if bound is not None:
         _check_plan_target(bound, provider, target)
         # With and without --no-verify-plan-binding, which skips the comparison of the targets.
-        recorded = _recorded_region(bound)
-        for finding in refuse_blocked_plan_region(contract, provider, recorded) if recorded else ():
+        from ._run_placement import registers_schemas
+
+        holds = provider == "aws" and registers_schemas(contract)
+        for finding in refuse_blocked_record(contract, provider, bound, holds=holds):
             logger.warning(finding)
     backend, backend_origin, workdir = target.backend, target.origin, target.workdir
     eng = _Engine(
@@ -882,7 +890,8 @@ def _review_plan(
     """
     # Revoking a grant destroys a member resource and loses no data: only the
     # removals of data-bearing resources reach the data-loss gate.
-    data_changes, revoked = _data_bearing_changes(changes, removals, eng.plugin)
+    access, shown = _removed_access(eng, changes, removals, shown)
+    data_changes, revoked = _data_bearing_changes(changes, removals, eng.plugin, access)
     if revoked:
         cprint(
             f"  {len(revoked)} access grant(s), policy tag(s) or tag assignment(s) removed "
@@ -920,6 +929,7 @@ def _review_plan(
         contract=eng.contract,
         saved=saved,
         after_build=after_build,
+        removed=removals,
     )
     removed_policies = policy_removal.policy_removals(eng, changes, shown)
     layouts = _table_layout.replaced(eng.plugin, _read(shown), eng.contract)
@@ -1177,12 +1187,15 @@ def _plan_with_opentofu(
     eng = _open_engine(args, logger, contract, check_placement=False)
     _say_shell_region(eng, logger)
     from fluid_build.cli._default_bucket import check_default_bucket
-    from fluid_build.cli.apply import _spark_exposes
+    from fluid_build.cli.apply import _exposes_on, _spark_exposes
 
     spark = _spark_exposes(eng.contract)
-    on_aws = eng.provider == "aws"
     check_default_bucket(
-        eng.contract, writes=spark, only=None if on_aws else spark, creates=on_aws, preview=True
+        eng.contract,
+        writes=spark,
+        only=spark | _exposes_on(eng.contract, eng.provider),
+        creates=eng.provider == "aws",
+        preview=True,
     )
     reconcile_state_key(eng.target, eng.provider, eng.env, logger, migrate=True, ask="plan")
     _guard_before_plan(eng, args, logger)
@@ -1303,6 +1316,8 @@ def _plan_with_opentofu(
         **_table_hold.record_field(updated),
         # And the tables it keeps though the state had no record of their partition keys.
         **_table_layout.record_field(known),
+        # Where the exposes were when the plan was made: the apply may fill the contract in anew.
+        "places": places_to_record(eng.contract, eng.provider),
         "target": target,
     }
 
@@ -1624,7 +1639,8 @@ def _bound_tofu_plan(
 def _say_shell_region(eng: _Engine, logger: logging.Logger) -> None:
     """``fluid plan --tofu``: say what the sovereignty policy finds about the region the shell
     gives the module. The plan is written all the same: its apply asks again."""
-    for finding in shell_region_findings(eng.contract, eng.provider):
+    holds = _holds_resources(eng.module)
+    for finding in shell_region_findings(eng.contract, eng.provider, holds=holds):
         refused = " fluid apply refuses this plan." if "sovereignty (error)" in finding else ""
         cprint_literal(f"  ⚠️  {finding.rstrip('.')}.{refused}")
         warn(logger, "plan_tofu_sovereignty_shell_region", finding=finding)
@@ -1639,25 +1655,114 @@ def _recorded_region(record: Mapping[str, Any]) -> List[str]:
     return [region.strip()] if isinstance(region, str) and region.strip() else []
 
 
+def _recorded_places(record: Mapping[str, Any], provider: str) -> Tuple[Set[str], bool]:
+    """The regions the plan's record names, and whether it says an expose had one the region
+    tables do not know: the target's on AWS (on Google it is a default that no resource of forge
+    uses), and each expose's (``places_to_record``)."""
+    places = record.get("places")
+    kept = list(places.values()) if isinstance(places, Mapping) else []
+    named = {region for region in kept if isinstance(region, str) and region}
+    return named | set(_recorded_region(record) if provider == "aws" else ()), None in kept
+
+
+#: The clouds whose resources name no region: only the record says where a saved plan goes.
+_PLACED_BY_RECORD = frozenset({"snowflake", "databricks"})
+
+
+def refuse_blocked_record(
+    contract: Mapping[str, Any],
+    provider: str,
+    record: Mapping[str, Any],
+    *,
+    holds: bool = False,
+    job_first: bool = False,
+) -> List[str]:
+    """Refuse a saved plan made for a place the sovereignty policy blocks, by its record alone:
+    the contract may be filled in differently here. The lines to log. With ``job_first`` a job
+    starts before the plan itself is read, so a region that the record does not name counts as
+    one nobody read."""
+    if job_first and provider == "aws" and not _recorded_region(record):
+        refuse_blocked_plan_region(contract, provider, (), unread=True, holds=holds)
+    regions, unknown = _recorded_places(record, provider)
+    places = record.get("places")
+    readable = isinstance(places, Mapping) and all(
+        region is None or isinstance(region, str) for region in places.values()
+    )
+    lines: List[str] = []
+    if provider in _PLACED_BY_RECORD and not readable and contract.get("sovereignty"):
+        lines.append(
+            f"{provider} sovereignty (warning): the saved plan does not say which region it was "
+            "made for, so that was not checked. Make it again with this version of fluid."
+        )
+    if not regions and not unknown:
+        return lines
+    return lines + refuse_blocked_plan_region(
+        contract, provider, regions, unknown=unknown, holds=holds
+    )
+
+
+def _planned_regions(plugin: Any, provider: str, placed: List[Mapping[str, Any]]) -> Set[str]:
+    """The regions the creates and updates of a plan name."""
+    if provider == "gcp":
+        from fluid_build.providers.gcp.util.sovereignty import resource_placements
+
+        resources: Dict[str, Dict[str, Any]] = {}
+        for change in placed:
+            by_name = resources.setdefault(str(change.get("type")), {})
+            by_name[str(change.get("address"))] = change["values"]
+        return {str(location) for _where, location in resource_placements(resources)}
+    read = getattr(plugin, "recorded_regions", None)
+    named = {str(region) for region in read(placed)} if callable(read) else set()
+    # As it is written too: a name the plug-in does not take for a region is still to be asked.
+    return named | {str(r["values"]["region"]) for r in placed if r["values"].get("region")}
+
+
 def _refuse_blocked_plan(
     eng: _Engine, logger: logging.Logger, record: Mapping[str, Any], shown: Mapping[str, Any]
 ) -> None:
     """Ask the sovereignty policy about the regions the saved plan itself puts resources in: they
     are what OpenTofu uses, and the record may be unread or, under ``--no-verify-plan-binding``,
-    edited. The recorded one was asked about before ``tofu init`` (:func:`_open_engine`)."""
+    edited. The recorded ones were asked about before ``tofu init`` (:func:`_open_engine`)."""
     placed = runner.saved_plan_placed(shown)
-    read = getattr(eng.plugin, "recorded_regions", None)
-    named = set(read(placed)) if callable(read) else set()
-    # As it is written too: a name the plug-in does not take for a region is still to be asked.
-    named |= {str(r["values"]["region"]) for r in placed if r["values"].get("region")}
-    recorded = set(_recorded_region(record))
-    unread = bool(placed) and not named and not recorded
+    named = _planned_regions(eng.plugin, eng.provider, placed)
+    recorded, _unknown = _recorded_places(record, eng.provider)
+    unread = bool(placed) and not named and not _recorded_region(record)
     if not unread and not named - recorded:
         return
     for finding in refuse_blocked_plan_region(
-        eng.contract, eng.provider, named - recorded, unread=unread
+        eng.contract, eng.provider, named - recorded, unread=unread, holds=True
     ):
         logger.warning(finding)
+
+
+def _refuse_own_blocked_plan(eng: _Engine, logger: logging.Logger, shown: Any) -> Any:
+    """The same for the plan this apply made, where only the AWS provider could read the region
+    (a machine's own): the module was not checked then. Returns the plan as read.
+
+    The provider writes its region on each planned resource that has one. A plan that names none
+    creates only what is in no region, such as a role: that is applied."""
+    if not region_not_read(eng.contract, eng.provider):
+        return shown
+    if shown is _UNREAD:
+        shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    if shown is None:
+        findings = refuse_unreadable_own_plan(eng.contract)
+    else:
+        named = _planned_regions(eng.plugin, eng.provider, runner.saved_plan_placed(shown))
+        findings = refuse_blocked_plan_region(
+            eng.contract, eng.provider, named, holds=True, own_plan=True
+        )
+    for finding in findings:
+        logger.warning(finding)
+    return shown
+
+
+def _holds_resources(module_text: str) -> bool:
+    try:
+        module = json.loads(module_text)
+    except ValueError:
+        return False
+    return isinstance(module, Mapping) and bool(module.get("resource"))
 
 
 def _apply_bound_plan(
@@ -3485,6 +3590,9 @@ def emit_module(
         # declared binding. Surface it as a typed CLI error rather than a
         # traceback — and, critically, before anything reaches the warehouse.
         raise _binding_error(exc)
+    if check_placement and cloud == "aws":
+        for finding in refuse_blocked_module_region(contract, cloud, _holds_resources(module)):
+            logger.warning(finding)
     return module, actions
 
 
@@ -3707,6 +3815,49 @@ def resolve_apply_engine(
     except Exception:  # noqa: BLE001 — cannot classify the contract → safe default
         return "native"
     return resolve_engine(None, provider)
+
+
+def module_cloud(args: Any, logger: logging.Logger, contract: Mapping[str, Any]) -> str:
+    """The cloud whose module this apply builds, for a contract :func:`resolve_apply_engine` sent
+    to OpenTofu. The run's Command Center report hears of it too."""
+    from fluid_build.iac.provider_match import canonical_cloud
+
+    requested = getattr(args, "provider", None) or "auto"
+    filled = _load_contract(args, logger, contract)
+    provider = str(_resolve_provider(filled, requested))
+    report = current_report()
+    if report is not None:
+        # As :func:`_open_engine` does: a refusal before it still says whose run it was.
+        report.identify(contract=filled, provider=provider, environment=_applied_env(args))
+    return canonical_cloud(provider) or provider
+
+
+def refuse_module_before_a_job(
+    args: Any, logger: logging.Logger, contract: Mapping[str, Any], cloud: str
+) -> None:
+    """Build the module in memory and let the sovereignty policy refuse it now: a managed job is
+    about to start, and the module itself is built only after it. For what the exposes do not
+    tell, such as a module that holds Lake Formation tags alone, or the planner of another cloud,
+    which plans the first expose for a module of any cloud.
+
+    Offline, as ``fluid plan`` builds it: no ``tofu``, no state, no file, no cloud call. Only the
+    policy's refusal counts. The findings are the real module's to say, and so is any other
+    error. Elsewhere than on AWS and GCP the exposes name every place of the module, and its
+    emitter would log its findings here, so only the planners run."""
+    from .generate_iac import _is_sovereignty_refusal
+
+    plugin = get_iac_plugin(cloud) if cloud in ("aws", "gcp") else None
+    silent = logging.Logger("fluid.cli.apply.before_a_job", logging.CRITICAL)
+    try:
+        with contract_source(source_contract_file(getattr(args, "contract", None))):
+            filled = _load_contract(args, logger, contract)
+            if plugin is None:
+                native_actions(filled, silent, offline=True, target=cloud)
+            else:
+                emit_module(plugin, filled, None, silent, offline=True)
+    except Exception as exc:  # noqa: BLE001 - anything else is raised when the module is built
+        if _is_sovereignty_refusal(exc):
+            raise
 
 
 def _verify_plan_binding_for_opentofu(args, logger: logging.Logger) -> Optional[Dict[str, Any]]:
@@ -4074,6 +4225,7 @@ def _in_place_changes(
     contract: Any = None,
     saved: bool = False,
     after_build: bool = False,
+    removed: Sequence[Tuple[str, str]] = (),
 ) -> List[str]:
     """What the plan's in-place updates do to existing data, one line per change.
 
@@ -4090,7 +4242,8 @@ def _in_place_changes(
     policy attachment deletes the rows its policy matches on its first run, minutes
     after the apply. A plugin that sets ``plan_data_changes_on_add`` is called for a
     plan that only adds, as well, and with a callable only for a ``contract`` it answers
-    yes for (:func:`_reviewed`).
+    yes for (:func:`_reviewed`). It is called, too, for a plan that removes (``removed``) one of
+    the plugin's ``removed_access_types``, whose removal it may have more to say on.
 
     ``contract_data_changes(plan, contract, after_build=...)`` says the same where the plan
     alone does not show it: BigQuery drops a removed column, and hides a table's columns while
@@ -4106,8 +4259,11 @@ def _in_place_changes(
     if not callable(review) and not callable(by_contract):
         return []
     on_change, on_add = _reviewed(plugin, contract)
+    kinds = getattr(plugin, "removed_access_types", ())
     if not (
-        (on_change and int(changes.get("change", 0))) or (on_add and int(changes.get("add", 0)))
+        (on_change and int(changes.get("change", 0)))
+        or (on_add and int(changes.get("add", 0)))
+        or any(kind in kinds for _address, kind in removed)
     ):
         return []
     if shown is _UNREAD:
@@ -4613,20 +4769,46 @@ RUN_DEFINITION_RESOURCE_TYPES = frozenset(
 )
 
 
+def _removed_access(
+    eng: _Engine, changes: Mapping[str, int], removals: List[Tuple[str, str]], shown: Any
+) -> Tuple[List[str], Any]:
+    """``(addresses, shown)``: the removals that the plugin's ``removed_access(plan)`` reads as
+    access and no data, where the kind of the resource alone does not say it (an S3 bucket
+    policy: letting readers in, or keeping everyone out). Asked only where the plan removes one
+    of its ``removed_access_types``; ``shown`` is the plan, read back for it. Fails closed: a
+    plan that cannot be read, or events that do not account for every removal, name none."""
+    judge = getattr(eng.plugin, "removed_access", None)
+    kinds = getattr(eng.plugin, "removed_access_types", ())
+    removed = {addr for addr, kind in removals if kind in kinds}
+    if not callable(judge) or not removed or len(removals) != int(changes.get("remove", 0)):
+        return [], shown
+    if shown is _UNREAD:
+        shown = runner.tofu_show_plan(eng.workdir, plan_file=_WORKDIR_PLAN, env=eng.env)
+    if not isinstance(shown, Mapping):
+        return [], shown
+    return [addr for addr in judge(shown) if addr in removed], shown
+
+
 def _data_bearing_changes(
-    changes: Mapping[str, int], removals: List[Tuple[str, str]], plugin: Any = None
+    changes: Mapping[str, int],
+    removals: List[Tuple[str, str]],
+    plugin: Any = None,
+    access: Sequence[str] = (),
 ) -> Tuple[Dict[str, int], List[str]]:
     """``(changes with only data-bearing removals, addresses of access-only removals)``.
 
-    Neither access-only removals, run definitions (:func:`_retired_definitions`) nor what a
-    build ran with (:func:`_build_definitions`) count. Fails closed: when the plan's
+    Neither access-only removals (by kind, or by ``access``, :func:`_removed_access`), run
+    definitions (:func:`_retired_definitions`) nor what a build ran with
+    (:func:`_build_definitions`) count. Fails closed: when the plan's
     per-resource events do not account for every removal in its summary (an older
     ``tofu``, a truncated stream), every removal counts, as before.
     """
     counted = {key: int(changes.get(key, 0)) for key in ("add", "change", "remove")}
     if len(removals) != counted["remove"]:
         return counted, []
-    revoked = [addr for addr, kind in removals if kind in ACCESS_ONLY_RESOURCE_TYPES]
+    revoked = [
+        addr for addr, kind in removals if kind in ACCESS_ONLY_RESOURCE_TYPES or addr in access
+    ]
     counted["remove"] -= (
         len(revoked)
         + len(_retired_definitions(changes, removals))

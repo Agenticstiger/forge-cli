@@ -44,7 +44,7 @@ import json
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     Callable,
@@ -89,9 +89,12 @@ from ..packaging import (
 )
 from ..principals import (
     AWS,
-    aws_principal_account,
+    HOLDS,
+    MAY_SHARE,
+    MEMBER,
+    aws_principal_is_saml,
     aws_principal_key,
-    aws_principal_spans,
+    aws_principal_relation,
     principal_map,
     resolve_principal,
 )
@@ -109,7 +112,9 @@ from . import (
     aws_layout,
     aws_layout_trigger,
     aws_lf_addresses,
+    aws_lf_files,
     aws_maintained,
+    aws_redshift,
     aws_storage,
     aws_table_parameters,
 )
@@ -493,7 +498,7 @@ def glue_tables(contract: Mapping[str, Any]) -> Iterator[Tuple[str, List[Any]]]:
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if not isinstance(binding, Mapping) or not is_cloud(binding, "aws"):
             continue
-        if _glue_table_declared(binding):
+        if _glue_table_declared(binding) and not aws_redshift.keeps_table(contract, exposure):
             yield _expose_id(exposure) or str(index), column_types.schema_of(exposure)
 
 
@@ -895,18 +900,19 @@ class AwsIacPlugin:
             # regulation, its own labels) under fluid's own two, which win.
             gov_labels = governance_labels(contract, exposure)
             tags = _tags_for({**gov_labels, **base_tags}, placement)
-            _emit_glue(
-                resources,
-                schema,
-                cid,
-                tags,
-                binding=binding,
-                contract=contract,
-                placement=placement,
-                labels=gov_labels,
-                expose=_expose_id(exposure) or str(index),
-                layout=functools.partial(aws_layout.glue_layout, exposure, index, binding),
-            )
+            if not aws_redshift.keeps_table(contract, exposure):
+                _emit_glue(
+                    resources,
+                    schema,
+                    cid,
+                    tags,
+                    binding=binding,
+                    contract=contract,
+                    placement=placement,
+                    labels=gov_labels,
+                    expose=_expose_id(exposure) or str(index),
+                    layout=functools.partial(aws_layout.glue_layout, exposure, index, binding),
+                )
             _emit_s3(resources, loc, cid, tags, placement=placement)
             _emit_kinesis(resources, loc, cid, tags)
             _emit_redshift_serverless(resources, loc, cid, tags)
@@ -964,13 +970,17 @@ class AwsIacPlugin:
     def emit_removed(
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> List[str]:
-        """The addresses of the bucket, database and table of a table forge only maintains,
-        which earlier modules managed: forgotten, so that nothing is destroyed."""
-        found = aws_maintained.unmanaged(contract)
-        if not found:
+        """The addresses which earlier modules managed and this one does not: forgotten, so that
+        nothing is destroyed. The bucket, database and table of a table forge only maintains, and
+        the Glue database and table beside a table that Redshift Serverless keeps."""
+        former = {
+            *aws_maintained.former_addresses(aws_maintained.unmanaged(contract)),
+            *aws_redshift.former_addresses(contract),
+        }
+        if not former:
             return []
         declared = {f"{k}.{n}" for k, v in self.emit(contract, actions).items() for n in v}
-        return [a for a in aws_maintained.former_addresses(found) if a not in declared]
+        return sorted(former - declared)
 
     def explain_plan_failure(
         self, output: str, contract: Mapping[str, Any], state: Sequence[Mapping[str, Any]]
@@ -1116,6 +1126,7 @@ class AwsIacPlugin:
             and _glue_cataloged(
                 b.get("binding") or {}, (b.get("binding") or {}).get("format") or "parquet"
             )
+            and not aws_redshift.keeps_table(contract, b)
             for b in contract.get("exposes") or []
         )
         catalog_id = _resolve_catalog_id() if contract_needs_catalog_id else ""
@@ -1137,7 +1148,10 @@ class AwsIacPlugin:
             # the Glue catalog (mirrors ``_emit_glue``'s gate). An Iceberg
             # table in another catalog is not imported: a Glue table of its
             # name would be adopted into state as if the contract owned it.
-            if database and catalog_id and _glue_cataloged(binding, fmt):
+            in_glue = _glue_cataloged(binding, fmt) and not aws_redshift.keeps_table(
+                contract, exposure
+            )
+            if database and catalog_id and in_glue:
                 db_key = safe_ident(f"{cid}_{database}")
                 if not placement.database_referenced:
                     # provider id: ``{catalog_id}:{name}``
@@ -1210,7 +1224,7 @@ class AwsIacPlugin:
         tables: Dict[str, str] = {}
         for exposure in contract.get("exposes") or []:
             binding = exposure.get("binding") or {}
-            if not is_cloud(binding, "aws"):
+            if not is_cloud(binding, "aws") or aws_redshift.keeps_table(contract, exposure):
                 continue
             loc = binding.get("location") or {}
             database, table = loc.get("database"), loc.get("table")
@@ -1308,14 +1322,15 @@ class AwsIacPlugin:
 
     def plan_data_changes(self, plan: Mapping[str, Any]) -> List[str]:
         """The Glue tables the saved plan gives other column types or partition keys in
-        place, or an Athena projection that can hide rows; each needs
-        ``--allow-data-loss``. See :func:`glue_column_type_changes`,
-        ``aws_layout.glue_partition_key_changes`` and
-        ``aws_table_parameters.projection_changes``."""
+        place, or an Athena projection that can hide rows, and the bucket policies it rewrites
+        without a ``Deny``; each needs ``--allow-data-loss``. See
+        :func:`glue_column_type_changes`, ``aws_layout.glue_partition_key_changes``,
+        ``aws_table_parameters.projection_changes`` and ``aws_lf_files.lost_denies``."""
         return [
             *glue_column_type_changes(plan),
             *aws_layout.glue_partition_key_changes(plan),
             *aws_table_parameters.projection_changes(plan),
+            *aws_lf_files.lost_denies(plan),
         ]
 
     def replaced_layouts(
@@ -1340,6 +1355,14 @@ class AwsIacPlugin:
     ) -> List[str]:
         """Which of those tables a plan does not keep (``aws_layout_trigger.unkept_layouts``)."""
         return aws_layout_trigger.unkept_layouts(plan, known)
+
+    #: The kinds :meth:`removed_access` judges, so the engine reads the plan back for them.
+    removed_access_types = ("aws_s3_bucket_policy",)
+
+    def removed_access(self, plan: Mapping[str, Any]) -> List[str]:
+        """The bucket policies the saved plan destroys that only let readers in
+        (``aws_lf_files.removed_reader_policies``): access, and no data, is what goes."""
+        return aws_lf_files.removed_reader_policies(plan)
 
     def unwritten_parameters(self, plan: Mapping[str, Any]) -> Dict[str, TableHold]:
         """The live parameters of a partitioned Glue table that the saved plan would remove
@@ -1637,9 +1660,11 @@ def _emit_glue(
     if not database:
         return
     # Only file/lakehouse formats use the Glue catalog as their
-    # storage-and-schema registry. Redshift-flavoured bindings (whose
+    # storage-and-schema registry. The Redshift formats (whose
     # ``database`` is internal to the workgroup) skip this emit, and so does
-    # an Iceberg table another catalog owns (see :func:`_glue_cataloged`).
+    # an Iceberg table another catalog owns (see :func:`_glue_cataloged`). A
+    # file format that Redshift Serverless keeps does not get here
+    # (``aws_redshift.keeps_table``).
     if not _glue_cataloged(binding, fmt):
         return
     db_name = safe_ident(f"{cid}_{database}")
@@ -3207,7 +3232,8 @@ _LF_BUCKET_POLICY_MODES = (
 class _LfBucketGrants:
     """One exposure's statements in its bucket's policy (see :func:`_lf_bucket_policies`)."""
 
-    object_arn: str
+    #: The objects of the table (``aws_lf_files.object_patterns``).
+    object_arns: Tuple[str, ...]
     #: ``s3:prefix`` values ListBucket is narrowed to on a shared pool, else ``()``.
     list_prefixes: Tuple[str, ...]
     principals: Tuple[str, ...]
@@ -3303,6 +3329,9 @@ def _lf_bucket_policy(
     statement is for is a reader in ANOTHER account whose access to the bytes
     still runs through IAM, e.g. an unregistered location. So ``bucketPolicy``:
 
+    Whatever the mode, a grantee that may not read the whole table gets no
+    statement, or is refused (:func:`_without_restricted_readers`).
+
     * ``cross-account`` (default): statements only for grantees whose ARN
       names an account other than the one running ``tofu``. That account is
       only known at plan time, so the filter is emitted as HCL: each grantee's
@@ -3329,7 +3358,8 @@ def _lf_bucket_policy(
     mode = _lf_bucket_policy_mode(gov)
     principals = _lf_bucket_principals(gov)
     bucket, path = _lf_location(loc, placement)
-    if not principals or not bucket or mode == _LF_BUCKET_POLICY_NONE:
+    table_path = aws_lf_files.table_path(loc)
+    if not principals or not bucket or mode == _LF_BUCKET_POLICY_NONE or table_path is None:
         return None
     # A pool bucket's grants MUST be prefix-scoped — without a path the
     # statements degrade to the whole bucket and this authoritative policy also
@@ -3350,10 +3380,12 @@ def _lf_bucket_policy(
         bucket_arn=_lf_s3_arn(loc, bucket),
         grants=(
             _LfBucketGrants(
-                # ListBucket targets the bucket ARN itself; GetObject targets the
-                # per-object ARN under the configured path prefix (or everything if
-                # no path).
-                object_arn=_lf_s3_arn(loc, bucket, f"/{path}*" if path else "/*"),
+                # ListBucket targets the bucket ARN itself; GetObject targets the objects
+                # of the granted table, where the Glue table says they are, and no others.
+                object_arns=tuple(
+                    _lf_s3_arn(loc, bucket, each)
+                    for each in aws_lf_files.object_patterns(table_path)
+                ),
                 # ListBucket is inherently bucket-scoped, so on a shared pool it is
                 # narrowed with the standard ``s3:prefix`` condition; otherwise this
                 # product's consumers could enumerate every other tenant's keys in the
@@ -3363,6 +3395,168 @@ def _lf_bucket_policy(
             ),
         ),
     )
+
+
+def lf_registration_findings(
+    contract: Mapping[str, Any], exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
+) -> Tuple[List[str], List[str]]:
+    """``(warnings, notes)`` on a contract that withholds columns or rows on a location that it
+    does not register with Lake Formation, there or by an expose above it. The restriction then
+    holds for the catalog alone: an engine calls S3 with the reader's own rights, which reach
+    every column and row.
+
+    A note, and no warning, where ``registerLocation: false`` is written out: the contract's own
+    word that somebody else registers the place. ``registerLocation: true`` without a bucket is a
+    warning with or without a restriction, since the emitter then registers nothing."""
+    lake = (binding.get("governance") or {}).get("lakeFormation") or {}
+    loc = binding.get("location") or {}
+    bucket, register = loc.get("bucket"), lake.get("registerLocation")
+    path = aws_lf_files.table_path(loc) or ""
+    if bucket and _lf_registered(contract, str(bucket), path):
+        return [], []
+    readers: List[str] = []
+    if _lf_grants_of(binding):
+        exclusions, row_filters, _views = lf_governance(exposure, binding, index)
+        files = aws_lf_files.governed_files(
+            ("", str(bucket or ""), path), exposure, binding, index, exclusions, row_filters
+        )
+        readers = [one for one in files.restricted if one not in files.without_rows]
+    where = f"exposes[{_expose_id(exposure) or index}].governance.lakeFormation"
+    place = f"s3://{bucket or '<account>-fluid-data'}/{path}"
+    unprotected = (
+        f"what the contract withholds from {', '.join(readers)} is not protected on the files: "
+        "whoever has S3 rights on them reads every column and row"
+    )
+    if register and not bucket:
+        so = f", so {unprotected}" if readers else ""
+        return [
+            f"{where}: registerLocation: true registers nothing with Lake Formation without "
+            f"location.bucket{so}. Name the bucket"
+        ], []
+    if not readers:
+        return [], []
+    if register is False:
+        return [], [
+            f"{where}: registerLocation: false says that somebody else registers {place} with "
+            f"Lake Formation, which forge did not check. If nobody does, {unprotected}. A "
+            "registration does not end those rights either: take them away from the readers"
+        ]
+    unnamed = "" if bucket else " (which needs location.bucket: without it nothing is registered)"
+    return [
+        f"{where}: the contract does not register {place} with Lake Formation, so {unprotected}. "
+        "Take those rights away from the readers, and set registerLocation: true if this product "
+        f"is to register the location{unnamed}, or false if somebody else has registered it. "
+        "With true, a destroy of this product takes the registration away, whoever made it"
+    ], []
+
+
+def _lf_registered(contract: Mapping[str, Any], bucket: str, path: str) -> bool:
+    """Whether an expose of the contract registers ``bucket``/``path``, or a folder above it."""
+    for other in contract.get("exposes") or []:
+        binding = (other.get("binding") if isinstance(other, Mapping) else None) or {}
+        lake = (binding.get("governance") or {}).get("lakeFormation") or {}
+        loc = binding.get("location") or {}
+        # What ``registerLocation`` registers: the path as written, or the whole bucket.
+        above = aws_lf_files.folder(str(loc.get("path") or "").lstrip("/"))
+        if (
+            lake.get("registerLocation") is True
+            and loc.get("bucket") == bucket
+            # Without these two :func:`_emit_lakeformation` registers nothing.
+            and loc.get("database")
+            and _glue_cataloged(binding, binding.get("format") or "parquet")
+            and aws_lf_files.folder(path).startswith(above)
+        ):
+            return True
+    return False
+
+
+def refuse_bucket_policies(contract: Mapping[str, Any]) -> None:
+    """Refuse what :func:`_lf_bucket_policies` refuses, for ``fluid validate``. A location with a
+    template that is not resolved yet is judged alone: two of them are not one bucket."""
+    exposes = [
+        one
+        for one in contract.get("exposes") or []
+        if isinstance(one, Mapping) and is_cloud(one.get("binding") or {}, "aws")
+    ]
+    if not any(_lf_grants_of(one["binding"]) for one in exposes):
+        return
+    named = [one for one in exposes if "{{" not in str((one["binding"].get("location") or {}))]
+    alone = [[one] for one in exposes if one not in named]
+    for group in [named, *alone]:
+        _lf_bucket_policies(
+            {**contract, "exposes": group},
+            safe_ident(contract.get("id") or contract.get("name") or "x"),
+        )
+
+
+def _lf_governed_files(
+    contract: Mapping[str, Any], packaging: Any
+) -> List[aws_lf_files.GovernedFiles]:
+    """The files of every AWS expose, with whom the contract keeps a part of them from. An expose
+    whose policy is refused counts all of its grantees: the emit raises the refusal itself, and
+    until then nobody gets more than the contract says."""
+    found: List[aws_lf_files.GovernedFiles] = []
+    for index, exposure in enumerate(contract.get("exposes") or []):
+        binding = exposure.get("binding") or {}
+        if not is_cloud(binding, "aws"):
+            continue
+        loc = binding.get("location") or {}
+        bucket, _path = _lf_location(loc, _placement(packaging, exposure))
+        path = aws_lf_files.table_path(loc) or ""
+        place = (str(_expose_id(exposure) or index), str(bucket or ""), path)
+        try:
+            exclusions, row_filters, _views = lf_governance(exposure, binding, index)
+            files = aws_lf_files.governed_files(
+                place, exposure, binding, index, exclusions, row_filters
+            )
+        except (UnsupportedBindingError, ValueError):
+            grantees = tuple(str(grant.get("principal")) for grant in _lf_grants_of(binding))
+            files = aws_lf_files.GovernedFiles(*place, in_part=grantees)
+        found.append(files)
+    return found
+
+
+def _lf_grants_of(binding: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    gov = (binding.get("governance") or {}).get("lakeFormation") or {}
+    return [grant for grant in gov.get("grants") or [] if isinstance(grant, Mapping)]
+
+
+def _without_restricted_readers(
+    bp: Optional[_LfBucketPolicy],
+    exposure: Mapping[str, Any],
+    files: Sequence[aws_lf_files.GovernedFiles],
+    packaging: Any,
+) -> Optional[_LfBucketPolicy]:
+    """One exposure's bucket policy less the readers it would let past a restriction, ``None``
+    when nobody is left."""
+    if bp is None:
+        return None
+    loc = (exposure.get("binding") or {}).get("location") or {}
+    bucket, _path = _lf_location(loc, _placement(packaging, exposure))
+    path = aws_lf_files.table_path(loc) or ""
+    (grants,) = bp.grants
+    kept: List[str] = []
+    for principal in grants.principals:
+        opened = aws_lf_files.opened_by(principal, str(bucket or ""), path, files)
+        if opened is None:
+            kept.append(principal)
+        elif bp.mode == _LF_BUCKET_POLICY_ALL_GRANTEES:
+            raise UnsupportedBindingError(
+                "lakeformation-bucket-policy",
+                f"governance.lakeFormation.bucketPolicy is 'all-grantees', which lets {principal} "
+                f"read the files of {opened[0].expose} straight from S3, and the contract does not "
+                f"let {opened[1]} read all of that table. A read from S3 passes every "
+                "excluded column, mask and row filter.",
+                (
+                    "Omit bucketPolicy, or set 'cross-account': forge-cli then writes no "
+                    "statement for a restricted reader.",
+                    "Set 'none' when the location is registered with Lake Formation "
+                    "(registerLocation: true) and every reader comes in through it.",
+                ),
+            )
+    if not kept:
+        return None
+    return replace(bp, grants=(replace(grants, principals=tuple(kept)),))
 
 
 def _lf_bucket_policies(contract: Mapping[str, Any], cid: str) -> Dict[str, _LfBucketPolicy]:
@@ -3381,9 +3575,13 @@ def _lf_bucket_policies(contract: Mapping[str, Any], cid: str) -> Dict[str, _LfB
     Walks the exposures as :meth:`AwsIacPlugin.emit` does. Two exposures that
     ask the bucket for different ``bucketPolicy`` modes are refused, because
     the one policy cannot be both; ``none`` contributes no statement.
+
+    A reader that the contract withholds something from under the same location gets no
+    statement (``aws_lf_files``), and ``all-grantees`` beside one is refused.
     """
     packaging = resolve_packaging(contract)
     policies: Dict[str, _LfBucketPolicy] = {}
+    files = _lf_governed_files(contract, packaging)
     for exposure in contract.get("exposes") or []:
         binding = exposure.get("binding") or {}
         if not is_cloud(binding, "aws"):
@@ -3395,6 +3593,7 @@ def _lf_bucket_policies(contract: Mapping[str, Any], cid: str) -> Dict[str, _LfB
             cid,
             placement=_placement(packaging, exposure),
         )
+        bp = _without_restricted_readers(bp, exposure, files, packaging)
         if bp is None:
             continue
         merged = policies.get(bp.policy_key)
@@ -3417,7 +3616,7 @@ def _lf_bucket_policies(contract: Mapping[str, Any], cid: str) -> Dict[str, _LfB
             grants=merged.grants
             + tuple(
                 _LfBucketGrants(
-                    object_arn=grants.object_arn,
+                    object_arns=grants.object_arns,
                     list_prefixes=grants.list_prefixes,
                     principals=grants.principals,
                     first=len(merged.principals),
@@ -3497,7 +3696,11 @@ def _emit_lf_bucket_policy(resources: Dict[str, Any], bp: _LfBucketPolicy) -> No
                         "Effect": "Allow",
                         "Principal": {"AWS": text(principal)},
                         "Action": ["s3:GetObject"],
-                        "Resource": grants.object_arn,
+                        "Resource": (
+                            grants.object_arns[0]
+                            if len(grants.object_arns) == 1
+                            else list(grants.object_arns)
+                        ),
                     }
                 )
         policy = json.dumps(
@@ -3558,7 +3761,7 @@ def _emit_lf_bucket_policy_data(
                 "effect": "Allow",
                 "principals": {"type": "AWS", "identifiers": [tofu_ref("statement.value")]},
                 "actions": ["s3:GetObject"],
-                "resources": [grants.object_arn],
+                "resources": list(grants.object_arns),
             }
             statements.append({"for_each": grantees, "content": list_content})
             statements.append({"for_each": grantees, "content": get_content})
@@ -3628,8 +3831,8 @@ def lf_row_filters(
 
     Refused, because Lake Formation unions grants and the filtered role would read every
     row: a filtered role's ``SELECT`` in ``permissionsWithGrantOption``; a read grant to
-    a set that may hold a filtered role (``IAM_ALLOWED_PRINCIPALS``, its account, an
-    organization or OU); two filters on one role. A filter with no read grant to carry
+    a set that may hold a filtered role (``IAM_ALLOWED_PRINCIPALS``, its account, a SAML
+    group of it, an organization or OU); two filters on one role. A filter with no read grant to carry
     it is refused too: Lake Formation would let nobody read less. So is a filter on a
     binding that names no Glue-catalog table (a Redshift or Kinesis format, or no
     ``location.database``), where :func:`_emit_lakeformation` writes nothing at all.
@@ -3680,10 +3883,9 @@ def lf_row_filters(
     # (its path, its case), and Lake Formation unions grants, so one left on the table
     # would read every row beside the filter.
     by_key = _lf_row_filters_by_key(filters, principal_map(binding), where)
-    accounts = {a for a in map(aws_principal_account, by_key) if a}
     out: Dict[int, RowFilter] = {}
     for i, grant in enumerate(grants):
-        flt = _lf_grant_row_filter(grant, i, by_key, accounts, where)
+        flt = _lf_grant_row_filter(grant, i, by_key, where)
         if flt is not None:
             out[i] = flt
     for flt in filters:
@@ -3717,32 +3919,89 @@ def _lf_row_filters_by_key(
     return by_key
 
 
+def _refuse_what_reads_past_a_filter(
+    at: str, principal: str, own: Optional[RowFilter], by_key: Mapping[str, RowFilter]
+) -> None:
+    """Refuse a read grant through which a filtered principal could still read other rows: one
+    to a set that may hold it, or one to a role of an account that is filtered as a whole. A
+    set with a filter of its own is no way past an equal one. A SAML user or group with one is
+    the contract's own word on what its people read."""
+    others = [
+        held
+        for held, flt in by_key.items()
+        if held != aws_principal_key(principal) and (own is None or flt.where != own.where)
+    ]
+    own_word = own is not None and aws_principal_is_saml(principal)
+    if not own_word and any(aws_principal_relation(principal, held) == HOLDS for held in others):
+        raise column_access.lf_set_grant_refusal(
+            "row-filter-unenforceable",
+            at,
+            principal,
+            "every row" if own is None else f"the rows that {principal} reads",
+            "one that is filtered",
+            "Give it a row filter of its own: its people then read those rows, also the ones "
+            "who are filtered elsewhere.",
+        )
+    if own is None and any(aws_principal_relation(principal, held) == MEMBER for held in others):
+        raise UnsupportedBindingError(
+            "row-filter-unenforceable",
+            f"{at} lets {principal} read every row, and the filter names the whole account it "
+            "belongs to. Lake Formation gives it what its own grant says.",
+            ("Name each filtered role or user by its own ARN.",),
+        )
+
+
+def lf_shared_rows(
+    exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
+) -> Tuple[List[str], List[str]]:
+    """``column_access.lf_shared_readers`` for row filters: ``(warnings, notes)`` on unfiltered
+    read grants beside a filtered SAML user or group. One to another SAML group is a warning, as
+    a filter of its own says what its people read. One to a role is a note: a role that writes
+    cannot take a filter, so ``--strict`` would stop the contract for good."""
+    held = lf_row_filters(exposure, binding, index)
+    if not held:
+        return [], []
+    where = f"exposes[{exposure.get('exposeId') or index}].policy.authz.rowFilters"
+    grants = ((binding.get("governance") or {}).get("lakeFormation") or {}).get("grants") or []
+    mapping = principal_map(binding)
+    filtered = [
+        identity
+        for flt in row_filters_for(exposure, index, dialect="athena")
+        for identity in resolve_principal(flt.principal, mapping, platform=AWS, where=where)
+    ]
+    readers = [
+        str(grant.get("principal"))
+        for i, grant in enumerate(grants)
+        if i not in held and column_access.lf_grant_reads(grant)
+    ]
+    found: Tuple[List[str], List[str]] = ([], [])
+    for identity in filtered:
+        near = [p for p in readers if aws_principal_relation(p, identity) == MAY_SHARE]
+        groups = [p for p in near if aws_principal_is_saml(p)]
+        roles = [p for p in near if p not in groups]
+        if groups:
+            line = column_access.lf_share_line(identity, groups, ())
+            found[0].append(f"{where}: {line}. If that is meant, give each a row filter of its own")
+        if roles:
+            found[1].append(f"{where}: {column_access.lf_share_line(identity, roles, ())}")
+    return found
+
+
 def _lf_grant_row_filter(
-    grant: Any, i: int, by_key: Mapping[str, RowFilter], accounts: Iterable[str], where: str
+    grant: Any, i: int, by_key: Mapping[str, RowFilter], where: str
 ) -> Optional[RowFilter]:
     """The row filter grant ``i`` must read through, or ``None`` when it reads unfiltered.
 
-    Refused: a read grant to a set that may hold a filtered role, and a filtered role's
-    ``SELECT`` with the grant option.
+    Refused: a read grant past a filter (:func:`_refuse_what_reads_past_a_filter`), and a
+    filtered role's ``SELECT`` with the grant option.
     """
     if not column_access.lf_grant_reads(grant):
         return None
     principal = str(grant.get("principal"))
     at = f"governance.lakeFormation.grants[{i}]"
     flt = by_key.get(aws_principal_key(principal))
+    _refuse_what_reads_past_a_filter(f"{where} filters rows, but {at}", principal, flt, by_key)
     if flt is None:
-        if aws_principal_spans(principal, accounts):
-            raise UnsupportedBindingError(
-                "row-filter-unenforceable",
-                f"{where} filters rows, but {at} lets {principal} read the table, and "
-                "that names a set of principals that may hold a filtered role. Lake "
-                "Formation unions grants, so the filtered role would read every row "
-                "through it.",
-                (
-                    "Grant each reader by its own IAM role or user ARN.",
-                    "Remove the grant, or move it to an expose with no row filter.",
-                ),
-            )
         return None
     regrant = {str(p).upper() for p in grant.get("permissionsWithGrantOption") or ()}
     if column_access.LF_READ_PERMISSIONS & regrant:
@@ -4912,7 +5171,8 @@ def _storage_by_bucket(
             # decrypt.
             if policies is None:
                 policies = _lf_bucket_policies(contract, cid)
-            state.bucket_policy = policies[bucket_policy.policy_key]
+            # None when every reader is a restricted one: nobody reads the objects from S3.
+            state.bucket_policy = policies.get(bucket_policy.policy_key, state.bucket_policy)
     for state in owned.values():
         _check_retention_overlaps(state)
         _check_key_usable_by_lakeformation(state)

@@ -202,7 +202,8 @@ def _make_request_pin_hook(*, allow_private: bool):
         # this, ``safe_httpx_client`` worked against DataHub /
         # OpenMetadata (which ignore Host) but failed with 400 against
         # LocalStack/Glue.
-        request.headers["Host"] = f"{hostname}:{port}" if port else hostname
+        named = f"[{hostname}]" if ":" in hostname else hostname  # an IPv6 address
+        request.headers["Host"] = f"{named}:{port}" if port else named
         request.extensions["sni_hostname"] = hostname
 
     return _hook

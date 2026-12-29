@@ -421,7 +421,9 @@ def test_an_upstream_placeholder_still_reaches_a_glue_build(tmp_path: Any) -> No
 def test_an_upstream_location_is_not_refused_off_glue(tmp_path: Any) -> None:
     from fluid_build.engines.dbt.sources import generate_sources
 
-    _upstream(tmp_path, {"schema": "raw", "table": "it's"})
+    # A control word of dbt-glue is a name like any other elsewhere. What no adapter can take is
+    # refused by test_dbt_upstream_text.py.
+    _upstream(tmp_path, {"schema": "raw", "table": "a dbt_next_query b"})
     assert generate_sources(_consumer("duckdb"), workspace_root=tmp_path)
 
 

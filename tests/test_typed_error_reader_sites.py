@@ -419,7 +419,8 @@ def _refusals(monkeypatch, error):
     provider.base_dir = "."
     provider.config = {}
     provider.env = {}
-    _allow, resolve = provider._with_references(allow, {}, [])
+    with local_validation.PlainNames() as names:
+        _allow, resolve = provider._with_references(allow, {}, [], names)
     with pytest.raises(LookupError) as caught:
         resolve("orders", "id")
     return str(caught.value)

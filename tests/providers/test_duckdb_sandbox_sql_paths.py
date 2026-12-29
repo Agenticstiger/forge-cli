@@ -287,7 +287,7 @@ def test_a_quality_rule_query_is_confined(tree, monkeypatch):
     monkeypatch.setattr(
         local_validation.LocalValidationProvider,
         "_with_references",
-        lambda self, allow, spec, rules: (granted.with_paths(data), None),
+        lambda self, allow, spec, rules, names: (granted.with_paths(data), None),
     )
     asked = []
 

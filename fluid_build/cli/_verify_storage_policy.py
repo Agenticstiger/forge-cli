@@ -398,6 +398,12 @@ def storage_policy(
     )
     if columns is not None:
         result.dimensions["columnRestrictions"] = columns
+    # The files of those readers, and of a row filter's: the live bucket policy.
+    from fluid_build.cli._verify_lf_files import restricted_files_dimension
+
+    files = restricted_files_dimension(expose_id, expose, binding, region=region, factory=factory)
+    if files is not None:
+        result.dimensions["restrictedFiles"] = files
     try:
         retention = aws_storage.retention_for(
             {"exposeId": expose_id, "lifecycle": expose.get("lifecycle"), "binding": binding}

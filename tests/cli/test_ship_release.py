@@ -883,6 +883,12 @@ def test_the_code_digest_is_the_same_in_every_environment() -> None:
 _SIGNATURE = "release.json.sigstore.json"
 
 
+def _why_not(work: Path) -> str:
+    """Why the run published no release, as its report says it."""
+    body = json.loads((work / "runtime" / "ship-report.json").read_text(encoding="utf-8"))
+    return str(body["release"]["reason"])
+
+
 @pytest.fixture
 def cosign(monkeypatch: pytest.MonkeyPatch) -> Dict[str, object]:
     """A stand-in for cosign's ``sign-blob`` (which needs the Sigstore services): it writes the
@@ -931,6 +937,146 @@ def test_sign_key_names_the_cosign_key(
     assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", "--sign-key", "k.key"]) == 0
     # a relative key is the one beside where the command was typed, wherever ship then works
     assert cosign["signed"][0][1] == str(work / "k.key")  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("flags", "says", "never"),
+    [
+        ([], ["Fulcio", "public Sigstore transparency log", "release.json itself"], ["with a key"]),
+        (["--sign-key", "k.key"], ["nothing was published"], ["Fulcio", "public Sigstore"]),
+        (
+            ["--signing-config", "own.json"],
+            ["the services that --signing-config names"],
+            ["Fulcio", "public Sigstore", "nothing was published"],
+        ),
+        (
+            ["--sign-key", "k.key", "--signing-config", "own.json"],
+            ["the services that --signing-config names"],
+            ["public Sigstore", "nothing was published"],
+        ),
+    ],
+    ids=["keyless", "key", "own services", "key and own services"],
+)
+def test_ship_says_what_the_signature_published(
+    work: Path,
+    bundled: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cosign: Dict[str, object],
+    capsys: pytest.CaptureFixture[str],
+    flags: List[str],
+    says: List[str],
+    never: List[str],
+) -> None:
+    """After the release is in place, in the words of the receipt commands."""
+    _install(monkeypatch, bundled)
+    (work / "k.key").write_text("key", encoding="utf-8")
+    (work / "own.json").write_text("{}", encoding="utf-8")
+
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", *flags]) == 0
+
+    said = " ".join("".join(capsys.readouterr()).split())
+    line = said[said.index("Release published: ") :]
+    assert [part for part in says if part not in line] == []
+    assert [part for part in never if part in said] == []
+
+
+@pytest.mark.parametrize(
+    "fails", [OSError("disk full"), KeyboardInterrupt()], ids=["disk", "ctrl-c"]
+)
+@pytest.mark.parametrize(
+    ("flags", "says"),
+    [
+        ([], "public Sigstore transparency log now holds an entry"),
+        (["--signing-config", "own.json"], "the services that --signing-config names"),
+        (["--sign-key", "k.key"], None),
+    ],
+    ids=["keyless", "own services", "key"],
+)
+def test_a_signed_release_that_is_not_put_in_place_names_what_was_published(
+    work: Path,
+    bundled: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cosign: Dict[str, object],
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    flags: List[str],
+    says: Optional[str],
+    fails: BaseException,
+) -> None:
+    from fluid_build.cli import _ship_release as release
+
+    _install(monkeypatch, bundled)
+    (work / "k.key").write_text("key", encoding="utf-8")
+    (work / "own.json").write_text("{}", encoding="utf-8")
+    real = os.rename
+
+    def rename(src: object, dst: object, **kw: object) -> None:
+        if ".partial-" in str(src) and Path(str(dst)).name == "rel":
+            raise fails
+        real(src, dst, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(release.os, "rename", rename)
+
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign", *flags]) != 0
+
+    reason = _why_not(work)
+    said = " ".join((caplog.text + "".join(capsys.readouterr())).split())
+    assert len(cosign["signed"]) == 1 and not (work.parent / "rel").exists()  # type: ignore[arg-type]
+    if says is None:
+        assert "Sigstore" not in said + reason and "--signing-config" not in reason
+    else:
+        assert says in reason and says in said and reason.count("cannot be removed") <= 1
+        assert "release.json" in reason
+
+
+def test_ship_interrupted_while_cosign_signs_says_that_an_entry_may_exist(
+    work: Path, bundled: Path, monkeypatch: pytest.MonkeyPatch, cosign: Dict[str, object]
+) -> None:
+    from fluid_build.cli import _signing
+
+    def stopped(path: str, **_kw: object) -> Dict[str, object]:
+        raise KeyboardInterrupt
+
+    _install(monkeypatch, bundled)
+    monkeypatch.setattr(_signing, "sign_blob", stopped)
+
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign"]) == 130
+
+    reason = _why_not(work)
+    assert "interrupted" in reason and "was being signed" in reason
+    assert "may hold an entry" in reason
+
+
+@pytest.mark.parametrize("ends", [0, 124, -9, 1])
+def test_ship_says_when_cosign_may_have_left_an_entry(
+    work: Path,
+    bundled: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cosign: Dict[str, object],
+    ends: int,
+) -> None:
+    from fluid_build.cli import _signing
+
+    _install(monkeypatch, bundled)
+    monkeypatch.setattr(_signing, "sign_blob", lambda path, **_kw: {"exit_code": ends})
+
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel", "--sign"]) != 0
+
+    reason = _why_not(work)
+    assert "cosign could not sign release.json" in reason
+    assert ("may hold an entry" in reason) is (ends != 1)
+
+
+def test_ship_says_nothing_of_a_log_when_nothing_is_signed(
+    work: Path,
+    bundled: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _install(monkeypatch, bundled)
+    assert _ship([*_UNTIL_4, "--release-dir", "../rel"]) == 0
+    said = "".join(capsys.readouterr())
+    assert "Sigstore" not in said and "Signed" not in said
 
 
 def test_a_sign_key_cosign_cannot_take_is_refused_before_a_stage_runs(

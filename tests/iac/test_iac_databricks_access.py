@@ -719,3 +719,26 @@ def test_a_filter_databricks_would_read_with_other_columns_is_refused():
     error = refusal(doc)
     assert error.kind == "databricks-row-filter-invalid"
     assert "reads other columns on this engine" in str(error)
+
+
+# ── a location that fluid validate reads before its variables are filled in ─────
+
+
+@pytest.mark.parametrize("key", ["database", "schema", "table"])
+def test_validate_checks_a_protected_table_whose_location_is_templated(key: str) -> None:
+    protected = contract()
+    protected["exposes"][0]["binding"]["location"][key] = "{{ env.LIBRARY_PLACE }}"
+    env = {dbx.WAREHOUSE_ENV: "abc123"}
+    errors, _warnings = dbx.validate_databricks_binding(protected, env)
+    assert errors == []
+
+
+@pytest.mark.parametrize("text", ["{{ env.LIBRARY_PLACE }}", "{{ ENV.LIBRARY_PLACE }}"])
+def test_the_module_is_not_written_with_a_template_left_in_a_location(
+    text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(dbx.WAREHOUSE_ENV, "abc123")
+    protected = contract()
+    protected["exposes"][0]["binding"]["location"]["schema"] = text
+    with pytest.raises(UnsupportedBindingError, match="environment template"):
+        dbx.DatabricksIacPlugin().emit(protected)

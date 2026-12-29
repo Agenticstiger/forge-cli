@@ -65,7 +65,20 @@ import json
 import logging
 import os
 from pathlib import Path, PurePath
-from typing import Annotated, Any, Dict, List, Literal, Mapping, Optional, Type, TypeVar, get_args
+from typing import (
+    Annotated,
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Tuple,
+    Type,
+    TypeVar,
+    get_args,
+)
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, PrivateAttr, SecretStr
 
@@ -184,6 +197,13 @@ class SourceCredentials(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     _own_material_only: bool = PrivateAttr(default=False)
+    _as_saved: bool = PrivateAttr(default=False)
+
+    @property
+    def as_saved(self) -> bool:
+        """Whether the block is a saved source the caller named, so that it signs in as it was
+        saved or not at all: another identity this host holds is no substitute."""
+        return self._as_saved
 
     @property
     def own_material_only(self) -> bool:
@@ -235,8 +255,9 @@ def pin_to_own_material(credentials: SourceCredentialsT) -> SourceCredentialsT:
     Mesh Manager adapter's ``httpx`` client sends the header it is given. The
     channels these SDKs leave open (netrc, a DataHub client certificate) cannot
     be switched off through their APIs, so :func:`host_identity_reason` refuses
-    the block instead. Nothing here changes a saved source or a block the
-    operator allowed with ``--allow-metadata-service``.
+    the block instead. Nothing here changes a block the operator allowed with
+    ``--allow-metadata-service``; a saved source has rules of its own
+    (:func:`_refuse_host_login`, and ``as_saved`` where an SDK's arguments are made).
     """
     pinned = credentials.model_copy()
     pinned._own_material_only = True
@@ -420,7 +441,8 @@ class GlueCredentials(SourceCredentials):
 
     The ``profile_name`` field maps to a named profile in
     ``~/.aws/credentials``; if both ``profile_name`` and explicit
-    keys are set, the profile wins (boto3's standard precedence).
+    keys are set, the profile wins (boto3's standard precedence); a
+    saved source that names both is refused.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -550,6 +572,7 @@ class DataMeshManagerCredentials(SourceCredentials):
     model_config = ConfigDict(frozen=True)
 
     server: str
+    auth_method: Literal["api_key"] = "api_key"  # the wizard writes it for every source
     # Required, so a blank key fails validation rather than reading as absent.
     api_key: Annotated[SecretStr, BeforeValidator(_blank_is_absent)]
 
@@ -593,7 +616,7 @@ class UnityCredentials(SourceCredentials):
                     ],
                 )
             kw["token"] = self.token.get_secret_value()
-            if self._own_material_only:
+            if self._own_material_only or self._as_saved:
                 # The token is the only credential: this host's DATABRICKS_AUTH_TYPE
                 # or profile ``auth_type`` cannot replace it (see pin_to_own_material).
                 kw["auth_type"] = "pat"
@@ -625,9 +648,27 @@ class UnityCredentials(SourceCredentials):
                     message="Unity auth_method='google_id' requires google_service_account_path.",
                     suggestions=["Provide the path to a Google service-account JSON file."],
                 )
-            kw["google_service_account"] = str(self.google_service_account_path.expanduser())
-            if self._own_material_only:
-                kw["auth_type"] = "google-id"
+            named = str(self.google_service_account_path.expanduser())
+            if not self._as_saved or named.endswith(".gserviceaccount.com"):
+                # The name of an account, which this host's Google login impersonates.
+                kw["google_service_account"] = named
+                if self._own_material_only or self._as_saved:
+                    kw["auth_type"] = "google-id"
+            else:
+                # A key file. As ``google_service_account`` the SDK would take its path for the
+                # name of an account, and sign in with this host's Google login.
+                if not os.path.isfile(named):
+                    raise CredentialNotFoundError(
+                        message="The google_service_account_path of this Unity source is no file.",
+                        suggestions=[
+                            "Name the service account's JSON key file, or the account itself "
+                            "(name@project.iam.gserviceaccount.com) to impersonate it with this "
+                            "host's Google login.",
+                            "Run: fluid ai setup --source unity --name <credential-id>",
+                        ],
+                    )
+                kw["google_credentials"] = named
+                kw["auth_type"] = "google-credentials"
         if self._own_material_only:
             # No profile is read: a profile's databricks_cli_path is a program the SDK
             # runs, and every method above names its own material. An empty ``profile``
@@ -882,6 +923,8 @@ def _auth_method_reason(credentials: BaseModel) -> Optional[str]:
             )
         return _UNCLASSIFIED_AUTH_METHOD
     if isinstance(credentials, DataMeshManagerCredentials):
+        if credentials.auth_method != "api_key":
+            return _UNCLASSIFIED_AUTH_METHOD
         return None if _has_material(credentials.api_key) else _NO_OWN_MATERIAL
     return "is a credential type this server does not classify"
 
@@ -890,11 +933,186 @@ def _auth_method_reason(credentials: BaseModel) -> Optional[str]:
 _DATAHUB_SYSTEM_LOGIN = ("DATAHUB_SYSTEM_CLIENT_ID", "DATAHUB_SYSTEM_CLIENT_SECRET")
 
 
-def _refuse_host_login(credentials: BaseModel, credential_id: str) -> None:
-    """Refuse a saved DataHub source without a login on a host whose environment holds one: the
-    SDK would sign in with it."""
-    if not isinstance(credentials, DataHubCredentials) or credentials.auth_method != "none":
+#: The material each auth method signs in with, by credential type. ``role_arn`` is not here: a
+#: Glue source that names one is refused when it is used.
+_MATERIAL: Dict[Type[BaseModel], Dict[str, Tuple[str, ...]]] = {
+    SnowflakeCredentials: {
+        "password": ("password",),
+        "private_key": ("private_key_path", "private_key_passphrase"),
+        "oauth": ("oauth_token",),
+        "sso": (),
+    },
+    BigQueryCredentials: {
+        "adc": (),
+        "oidc": (),
+        "service_account_json": ("service_account_path",),
+    },
+    DataplexCredentials: {
+        "adc": (),
+        "oidc": (),
+        "service_account_json": ("service_account_path",),
+    },
+    GlueCredentials: {
+        "iam_role": ("profile_name",),
+        "sso": ("profile_name",),
+        "iam_key": ("access_key_id", "secret_access_key", "session_token"),
+        "instance_profile": (),
+    },
+    DataHubCredentials: {
+        "pat": ("token",),
+        "oauth": ("oauth_client_id", "oauth_client_secret"),
+        "none": (),
+    },
+    UnityCredentials: {
+        "pat": ("token",),
+        "oauth_m2m": ("oauth_client_id", "oauth_client_secret"),
+        "azure_ad": ("azure_tenant_id",),
+        "google_id": ("google_service_account_path",),
+    },
+    DataMeshManagerCredentials: {"api_key": ("api_key",)},
+}
+
+#: What an entry of sources.yaml may hold beside the fields of its credential model.
+_NOTE = "description"
+_ENTRY_KEYS = frozenset({"source_type", "credential_id", "type", "config", "secrets", _NOTE})
+
+
+def _refuse_unknown_fields(
+    credential_type: Type[BaseModel], names: Iterable[str], credential_id: str
+) -> None:
+    """Refuse a saved source with a field its model does not know: dropped, it would leave the
+    source to sign in some other way than it says (``profile`` for ``profile_name``)."""
+    if credential_type.model_config.get("extra") == "allow":
         return
+    known_names = {*credential_type.model_fields}
+    known_names |= {field.alias for field in credential_type.model_fields.values() if field.alias}
+    unknown = sorted(str(name) for name in names if name not in known_names)
+    if unknown:
+        known = ", ".join([*credential_type.model_fields, _NOTE])
+        raise CredentialNotFoundError(
+            message=(
+                f"Source {credential_id!r} has a field that is not known, so it would not be "
+                f"used as it was saved: {', '.join(repr(name) for name in unknown)}."
+            ),
+            suggestions=[
+                f"The known fields are {known}.",
+                "Correct it in ~/.fluid/sources.yaml, or save the source again with fluid ai setup.",
+            ],
+        )
+
+
+def _refuse_fields_beside_config(entry: Mapping[str, Any], credential_id: str) -> None:
+    """Refuse a saved source that holds a field beside ``config``, where none is read."""
+    beside = sorted(str(name) for name in set(entry) - _ENTRY_KEYS)
+    if not isinstance(entry.get("secrets") or {}, Mapping):
+        beside.append("secrets")
+    if beside:
+        raise CredentialNotFoundError(
+            message=(
+                f"Source {credential_id!r} has a field that is not read where it stands, so it "
+                f"would not be used as it was saved: {', '.join(repr(name) for name in beside)}."
+            ),
+            suggestions=[
+                "Beside config, no field is read: move it under config in ~/.fluid/sources.yaml. "
+                "secrets is a mapping of names to values.",
+                "Or save the source again with fluid ai setup.",
+            ],
+        )
+
+
+def _refuse_unused_material(
+    credentials: BaseModel, given: Mapping[str, Any], credential_id: str
+) -> None:
+    """Refuse a saved source that names material its auth method does not sign in with.
+
+    ``given`` is what ``sources.yaml`` holds. A secret in the keyring alone is no reason: the
+    wizard leaves the old one there when a source is saved again with another method.
+    """
+    methods = _MATERIAL.get(type(credentials))
+    if methods is None:
+        return
+    method = getattr(credentials, "auth_method", "")
+    used = methods.get(method, ())
+    every = {name for names in methods.values() for name in names}
+    unused = sorted(n for n in every - set(used) if _has_material(given.get(n)))
+    if unused:
+        takes = [name for name, names in methods.items() if unused[0] in names]
+        raise CredentialNotFoundError(
+            message=(
+                f"Source {credential_id!r} signs in with auth_method {method!r}, which does not "
+                f"use {', '.join(unused)}."
+            ),
+            suggestions=[
+                f"To sign in with {unused[0]}, set auth_method to {' or '.join(map(repr, takes))}.",
+                f"Else remove {', '.join(unused)} from the source in ~/.fluid/sources.yaml.",
+            ],
+        )
+
+
+def _refused_setting(
+    credential_id: str, name: str, what: str, *more: str
+) -> CredentialNotFoundError:
+    """The refusal of a saved source on a host where the variable ``name`` is set."""
+    return CredentialNotFoundError(
+        message=(
+            f"Source {credential_id!r} would not sign in as it was saved: {name} is set in this "
+            f"environment, and the SDK would {what}."
+        ),
+        suggestions=[
+            f"Unset {name} where this runs. For fluid mcp serve that is the environment of the "
+            "server, which then has to be restarted.",
+            *more,
+        ],
+    )
+
+
+#: What the Databricks SDK reads beside the arguments of an ``oauth_m2m`` client, and does with it.
+_UNITY_CLIENT_SETTINGS = {
+    "DATABRICKS_GROUP_ID": "sign in as that group",
+    "DATABRICKS_DISCOVERY_URL": "send the saved client secret to the address found there",
+}
+
+
+def _refuse_host_login(credentials: BaseModel, credential_id: str) -> None:
+    """Refuse a saved source on a host that holds a setting its SDK would sign in with instead.
+
+    DataHub: a server that is no address, a netrc entry for the server, and for a source without a login this host's system
+    client, OAuth login or certificate. Unity ``oauth_m2m``: a group to sign in as, or another
+    address for the client secret. Glue is asked when its session is built (``glue.py``).
+    """
+    if isinstance(credentials, UnityCredentials) and credentials.auth_method == "oauth_m2m":
+        for name, what in _UNITY_CLIENT_SETTINGS.items():
+            if os.environ.get(name, "").strip():
+                raise _refused_setting(credential_id, name, what)
+    if not isinstance(credentials, DataHubCredentials):
+        return
+    if not _is_http_url(credentials.server):
+        # Whatever the login: the netrc entry below is looked up by the server's name.
+        raise CredentialNotFoundError(
+            message=(
+                f"Source {credential_id!r} is saved without the http(s) address of its server. "
+                "For '__from_env__' the DataHub SDK takes the server of this environment, and "
+                "with it a login that was not saved."
+            ),
+            suggestions=["Save the source with the address of the server, https://... ."],
+        )
+    _refuse_netrc_login(credentials, credential_id)
+    has_certificate = bool(os.environ.get(_DATAHUB_HOST_CLIENT_CERT_ENV, "").strip())
+    if credentials.auth_method != "none":
+        if has_certificate:
+            _log.warning(
+                "Source %r signs in with its token, and the DataHub SDK also presents this "
+                "host's certificate (%s).",
+                credential_id,
+                _DATAHUB_HOST_CLIENT_CERT_ENV,
+            )
+        return
+    token = "Or save the source with an access token (auth_method 'pat')."
+    if has_certificate:
+        what = "present the certificate it names"
+        raise _refused_setting(credential_id, _DATAHUB_HOST_CLIENT_CERT_ENV, what, token)
+    if os.environ.get("DATAHUB_AUTH_TYPE", "").strip():
+        raise _refused_setting(credential_id, "DATAHUB_AUTH_TYPE", "sign in with it", token)
     if all(name in os.environ for name in _DATAHUB_SYSTEM_LOGIN):
         names = " and ".join(_DATAHUB_SYSTEM_LOGIN)
         raise CredentialNotFoundError(
@@ -908,6 +1126,28 @@ def _refuse_host_login(credentials: BaseModel, credential_id: str) -> None:
                 "Or save the source with an access token (auth_method 'pat').",
             ],
         )
+
+
+def _refuse_netrc_login(credentials: DataHubCredentials, credential_id: str) -> None:
+    """``requests`` puts a netrc login for the server in the place of the token the SDK sends as
+    a header, and sends it where there is none. It is asked as the SDK's session asks it."""
+    try:
+        from requests.utils import get_netrc_auth
+    except ImportError:  # the DataHub SDK needs it, so nothing is sent without it either
+        return
+    if get_netrc_auth(credentials.server) is None:
+        return
+    raise CredentialNotFoundError(
+        message=(
+            f"Source {credential_id!r} would not sign in as it was saved: this host's netrc file "
+            "holds a login for its server, and the DataHub SDK would send that one."
+        ),
+        suggestions=[
+            "Remove the entry for this server, or the 'default' entry, from ~/.netrc (~/_netrc, or "
+            "the file NETRC names).",
+            "Or set NETRC to an empty file where this runs.",
+        ],
+    )
 
 
 def selects_host_identity(credentials: BaseModel) -> bool:
@@ -1135,6 +1375,8 @@ class CredentialResolver:
                 # The caller named the identity to use: another one is no answer.
                 raise self._no_saved_source_error(catalog_name, credential_id)
             _refuse_host_login(from_storage, credential_id)
+            if isinstance(from_storage, SourceCredentials):
+                from_storage._as_saved = True
             return from_storage
 
         # 3. Environment variables (catalog-specific, no credential_id needed).
@@ -1205,6 +1447,7 @@ class CredentialResolver:
             has_nested = "config" in non_sensitive or "secrets" in non_sensitive
             if has_nested:
                 merged.update(non_sensitive.get("config") or {})
+                _refuse_fields_beside_config(non_sensitive, credential_id)
             else:
                 # Flat shape — pull every key except shape-control keys
                 # into the merged config and treat keys whose name
@@ -1246,7 +1489,7 @@ class CredentialResolver:
                 # Adapter authors adding a new secret-bearing field
                 # whose name doesn't already match one of
                 # ``_SECRET_TOKENS`` should extend the tuple below.
-                _RESERVED = {"source_type", "credential_id", "type"}
+                _RESERVED = _ENTRY_KEYS
                 _SECRET_TOKENS = (
                     "password",
                     "passphrase",
@@ -1297,13 +1540,16 @@ class CredentialResolver:
                             "Prefer moving secrets to the OS keyring with fluid ai setup --source <catalog> --name <credential-id>.",
                         ],
                     )
+        merged.pop(_NOTE, None)
         if yaml_secret_fields:
             merged.update(yaml_secret_fields)
+        _refuse_unknown_fields(credential_type, merged, credential_id)
+        given = dict(merged)
         if secret_fields is not None:
             merged.update(secret_fields)
 
         try:
-            return credential_type.model_validate(merged)
+            credentials = credential_type.model_validate(merged)
         except Exception as exc:
             raise CatalogConfigError(
                 message=(
@@ -1318,6 +1564,8 @@ class CredentialResolver:
                 ],
                 original_error=exc,
             ) from exc
+        _refuse_unused_material(credentials, given, credential_id)
+        return credentials
 
     def _load_yaml_entry(self, credential_id: str) -> Optional[Dict[str, Any]]:
         """Read one entry from ``~/.fluid/sources.yaml``.
@@ -1627,7 +1875,8 @@ class CredentialResolver:
                 f"Or save it: fluid ai setup --source {catalog_name} --name <name>",
                 "To read with the environment variables or the cloud identity of this machine, "
                 "name no source on the command line, or save a source whose auth_method takes "
-                "them (such as adc or instance_profile).",
+                "this machine's own login (adc for Google Cloud, instance_profile for the role of "
+                "an AWS machine).",
             ],
         )
 

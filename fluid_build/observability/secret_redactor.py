@@ -44,6 +44,7 @@ import re
 import threading
 import traceback
 from bisect import bisect_left
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -87,6 +88,18 @@ _CREDENTIAL_KEY_WORDS = (
     # ``does not pass: ...``), and a word inside another one (``BYPASS``, ``COMPASS``, ``PATH``)
     # has no word boundary
     r"(?<=[A-Za-z0-9_.-])(?:pass|pat|pw|salt)"
+)
+#: The names of :func:`_wider_rules`: those, and more.
+_WIDER_KEY_WORDS = (
+    # The letter of a written line break (``\\n``) is no name before one of the short words
+    # (``pass: true``), unless the word has a capital, as a variable does (``PASS=...``).
+    _CREDENTIAL_KEY_WORDS.replace(r"(?:pass|", r"(?:(?<!\\[nrt])|(?-i:(?=[A-Z])))(?:pass|")
+    # the names of several capitalised words in a request of an AWS client: ``AccessToken``,
+    # ``RandomPassword``, ``adminUserPassword``. Not any ``...Token``: ``NextToken`` turns a page.
+    + r"|secret[_-]?binary|(?:access|refresh|rotation)[_-]?token|"
+    r"(?-i:[A-Za-z][A-Za-z0-9]{0,63}?(?:Password|Passphrase|ClientSecret|AccessToken|RefreshToken))|"
+    # a signed statement of who somebody is, which a service takes for a login
+    r"saml[_-]?(?:assertion|response)"
 )
 
 _REDACTED = "***REDACTED***"
@@ -155,6 +168,11 @@ _SENSITIVE_KEY_PARTS = (
     "privatekey",
     "routing_key",
     "routingkey",
+    # ``SAMLAssertion``, ``SAMLResponse``: a signed statement a service takes for a login
+    "saml_assertion",
+    "saml_response",
+    "samlassertion",
+    "samlresponse",
     "secret",
     "shared_access_key",
     "sharedaccesskey",
@@ -169,10 +187,11 @@ _SENSITIVE_KEY_PARTS = (
 # letter or a digit dropped): as parts they would match ``monkey``, ``primary_key`` and
 # ``signature``. ``pwd`` is the short spelling of a password; ``key`` and ``sig`` alone name the
 # secret in a signed request.
-_SENSITIVE_KEY_NAMES = frozenset({"key", "pwd", "sig"})
+# The two headers that carry a session are read the same way.
+_SENSITIVE_KEY_NAMES = frozenset({"cookie", "key", "pwd", "setcookie", "sig"})
 # Of those, the ones whose value is NOT registered as a secret literal: a bare ``key`` holds an
 # identifier as often as a secret, and every later line would have that identifier masked.
-_AMBIGUOUS_KEY_NAMES = frozenset({"key", "sig"})
+_AMBIGUOUS_KEY_NAMES = frozenset({"cookie", "key", "setcookie", "sig"})
 # Words that name a credential only as a whole word of the key (split on every character
 # that is not a letter or a digit): ``DB_PASS``, ``db-pw``, ``SALT`` and ``GITHUB_PAT`` (a personal
 # access token, as ``--github-pat`` and the ``_PAT`` credential suffix of ``protected_env`` read
@@ -484,45 +503,65 @@ _CLI_FLAG_SECRET_RE = re.compile(
     r"(?P<sep>[ \t]{1,8})"
     r"(?P<value>(?![-$<%])(?:\"(?:[^\"\\\r\n]|\\.)*\"|'[^'\r\n]*'|[^\s'\"]+))"
 )
+
+
 # A connection string's credential attribute (ODBC, ADO.NET, JDBC, an Azure Storage
 # connection string): ``Pwd=``, ``Password=``, ``AccountKey=`` ... after a ``;``, or first in
 # the string when a ``;`` ends its value. Its value is brace-quoted (MS-ODBCSTR: everything up
 # to a ``}``, which ``}}`` escapes, so a ``;`` inside belongs to the password) or runs to the
 # ``;``, a quote or the end of the line, spaces included, as a driver reads it. Keys compare in
 # any case (SQLDriverConnect).
-_CONNECTION_STRING_KEY = r"(?:[A-Za-z0-9_]{0,64}_)?(?:pwd|" + _CREDENTIAL_KEY_WORDS + r")"
+def _connection_string_key(words: str) -> str:
+    return r"(?:[A-Za-z0-9_]{0,64}_)?(?:pwd|" + words + r")"
+
+
 # A ``{`` inside a braced value is not read as part of it, so a run of unclosed braces fails at once.
 _BRACED_VALUE = r"\{(?:[^{}\r\n]|\}\}){0,2048}\}"
 # An unbraced value, spaces inside it included: an ``=`` in it only as base64 padding, and no
 # bracket, brace or comma, since a value that holds one is braced (SQLDriverConnect); ``a=1 b=2``
 # is two attributes, not one value.
 _UNBRACED_VALUE = r"[^;\r\n\"'=\s\[\]{}(),](?:[^;\r\n\"'=\[\]{}(),]|=(?=[=;\s\"']|$)){0,1023}"
+
+
 # A braced value anywhere a credential key takes one (``Pwd={a;b}}c}``): masked before the
 # assignment rules, which end a value at the ``;`` inside it.
-_CONNECTION_STRING_BRACED_RE = re.compile(
-    r"(?i)(?P<key>\b" + _CONNECTION_STRING_KEY + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
-    r"(?P<value>" + _BRACED_VALUE + r")"
-)
-_CONNECTION_STRING_SECRET_RE = re.compile(
-    r"(?i)(?P<key>(?<=;)[ \t]{0,8}" + _CONNECTION_STRING_KEY + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
-    r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r"(?=[ \t]{0,8}(?:[;\"'\r\n]|$))"
-    r"|[^;\s\"']{1,1024})"
-)
+def _braced_pattern(words: str) -> re.Pattern[str]:
+    return re.compile(
+        r"(?i)(?P<key>\b" + _connection_string_key(words) + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
+        r"(?P<value>" + _BRACED_VALUE + r")"
+    )
+
+
+def _attribute_pattern(words: str) -> re.Pattern[str]:
+    return re.compile(
+        r"(?i)(?P<key>(?<=;)[ \t]{0,8}" + _connection_string_key(words) + r")"
+        r"(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
+        r"(?P<value>" + _BRACED_VALUE + "|" + _UNBRACED_VALUE + r"(?=[ \t]{0,8}(?:[;\"'\r\n]|$))"
+        r"|[^;\s\"']{1,1024})"
+    )
+
+
 # A cheap test, made first, that a ``;`` follows within the longest value and its spaces, through
 # characters a value may hold: most starts of a long line with no ``;`` fail here at once.
 _VALUE_REACHES_SEMICOLON = r"(?=[^;\r\n\"'\[\]{}(),]{0,1032};)"
+
+
 # The unbraced value is read once, with no step back (a lookahead and a backreference, as an
 # atomic group needs Python 3.11), so a long run of ``pwd= `` with no ``;`` is read in linear time.
-_CONNECTION_STRING_FIRST_SECRET_RE = re.compile(
-    r"(?i)(?P<key>(?<![^\s\"'(=])" + _CONNECTION_STRING_KEY + r")(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
-    r"(?P<value>"
-    + _BRACED_VALUE
-    + "|(?="
-    + _VALUE_REACHES_SEMICOLON
-    + "(?P<_run>"
-    + _UNBRACED_VALUE
-    + r"))(?P=_run))(?=[ \t]{0,8};)"
-)
+def _first_attribute_pattern(words: str) -> re.Pattern[str]:
+    return re.compile(
+        r"(?i)(?P<key>(?<![^\s\"'(=])" + _connection_string_key(words) + r")"
+        r"(?P<sep>[ \t]{0,8}=[ \t]{0,8})"
+        r"(?P<value>"
+        + _BRACED_VALUE
+        + "|(?="
+        + _VALUE_REACHES_SEMICOLON
+        + "(?P<_run>"
+        + _UNBRACED_VALUE
+        + r"))(?P=_run))(?=[ \t]{0,8};)"
+    )
+
+
 # An Oracle login with no ``jdbc:oracle:`` prefix, as sqlplus and the Python drivers take it:
 # ``user/password@//host:1521/svc``, ``user/password@host:1521/svc`` or
 # ``user/password@db.example.com/svc``. As Oracle reads a login: an unquoted user starts with
@@ -607,37 +646,136 @@ _ENCODED_URL_USERINFO_RE = re.compile(
 # This regex is the secondary net for values we do NOT hold; its residual
 # truncation on such values is a known, documented limit, not an oversight.
 # Pinned by ``tests/security/test_security_regressions_round3.py``.
-def _assignment_pattern(words: str) -> "re.Pattern[str]":
+#: Where a name starts: also after a line break or a tab that a ``repr`` or a JSON string writes as
+#: ``\\n``, whose letter would otherwise be read as the name's first.
+_NAME_START = r"(?:\b|(?<=\\[nrt]))"
+
+
+#: What may stand before one of the names: ``DB_`` and, in ``dbPassword``, ``db``.
+_BEFORE_A_NAME = r"(?:[A-Za-z0-9_]{,128}_|(?-i:[a-z][a-z0-9]{0,63}(?=[A-Z])))?"
+
+
+def _assignment_pattern(words: str, *, wider: bool = False) -> "re.Pattern[str]":
     """The ``key=value`` assignment pattern for the credential key names ``words`` (an
-    alternation): the one the global layer runs with every name."""
+    alternation)."""
+    # A value that reads like a name, with a colon and a space after it, may be a key over another
+    # one (``credentials:`` over ``password: ...``) or a password (``password=GardenPassword:
+    # access denied``). Nothing tells which, so what follows it is masked with it.
+    names = (
+        r"(?:[\[{('\"]{0,8}(?:[A-Za-z0-9_.-]{0,128}[_.-]|(?-i:[a-z][a-z0-9]{0,63}(?=[A-Z])))?"
+        r"(?:pwd|" + words + r")\b['\"]?\s{0,8}[:=]\s{1,8}){0,3}"
+    )
     return re.compile(
         r"(?ix)"
-        r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_|(?-i:[a-z][a-z0-9]{0,63}(?=[A-Z])))?(?:"
-        + words
-        + r")\b)"
+        r"(?P<key>" + (_NAME_START if wider else r"\b") + _BEFORE_A_NAME + r"(?:" + words + r")\b)"
         # ``=>`` is a hash's separator in Ruby, Perl and PHP (``'Authorization' => '...'``)
         r"(?P<sep>['\"]?\s{,8}(?:=>|[:=])\s{,8})"
         r"(?P<quote>['\"]?)"
-        r"(?P<value>.{,256}?)(?P=quote)"
+        r"(?P<value>" + (names if wider else "") + r".{,256}?)(?P=quote)"
         r"(?=(?:[\s,;}\]]|$))"
     )
 
 
-_ASSIGNMENT_RE = _assignment_pattern(_CREDENTIAL_KEY_WORDS)
+#: The ``repr`` of a JSON body doubles each backslash, so an escaped quote in a password looks like
+#: the end of it. Such a value leaves this behind it, and the rest of the line goes with it once
+#: every rule for a value in quotes has run: the string around it is then masked whole first.
+_REST_OF_THE_LINE = "REDACTEDRESTOFLINE0"
+
+
 # A credential key's QUOTED value, read to its closing quote with backslash escapes inside it,
 # up to 8,192 characters on one line, and masked between its quotes: a long value (a SAS token,
 # the JSON document of a ``SecretString``) holds the delimiters and the length the rule above
 # stops at, and a JSON member stays one. It runs first; the rule above then finds the mark.
-_QUOTED_ASSIGNMENT_RE = re.compile(
-    r"(?i)(?P<key>\b(?:[A-Za-z0-9_]{,128}_|(?-i:[a-z][a-z0-9]{0,63}(?=[A-Z])))?"
-    r"(?:" + _CREDENTIAL_KEY_WORDS + r")\b)"
-    r"(?P<sep>['\"]?\s{,8}(?:=>|[:=])\s{,8})"
-    r"(?P<quote>[\"'])(?P<value>(?:(?!(?P=quote))[^\\\r\n]|\\.){0,8192})(?P=quote)"
-)
+def _quoted_pattern(words: str, *, wider: bool = False) -> re.Pattern[str]:
+    return re.compile(
+        r"(?i)(?P<key>"
+        + (_NAME_START if wider else r"\b")
+        + _BEFORE_A_NAME
+        + r"(?:"
+        + words
+        + r")\b)"
+        # ``b'...'``: a header's value in the repr of a request
+        r"(?P<sep>['\"]?\s{,8}(?:=>|[:=])\s{,8}" + (r"(?:b(?=[\"']))?" if wider else "") + r")"
+        r"(?P<quote>[\"'])(?P<value>(?:(?!(?P=quote))[^\\\r\n]|\\.){0,8192})(?P=quote)"
+    )
+
+
+def _member_pattern(words: str) -> re.Pattern[str]:
+    """``"credentials": {`` for :func:`_mask_container_members`."""
+    return re.compile(r"(?i)(\"(?:[A-Za-z0-9_]{,128}_)?(?:" + words + r")\"\s{,8}:\s{,8})[{\[]")
+
+
+#: The length from which a value with no quotes is masked whole, however long it is.
+LONG_VALUE = 200
+
+
+@functools.lru_cache(maxsize=1)
+def _long_value_re() -> re.Pattern[str]:
+    """A long value after a credential's name. The assignment rule reads 256 characters, and an
+    AWS session token, for one, is longer. In quotes it is read to a quote or a backslash, and
+    the rules for a quoted value go on from there; without quotes to what ends any value."""
+    ends = r"\s,;}\]"
+    return re.compile(
+        r"(?i)(?P<head>"
+        + _NAME_START
+        + _BEFORE_A_NAME
+        + r"(?:(?:"
+        + _WIDER_KEY_WORDS
+        + r")\b|pwd\b(?="
+        + _PWD_AND_NO_PATH
+        + r"))"
+        r"['\"]?\s{,8}(?:=>|[:=])\s{,8})"
+        rf"(?:(?P<quote>b?['\"])[^{ends}'\"\\]{{{LONG_VALUE},}}|(?!b?['\"]|[\[{{])[^{ends}]{{{LONG_VALUE},}})"
+    )
+
+
+#: After ``PWD``: a separator and no path, which would be the working directory.
+_PWD_AND_NO_PATH = r"['\"]?\s{0,8}[:=](?!\s{0,8}['\"]?(?:[/~]|\.{1,2}[/\\]|[A-Za-z]:[\\/]))"
+# Three rules for the text of a message that a client library sends or receives. Each is one pattern
+# that masks more than the value rather than look for its end, which it could get wrong: a stranger
+# may have written the text.
+
+
+@functools.lru_cache(maxsize=1)
+def _element_re() -> re.Pattern[str]:
+    """``<SecretAccessKey>...``: an element of a fixed list of names, to the next ``<`` or the end of
+    the line. With their capitals only: ``<password>`` in a text stands for a password."""
+    return re.compile(
+        r"(<[A-Za-z0-9_.:-]{0,64}(?:SecretAccessKey|SecretKey|SecretString|SecretBinary|ClientSecret"
+        r"|CredentialSecret|(?:Session|Security|Access|Refresh|Identity|Id)Token|Password|Passphrase"
+        r"|PrivateKey|ApiKey|SAMLAssertion|SAMLResponse)>)\s{0,64}[^<\r\n]+"
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def _nested_member_re() -> re.Pattern[str]:
+    """``\\"password\\": \\"...``: a member of a JSON document inside a string, to the end of the line."""
+    return re.compile(
+        r"(?i)("
+        + _NAME_START
+        + _BEFORE_A_NAME
+        + r"(?:"
+        + _WIDER_KEY_WORDS
+        + r"|pwd(?!\\{1,8}\"\s{0,8}:\s{0,8}\\{1,8}\"[/~.]))"
+        r"\\{1,8}\"\s{0,8}:\s{0,8})[^\r\n]*"
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def _cookie_re() -> re.Pattern[str]:
+    """``Cookie: name=...`` and ``Set-Cookie``, as a line, a member or a pair, to the end of the
+    line. Only before a ``name=``, so that a sentence about cookies stays."""
+    return re.compile(
+        r"(?i)(" + _NAME_START + r"(?:set-)?cookie2?(?:['\"]\s{0,4},|['\"]?\s{0,4}[:=])\s{0,4}"
+        r"(?:b?['\"])?)(?=[^\s=;'\"]{1,256}=)[^\r\n]*"
+    )
+
+
 # ``pwd=`` / ``PWD:`` as an assignment, the short name of a password, unless the value is a
 # path: ``PWD=/home/...`` in an environment dump is the working directory. Its quoted value is
-# read as :data:`_QUOTED_ASSIGNMENT_RE` reads one, first.
+# read as :func:`_quoted_pattern` reads one, first.
 _PWD_KEY = r"(?P<key>\b(?:[A-Za-z0-9_]{,128}_)?pwd\b)(?P<sep>['\"]?\s{,8}[:=]\s{,8})"
+_WIDER_PWD_KEY = _PWD_KEY.replace(r"(?P<key>\b", r"(?P<key>" + _NAME_START)
 # read past any space the separator leaves to the value, so a shorter separator cannot skip it
 _NOT_A_PATH = r"(?!\s{0,8}['\"]?(?:[/~]|\.{1,2}[/\\]|[A-Za-z]:[\\/]))"
 _QUOTED_PWD_RE = re.compile(
@@ -708,7 +846,8 @@ def _preceding_pwd_re() -> re.Pattern[str]:
 def _first_pwd_rules(rule: re.Pattern[str]) -> tuple[re.Pattern[str], ...]:
     """The two more readings of a key by ``rule``."""
     return tuple(
-        re.compile(rule.pattern.replace(_PWD_KEY, key)) for key in (_LOWER_PWD_KEY, _CAMEL_PWD_KEY)
+        re.compile(rule.pattern.replace(_WIDER_PWD_KEY, key).replace(_PWD_KEY, key))
+        for key in (_LOWER_PWD_KEY, _CAMEL_PWD_KEY)
     )
 
 
@@ -759,7 +898,7 @@ _PLACEHOLDER_RE = re.compile(
 # inspect the last ~64 characters before each placeholder so the regex stays
 # linear in the message length.
 _PRECEDING_SENSITIVE_KEY_RE = re.compile(
-    r"(?ix)\b(?:[A-Za-z0-9_]*_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\b\s*[:=]\s*$"
+    r"(?ix)\b(?:[A-Za-z0-9_]*_)?(?:" + _WIDER_KEY_WORDS + r")\b\s*[:=]\s*$"
 )
 # The C1 controls (``\x9b`` is the 8-bit CSI, ``\x9d`` the OSC). With ESC they open every
 # terminal sequence; a text holding neither takes exactly the path it always took, at the cost
@@ -1533,9 +1672,15 @@ def _mask_value(match: "re.Match[str]", mark: str) -> str:
 
 
 def _mask_quoted_value(match: "re.Match[str]", mark: str) -> str:
-    """:data:`_QUOTED_ASSIGNMENT_RE`'s match with the text between its quotes masked."""
+    """:func:`_quoted_pattern`'s match with the text between its quotes masked."""
     quote = match.group("quote")
     return f"{match.group('key')}{match.group('sep')}{quote}{mark}{quote}"
+
+
+def _mask_quoted_value_and_say_so(match: "re.Match[str]", mark: str) -> str:
+    """The same for :func:`_wider_rules`, with :data:`_REST_OF_THE_LINE` where it is needed."""
+    rest = match.group("quote") == '"' and match.group("value").endswith("\\\\")
+    return _mask_quoted_value(match, mark) + (_REST_OF_THE_LINE if rest else "")
 
 
 def _closing_quote(value: str, quote: str) -> int:
@@ -1881,8 +2026,8 @@ def _redact_secret_text(
     the global one, else :data:`KNOWN_VALUE_SENTINEL`, which holds no character an assignment
     stops at (``[REDACTED]`` holds ``]``), so a value that holds a mark is still read whole by
     the passes after it; the mark becomes the placeholder at the end. ``extras(text, mark)`` is a
-    provider logger's own pass, run after the core's (:func:`apply_layer_patterns`): a rule only
-    one logger has can only mask more there, and a new secret shape added here reaches all of
+    provider logger's own pass (:func:`apply_layer_patterns`), run at the end of each reading by
+    name (:func:`_mask_by_names`): a rule only one logger has can only mask more there, and a new secret shape added here reaches all of
     them.
     """
     mark = placeholder if placeholder == _REDACTED else KNOWN_VALUE_SENTINEL
@@ -1930,24 +2075,156 @@ def _redact_secret_text(
     # Mask the whole sasl.jaas.config value BEFORE the assignment regex (which
     # would only catch an inner ``password=`` and leave a non-standard secret).
     redacted = _JAAS_CONFIG_RE.sub(lambda m: m.group(1) + mark + m.group(3), redacted)
+    redacted = _mask_named_values(redacted, mark, extras)
+    redacted = give_spoken_names_back(mask_assigned_tails(redacted, mark), spoken)
+    return redacted if mark == placeholder else redacted.replace(mark, placeholder)
+
+
+@dataclass(frozen=True)
+class _NameRules:
+    """The rules that find a value by the name in front of it."""
+
+    braced: re.Pattern[str]
+    member: re.Pattern[str]
+    quoted: re.Pattern[str]
+    quoted_pwd: re.Pattern[str]
+    assignment: re.Pattern[str]
+    pwd_assignment: re.Pattern[str]
+    attribute: re.Pattern[str]
+    first_attribute: re.Pattern[str]
+    wider: bool
+
+
+def _name_rules(words: str, *, wider: bool = False) -> _NameRules:
+    def of_pwd(rule: re.Pattern[str]) -> re.Pattern[str]:
+        return re.compile(rule.pattern.replace(_PWD_KEY, _WIDER_PWD_KEY)) if wider else rule
+
+    return _NameRules(
+        braced=_braced_pattern(words),
+        member=_member_pattern(words),
+        quoted=_quoted_pattern(words, wider=wider),
+        quoted_pwd=of_pwd(_QUOTED_PWD_RE),
+        assignment=_assignment_pattern(words, wider=wider),
+        pwd_assignment=of_pwd(_PWD_ASSIGNMENT_RE),
+        attribute=_attribute_pattern(words),
+        first_attribute=_first_attribute_pattern(words),
+        wider=wider,
+    )
+
+
+_NAME_RULES = _name_rules(_CREDENTIAL_KEY_WORDS)
+
+
+@functools.lru_cache(maxsize=1)
+def _wider_rules() -> _NameRules:
+    """The rules for more names and longer values. Compiled at their first use."""
+    return _name_rules(_WIDER_KEY_WORDS, wider=True)
+
+
+@functools.lru_cache(maxsize=1)
+def _wider_sign_re() -> re.Pattern[str]:
+    """What a text holds that :func:`_wider_rules` read in another way than the first rules: one of
+    their names, a name behind a written line break, a name behind another one, a long value,
+    ``b'...'``, a doubled backslash or a written quote, an element, or a cookie."""
+    return re.compile(
+        r"Pass(?:word|phrase)|ClientSecret|(?i:(?:access|refresh|rotation)[_-]?token"
+        r"|secret[_-]?binary|saml[_-]?(?:assertion|response)|cookie)|\\|[bB]['\"]|<[A-Za-z_]"
+        r"|(?:=>|[:=])[\s\[{('\"]{0,16}[A-Za-z0-9_.-]{2,192}['\"]?\s{0,8}[:=]\s"
+        rf"|[^\s,;}}\]]{{{LONG_VALUE}}}"
+    )
+
+
+#: A part of every name that :func:`_wider_rules` look for, of the elements and of the cookies, and
+#: the mark one of the rules leaves for another. Read with the flag of the rules.
+_PART_OF_A_NAME_RE = re.compile(
+    r"(?i)key|secret|token|pass|auth|cred|pw|pat|salt|signature|saml|cookie|" + _REST_OF_THE_LINE
+)
+
+
+def _can_hold_a_name(text: str) -> bool:
+    """Whether the wider rules can find anything in ``text``. The counts of a nested JSON object
+    look like a name behind another one, and the first compiling of the rules takes longer than
+    all else in a command's log.
+
+    When in doubt, yes: for a letter that is not ASCII, since a rule that ignores case takes a few
+    of them for a plain one (the dotless ``i``, the long ``s``), and when the look itself fails.
+    """
+    try:
+        return not text.isascii() or _PART_OF_A_NAME_RE.search(text) is not None
+    except Exception:  # noqa: BLE001 - the rules decide then
+        return True
+
+
+def _mask_named_values(
+    text: str, mark: str, extras: Callable[[str, str], str] | None = None
+) -> str:
+    """``text`` with every value masked that stands behind a credential's name.
+
+    It is read twice, by the first rules and by the wider ones. The wider ones find more, and each
+    name more can also take the name behind it for its value (``InvalidPassword: Password=a b;``)
+    and hide it from the rule that masks that one's value to its end. No order of the rules avoids
+    that for every text. So where the wider reading shows something that the first one masks, the
+    result is ``text`` with all masked that either of them masks.
+    """
+    first = _mask_by_names(text, mark, _NAME_RULES, extras)
+    if _wider_sign_re().search(text) is None or not _can_hold_a_name(text):
+        return first
+    wider = _mask_by_names(text, mark, _wider_rules(), extras)
+    if wider == first or not _shown(wider, mark) - _shown(first, mark):
+        return wider
+    from fluid_build.observability import _terminal_text
+
+    return _terminal_text.mask_what_either_masks(text, (first, wider), mark)
+
+
+def _shown(text: str, mark: str) -> Counter[str]:
+    """The words and the signs of ``text`` outside its marks, counted. Not the quotes: a mark may
+    bring its own. A known limit: a word that the first reading masks in one place and shows in
+    another is not noticed when the wider one does it the other way round."""
+    return Counter(re.findall(r"\w+|[^\w\s\"']", text.replace(mark, " ")))
+
+
+def _mask_by_names(
+    text: str, mark: str, rules: _NameRules, extras: Callable[[str, str], str] | None
+) -> str:
+    """One reading of ``text`` for :func:`_mask_named_values`, a provider logger's own rules
+    (``extras``) included."""
+    quoted = _mask_quoted_value_and_say_so if rules.wider else _mask_quoted_value
     # A braced connection-string value before the assignment rules, which end a value at the
     # ``;`` it may hold.
-    redacted = _CONNECTION_STRING_BRACED_RE.sub(lambda m: _mask_value(m, mark), redacted)
-    redacted = _CLI_FLAG_SECRET_RE.sub(lambda m: _mask_value_after(m, "flag", mark), redacted)
-    redacted = _mask_container_members(redacted, mark)
-    redacted = _QUOTED_ASSIGNMENT_RE.sub(lambda m: _mask_quoted_value(m, mark), redacted)
-    redacted = _mask_pwd_keys(redacted, _QUOTED_PWD_RE, lambda m: _mask_quoted_value(m, mark))
-    redacted = _ASSIGNMENT_RE.sub(lambda m: _mask_assignment(m, mark), redacted)
-    redacted = _mask_pwd_keys(redacted, _PWD_ASSIGNMENT_RE, lambda m: _mask_assignment(m, mark))
+    text = rules.braced.sub(lambda m: _mask_value(m, mark), text)
+    text = _CLI_FLAG_SECRET_RE.sub(lambda m: _mask_value_after(m, "flag", mark), text)
+    text = _mask_container_members(text, mark, rules.member)
+    text = rules.quoted.sub(lambda m: quoted(m, mark), text)
+    text = _mask_pwd_keys(text, rules.quoted_pwd, lambda m: quoted(m, mark))
+    if rules.wider:
+        if _REST_OF_THE_LINE in text:
+            # Only right behind a mark: the word may stand in a stranger's text too.
+            behind = "(" + re.escape(mark) + '")' + _REST_OF_THE_LINE + r"[^\r\n]*"
+            text = re.sub(behind, r"\1", text)
+        # An AWS session token is longer than the value the assignment rule below reads. After the
+        # rules for a value in quotes, in braces and for a list, which know where theirs ends.
+        if len(text) > LONG_VALUE:
+            text = _long_value_re().sub(
+                lambda m: m.group("head") + (m.group("quote") or "") + mark, text
+            )
+    text = rules.assignment.sub(lambda m: _mask_assignment(m, mark), text)
+    text = _mask_pwd_keys(text, rules.pwd_assignment, lambda m: _mask_assignment(m, mark))
     # A connection string's unbraced attribute after them: it reads on past the space or the
     # ``,`` an assignment stops at, to the ``;`` that ends the attribute, so the rest of a
     # value they masked the start of goes too, and the quote around the string stays.
-    redacted = _CONNECTION_STRING_SECRET_RE.sub(lambda m: _mask_value(m, mark), redacted)
-    redacted = _CONNECTION_STRING_FIRST_SECRET_RE.sub(lambda m: _mask_value(m, mark), redacted)
+    text = rules.attribute.sub(lambda m: _mask_value(m, mark), text)
+    text = rules.first_attribute.sub(lambda m: _mask_value(m, mark), text)
     if extras is not None:
-        redacted = extras(redacted, mark)
-    redacted = give_spoken_names_back(mask_assigned_tails(redacted, mark), spoken)
-    return redacted if mark == placeholder else redacted.replace(mark, placeholder)
+        text = extras(text, mark)
+    if rules.wider:
+        # After every other rule, so none of these can cut a value that one of them masks whole.
+        lowered = text.lower()
+        # A new rule here also goes into tests/observability/test_wider_rules_need_a_name.py.
+        for sign, rule in (("<", _element_re), ('\\"', _nested_member_re), ("cookie", _cookie_re)):
+            if sign in lowered:
+                text = rule().sub(lambda m: m.group(1) + mark, text)
+    return text
 
 
 def _mask_login(match: "re.Match[str]", mark: str, placeholder: str) -> str:
@@ -1958,12 +2235,7 @@ def _mask_login(match: "re.Match[str]", mark: str, placeholder: str) -> str:
     return match.group(1) + mark + match.group(3)
 
 
-_CONTAINER_MEMBER_RE = re.compile(
-    r"(?i)(\"(?:[A-Za-z0-9_]{,128}_)?(?:" + _CREDENTIAL_KEY_WORDS + r")\"\s{,8}:\s{,8})[{\[]"
-)
-
-
-def _mask_container_members(text: str, mark: str) -> str:
+def _mask_container_members(text: str, mark: str, member: re.Pattern[str]) -> str:
     """``text`` with the object or array value of every credential member masked whole and
     written as a string (``{"credentials": {...}}`` becomes ``{"credentials": "<mark>"}``), read
     to its matching bracket with strings and escapes respected, up to 8,192 characters. A value
@@ -1975,7 +2247,7 @@ def _mask_container_members(text: str, mark: str) -> str:
     pieces: list[str] = []
     copied = 0
     budget = [_CONTAINER_BUDGET]
-    for match in _CONTAINER_MEMBER_RE.finditer(text):
+    for match in member.finditer(text):
         if match.start() < copied:
             continue
         if budget[0] <= 0:

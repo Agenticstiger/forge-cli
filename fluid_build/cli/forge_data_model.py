@@ -1302,6 +1302,8 @@ class _Draft(NamedTuple):
     contract: dict
     files: Dict[Path, Tuple[str, str]]
     planned: List[_existing_files.Planned]
+    #: A sentence on each table whose DDL is left out.
+    refused: List[str]
 
 
 def _reviewed(
@@ -1342,7 +1344,8 @@ def _reviewed(
     # The files looked at before the review held nothing but this run's own content, or --force
     # was given: what the user has just edited may replace them.
     before = {file.path: file.state for file in draft.planned}
-    files = _artifacts(args, output_path, logical, contract)
+    refused: List[str] = []
+    files = _artifacts(args, output_path, logical, contract, refused)
     planned = _look_at(files)
     refuse(
         planned,
@@ -1352,7 +1355,7 @@ def _reviewed(
     # Said is what became of the file that was there before the review.
     told = {path: state for path, state in before.items() if state != "unchanged"}
     planned = [file._replace(state=told.get(file.path, file.state)) for file in planned]
-    return _Draft(logical, contract, files, planned)
+    return _Draft(logical, contract, files, planned, refused)
 
 
 def _write_or_report(
@@ -1384,14 +1387,18 @@ def _write_or_report(
     if not getattr(args, "emit_model_doc", True):
         (contract.get("labels") or {}).pop("modelDoc", None)
     # Every file with its content, looked at before the first one is written.
-    files = _artifacts(args, output_path, logical, contract)
-    draft = _Draft(logical, contract, files, _look_at(files))
+    refused: List[str] = []
+    files = _artifacts(args, output_path, logical, contract, refused)
+    draft = _Draft(logical, contract, files, _look_at(files), refused)
     if getattr(args, "dry_run", False):
         _print_intent_acceptance(args, logical=logical)
         for file in draft.planned:
             cprint("[green]DRY RUN[/green]", end=" ")
             state = _existing_files.label(file.state, force)
             cprint_literal(f"Would write {files[file.path][0]} to {file.path} [{state}]")
+        for sentence in refused:
+            cprint("[green]DRY RUN[/green]", end=" ")
+            cprint_literal(f"Would write no DDL for the table {sentence}.", soft_wrap=True)
         _print_next_transformation_step(args, output_path=output_path)
         return 0
 
@@ -1407,7 +1414,7 @@ def _write_or_report(
         if reviewed is None:
             return 1
         draft = reviewed
-    logical, contract, files, planned = draft
+    logical, contract, files, planned, refused = draft
     _existing_files.write(planned, lambda file: write_text(file.path, file.text))
     try:
         archive_snapshot(
@@ -1438,7 +1445,9 @@ def _write_or_report(
         cprint(f"[green]{_existing_files.done(file.state)} {files[file.path][0]}[/green]", end=" ")
         cprint_literal(file.path)
     _print_next_transformation_step(args, output_path=output_path)
-    return 0
+    for sentence in refused:  # last, so that it is not read past
+        cprint_literal(f"No DDL was written for the table {sentence}.", soft_wrap=True)
+    return 1 if refused else 0
 
 
 def _print_intent_acceptance(args: Any, *, logical: LogicalDraft) -> None:
@@ -1550,9 +1559,10 @@ def _named_artifacts(args: Any, output_path: Path) -> List[Tuple[str, Path]]:
 
 
 def _artifacts(
-    args: Any, output_path: Path, logical: LogicalDraft, contract: dict
+    args: Any, output_path: Path, logical: LogicalDraft, contract: dict, refused: List[str]
 ) -> Dict[Path, Tuple[str, str]]:
-    """Every file the run writes: what it is called in what the command prints, and its content."""
+    """Every file the run writes: what it is called in what the command prints, and its content.
+    ``refused`` takes a sentence on each table whose DDL is left out."""
     from fluid_build.cli.forge_contract_factory import contract_text
 
     content = {
@@ -1565,11 +1575,11 @@ def _artifacts(
         for kind, path in _named_artifacts(args, output_path)
         if kind in content
     }
-    return {**files, **_auxiliary_artifacts(args, output_path, logical)}
+    return {**files, **_auxiliary_artifacts(args, output_path, logical, refused)}
 
 
 def _auxiliary_artifacts(
-    args: Any, output_path: Path, logical: LogicalDraft
+    args: Any, output_path: Path, logical: LogicalDraft, refused: List[str]
 ) -> Dict[Path, Tuple[str, str]]:
     """The files beside the model itself: the OSI document, the DDL files and the variants."""
     osi_json = (getattr(args, "osi_sidecar_format", "yaml") or "yaml") == "json"
@@ -1579,7 +1589,11 @@ def _auxiliary_artifacts(
         if kind == "OSI sidecar"
     }
     for kind, folder, emit in (
-        ("DDL file", getattr(args, "emit_ddl_dir", None), emit_ddl_files),
+        (
+            "DDL file",
+            getattr(args, "emit_ddl_dir", None),
+            partial(emit_ddl_files, refused=refused),
+        ),
         (
             "dimensional variant",
             getattr(args, "emit_dimensional_variants", None),

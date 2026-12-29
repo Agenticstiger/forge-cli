@@ -94,9 +94,10 @@ class Published:
     #: Another run sealed this identity and published it, intact, before this one: nothing was
     #: written, and the published release (other run times, other reports) stands.
     by_another_run: bool = False
-    #: With ``--release-to-require object-lock``: the retention each object carries, as
-    #: "GOVERNANCE, 1 days" (GOVERNANCE yields to ``s3:BypassGovernanceRetention``; COMPLIANCE
-    #: yields to no one until it runs out).
+    #: With ``--release-to-require object-lock``: what the objects read back carry at the least,
+    #: as "GOVERNANCE, until 2027-01-31T08:00:00Z": the weaker mode among them (GOVERNANCE yields
+    #: to ``s3:BypassGovernanceRetention``; COMPLIANCE yields to no one until it runs out) and
+    #: the earliest end.
     retention: Optional[str] = None
 
 
@@ -290,7 +291,9 @@ def publish_release(
                     raise upload._fail(f"{uri}{rel} is listed by {uri}release.json and is gone")
                 upload._locked(head, f"{uri}{rel}")
             upload.refuse_locks()
-        return Published(uri=uri, written=0, already=0, by_another_run=True, retention=upload.lock)
+        return Published(
+            uri=uri, written=0, already=0, by_another_run=True, retention=upload.weakest_lock()
+        )
     for item in files[:-1]:
         upload.put(item)
     if upload.index_there:  # this release, published before: its release.json counts too
@@ -299,7 +302,9 @@ def publish_release(
     if not upload.index_there:
         upload.put(files[-1])
         upload.refuse_locks()
-    return Published(uri=uri, written=upload.written, already=upload.already, retention=upload.lock)
+    return Published(
+        uri=uri, written=upload.written, already=upload.already, retention=upload.weakest_lock()
+    )
 
 
 @dataclass(frozen=True)
@@ -374,6 +379,24 @@ def _read_regular(path: Path) -> bytes:
         raise PublishError(f"{path} cannot be read: {exc.strerror or exc}") from None
 
 
+def _utc(moment: dt.datetime) -> str:
+    return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _store_time(head: Mapping[str, Any]) -> Optional[dt.datetime]:
+    """When the store answered, by its own clock: the ``Date`` header (RFC 9110, 6.6.1)."""
+    from email.utils import parsedate_to_datetime
+
+    answer = head.get("ResponseMetadata")
+    headers = answer.get("HTTPHeaders") if isinstance(answer, Mapping) else None
+    text = headers.get("date") if isinstance(headers, Mapping) else None
+    try:
+        when = parsedate_to_datetime(str(text)) if text else None
+    except (ValueError, OverflowError):  # no date, or one no calendar holds
+        return None
+    return when if when is None or when.tzinfo else when.replace(tzinfo=dt.timezone.utc)
+
+
 class _Upload:
     """The writes of one release, counted."""
 
@@ -390,6 +413,8 @@ class _Upload:
         #: ``--release-to-require object-lock``: the bucket's default retention ("MODE, n days"),
         #: which every object read back must carry.
         self.lock: Optional[str] = None
+        #: The lock of each object read back: (mode, retain-until date).
+        self.locks: List[Tuple[str, dt.datetime]] = []
         #: Objects whose lock has run out: (shown uri, retain-until date).
         self.expired: List[Tuple[str, Any]] = []
         #: With a minimum: objects still locked, for less than it: (shown uri, retain-until date).
@@ -506,24 +531,47 @@ class _Upload:
             or until.tzinfo is None
         ):
             raise self._fail(f"{shown} reads back with no Object Lock retention")
-        now = dt.datetime.now(dt.timezone.utc)
+        self.locks.append((str(head["ObjectLockMode"]), until))
+        now = _store_time(head)
+        if now is None:
+            raise self._fail(
+                f"--release-to-require object-lock: the answer for {shown} carries no Date, so "
+                "whether its lock has run out cannot be told by the store's clock"
+            )
         if until <= now:
             self.expired.append((shown, until))
-        elif self.lock_days is not None and until < self._reach(head, now, self.lock_days):
+        elif self.lock_days is not None and until < self._reach(head, shown, self.lock_days):
             self.short.append((shown, until))
 
-    @staticmethod
-    def _reach(head: Mapping[str, Any], now: dt.datetime, days: int) -> dt.datetime:
+    def _reach(self, head: Mapping[str, Any], shown: str, days: int) -> dt.datetime:
         """The earliest retain-until that meets a minimum of ``days``: the object's own write
         stamp (``LastModified``, the clock its bucket default was counted on, and one the local
         clock cannot skew) plus ``days``, less :data:`LOCK_SLACK_S`. An object an earlier run
         wrote meets it with the lock the default gave it, however much of that lock has run since;
         one whose lock was cut short to end before that point does not. For an object older than
-        ``days`` the point is past, so any lock that has not run out meets it. With no stamp, the
-        local clock."""
+        ``days`` the point is past, so any lock that has not run out meets it.
+
+        Raises:
+            PublishError: the store gave no stamp. The local clock would count an object
+                that was there before from now, and one it is behind for from too early.
+        """
         stamped = head.get("LastModified")
-        base = stamped if isinstance(stamped, dt.datetime) and stamped.tzinfo else now
-        return base + dt.timedelta(days=days, seconds=-LOCK_SLACK_S)
+        if not isinstance(stamped, dt.datetime) or stamped.tzinfo is None:
+            raise self._fail(
+                f"--release-to-require object-lock:{days}: the store gives no LastModified for "
+                f"{shown}, so {days} days from its write cannot be counted. Ask for object-lock "
+                "without a minimum, or publish to a store that gives it"
+            )
+        return stamped + dt.timedelta(days=days, seconds=-LOCK_SLACK_S)
+
+    def weakest_lock(self) -> Optional[str]:
+        """The weaker mode and the earliest end among the objects read back, for
+        :attr:`Published.retention`. They can be of two objects. None when no lock was asked for."""
+        if not self.locks:
+            return None
+        modes = {mode for mode, _ in self.locks}
+        mode = "GOVERNANCE" if "GOVERNANCE" in modes else "COMPLIANCE"
+        return f"{mode}, until {_utc(min(until for _, until in self.locks))}"
 
     def refuse_locks(self) -> None:
         """Refuse a run whose objects are no longer locked, or locked for under the minimum."""
@@ -540,7 +588,7 @@ class _Upload:
         raise self._fail(
             f"--release-to-require object-lock: {len(self.expired)} object(s) under {self.uri} "
             f"are no longer locked (the retention ran out, the last on "
-            f"{last.strftime('%Y-%m-%dT%H:%M:%SZ')}). Extend each version's retention "
+            f"{_utc(last)}). Extend each version's retention "
             "(aws s3api put-object-retention), or publish under a new code digest, from a new "
             "commit"
         )
@@ -554,7 +602,7 @@ class _Upload:
         raise self._fail(
             f"--release-to-require object-lock:{self.lock_days}: {len(self.short)} object(s) "
             f"under {self.uri} are locked for under {self.lock_days} days from their write (the "
-            f"earliest lock ends {earliest.strftime('%Y-%m-%dT%H:%M:%SZ')}). Extend each "
+            f"earliest lock ends {_utc(earliest)}). Extend each "
             "version's retention (aws s3api put-object-retention), raise the bucket default "
             "for new objects (aws s3api put-object-lock-configuration), or publish under a new "
             "code digest, from a new commit"

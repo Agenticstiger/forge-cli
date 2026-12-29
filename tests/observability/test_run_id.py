@@ -96,6 +96,81 @@ class TestPersisted:
         assert not (workspace / ".fluid" / RUN_ID_FILE).exists()
 
 
+_NOT_AN_ID = [
+    "../../../shed",
+    "../x",
+    "..",
+    "/shed/x",
+    ".archived",
+    "a/b",
+    "a\\b",
+    "two words",
+    "a\x1b[2J",
+    "x" * 129,
+]
+
+
+class TestWhatThePersistedFileHolds:
+    """The file comes with the checkout, so only one name is taken from it, never a path."""
+
+    @pytest.mark.parametrize("text", _NOT_AN_ID)
+    def test_text_that_is_no_id_counts_as_none(self, workspace, caplog, text):
+        named = workspace / ".fluid" / RUN_ID_FILE
+        named.parent.mkdir()
+        named.write_text(text + "\n", encoding="utf-8")
+        with caplog.at_level(logging.WARNING, logger="fluid.observability.run_id"):
+            run_id = get_or_create_run_id(workspace)
+        assert _is_generated(run_id)
+        assert caplog.text.count("run_id_not_read") == 1 and "\x1b" not in caplog.text
+        assert named.read_text(encoding="utf-8").strip() == run_id  # the next stage reads it
+        assert get_or_create_run_id(workspace) == run_id
+
+    @pytest.mark.parametrize(
+        "text",
+        ["loans-7", "8123456-2", "jenkins-loans-12", "manual__2026-12-24T10:00:00+00:00"],
+    )
+    def test_an_id_a_ci_system_wrote_is_kept(self, workspace, caplog, text):
+        named = workspace / ".fluid" / RUN_ID_FILE
+        named.parent.mkdir()
+        named.write_text(text + "\n", encoding="utf-8")
+        assert get_or_create_run_id(workspace) == text and not caplog.records
+
+    def test_a_byte_order_mark_is_not_part_of_the_id(self, workspace, caplog):
+        named = workspace / ".fluid" / RUN_ID_FILE
+        named.parent.mkdir()
+        named.write_bytes(b"\xef\xbb\xbfloans-7\r\n")
+        assert get_or_create_run_id(workspace) == "loans-7" and not caplog.records
+
+    def _enriched(self, workspace, monkeypatch, run_id):
+        """The names below ``.fluid/agents`` after an enrichment under ``$FLUID_RUN_ID``."""
+        from fluid_build.copilot.enrichment import _persist_artifacts
+
+        project = workspace / "desk"
+        project.mkdir()
+        monkeypatch.chdir(project)
+        monkeypatch.setenv(RUN_ID_ENV_VAR, run_id)
+        _persist_artifacts({"provider": "local"}, run_id=None, workspace_root=project)
+        assert [p.name for p in workspace.iterdir()] == ["desk"]
+        assert [p.name for p in project.iterdir()] in ([], [".fluid"])
+        runs = list((project / ".fluid" / "agents").glob("*"))
+        assert all((run / "enrichment" / "index.json").is_file() for run in runs)
+        return [run.name for run in runs]
+
+    @pytest.mark.parametrize("text", [*_NOT_AN_ID, "D:x"])
+    def test_the_operator_s_variable_is_any_text_but_one_folder(self, workspace, monkeypatch, text):
+        (name,) = self._enriched(workspace, monkeypatch, text)
+        assert get_or_create_run_id(workspace) == text  # as a label it stays as given
+        assert not set(name) & set("./\\: \x1b") and len(name) <= 128
+
+    def test_a_usual_id_names_its_folder_as_it_is(self, workspace, monkeypatch):
+        names = self._enriched(workspace, monkeypatch, "8123456-2")
+        assert names == ["8123456-2"]
+
+    def test_a_blank_variable_keeps_no_enrichment(self, workspace, monkeypatch):
+        names = self._enriched(workspace, monkeypatch, "   ")
+        assert names == []
+
+
 class TestClear:
     def test_clear_removes_persisted_file(self, workspace):
         rid = get_or_create_run_id(workspace)

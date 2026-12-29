@@ -8,6 +8,7 @@ not executed, rule by rule, wherever it cannot."""
 from __future__ import annotations
 
 import copy
+import os
 import types
 from pathlib import Path
 from typing import Any, Dict, List
@@ -128,6 +129,68 @@ def _invariants(report) -> Dict[str, Any]:
 
 
 # -- local DuckDB --------------------------------------------------------------------------
+
+
+_NAMES = pytest.mark.skipif(os.name == "nt", reason="Windows allows no * or ? in a name")
+
+
+@pytest.mark.parametrize("rows", ["in the declared file", "in the other one"])
+@pytest.mark.parametrize(
+    "name, other",
+    [
+        pytest.param("v[1]", "v1", id="set"),
+        pytest.param("a*", "ab", id="star", marks=_NAMES),
+        pytest.param("q?", "qq", id="one", marks=_NAMES),
+    ],
+)
+def test_a_rule_reads_the_declared_file_and_not_one_its_name_matches(
+    tmp_path: Path, name: str, other: str, rows: str
+) -> None:
+    """Both files are outputs of the contract, so both may be read."""
+    contract = garden()
+    beds, plots = contract["exposes"]
+    beds["binding"].update(format="csv", location={"path": f"{other}.csv"})
+    plots["binding"].update(format="csv", location={"path": f"{name}.csv"})
+    plots["contract"]["invariants"] = [{"id": "plot_named", "check": "plot_id <> 'none'"}]
+    del plots["semantics"]
+    bad, good = "plot_id,bed_id\nnone,b1\n", "plot_id,bed_id\np1,b1\n"
+    mine, its = (bad, good) if rows == "in the declared file" else (good, bad)
+    (tmp_path / f"{name}.csv").write_text(mine, encoding="utf-8")
+    (tmp_path / f"{other}.csv").write_text(its, encoding="utf-8")
+    rule = _invariants(_validate(tmp_path, contract))["plot_named"]
+    assert rule.passed is (mine == good)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a link needs a right most accounts lack")
+@pytest.mark.parametrize("name", ["v[1].csv", "V[1].csv"], ids=["same", "other letter case"])
+def test_a_link_at_an_escaped_name_is_not_judged(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, name: str
+) -> None:
+    outside = tmp_path_factory.mktemp("outside") / "plots.csv"
+    outside.write_text("plot_id,bed_id\nnone,b1\n", encoding="utf-8")
+    contract = garden()
+    plots = contract["exposes"][1]
+    plots["binding"].update(format="csv", location={"path": name})
+    plots["contract"]["invariants"] = [{"id": "plot_named", "check": "plot_id <> 'none'"}]
+    del plots["semantics"]
+    (tmp_path / name.lower()).write_text("plot_id,bed_id\np1,b1\n", encoding="utf-8")
+    (tmp_path / name.replace("[", "[[]")).symlink_to(outside)
+    rule = _invariants(_validate(tmp_path, contract))["plot_named"]
+    assert rule.passed or rule.actual == "not executed"
+
+
+@_NAMES
+def test_a_backslash_in_a_name_is_not_a_folder(tmp_path: Path) -> None:
+    contract = garden()
+    beds, plots = contract["exposes"]
+    beds["binding"].update(format="csv", location={"path": "b/c[1].csv"})
+    plots["binding"].update(format="csv", location={"path": "b\\c[1].csv"})
+    plots["contract"]["invariants"] = [{"id": "plot_named", "check": "plot_id <> 'none'"}]
+    del plots["semantics"]
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "c[1].csv").write_text("plot_id,bed_id\np1,b1\n", encoding="utf-8")
+    (tmp_path / "b\\c[1].csv").write_text("plot_id,bed_id\nnone,b1\n", encoding="utf-8")
+    assert not _invariants(_validate(tmp_path, contract))["plot_named"].passed
 
 
 def test_an_invariant_over_two_exposes_is_judged_and_reported_by_id(tmp_path: Path) -> None:

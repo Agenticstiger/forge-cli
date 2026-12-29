@@ -351,9 +351,10 @@ def _persist_artifacts(
     # persisted file (enrichment is out-of-loop, never first stage).
     if not run_id:
         try:
-            from fluid_build.observability.run_id import get_or_create_run_id
+            from fluid_build.observability.run_id import folder_name, get_or_create_run_id
 
             run_id = get_or_create_run_id(create_persisted_file=False)
+            run_id = folder_name(run_id) if run_id else None
         except Exception:  # noqa: BLE001 — keep going without persistence
             return
     if not run_id:

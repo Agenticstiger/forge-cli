@@ -53,12 +53,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Dict, Iterable, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from ..providers._access_grants import AWS_ACCOUNT_RE as _AWS_ACCOUNT_RE
 from ..providers._access_grants import AWS_IAM_NAMED_RE as _AWS_IAM_NAMED_RE
 from ..providers._access_grants import CANONICAL_PREFIXES as _GCP_PREFIXES
 from ..providers._access_grants import aws_principal_key, logical_key
+from ..util.env_templates import ENV_TEMPLATE_RE
 from .access import AccessGrant, _split_principal
 from .base import UnsupportedBindingError
 
@@ -72,10 +73,18 @@ _GCP_DOMAIN_MEMBER_RE = re.compile(r"domain:[A-Za-z0-9.-]+")
 
 #: An IAM principal ARN, as ``governance.lakeFormation.grants[].principal`` takes it
 #: (the schema's pattern; the rest may carry an ``{{ env.* }}`` template).
-_AWS_PRINCIPAL_RE = re.compile(r"arn:aws[a-z0-9-]*:iam::\S+")
+#: The name of a SAML provider's user or group may hold spaces.
+_AWS_PRINCIPAL_RE = re.compile(
+    r"arn:aws[a-z0-9-]*:iam::(?:\S+|[^:\s]+:saml-provider/[^:\s]+:(?:user|group)/\S(?:.*\S)?)"
+)
 
-#: An AWS Organizations organization or organizational unit, as a principal.
-_AWS_ORGANIZATION_RE = re.compile(r"arn:aws[a-z0-9-]*:organizations::\S+")
+#: A principal of one account: its account, and what it is there.
+_AWS_OF_AN_ACCOUNT_RE = re.compile(r"arn:aws[a-z0-9-]*:(?:iam|sts)::([^:]+):(\S.*)")
+#: Lake Formation's group of every IAM principal of one account.
+_AWS_ALL_OF_AN_ACCOUNT_RE = re.compile(r"(\d{12}):IAMPrincipals", re.IGNORECASE)
+
+#: A user or group that a SAML provider signs in: the provider, the kind and the name.
+_AWS_SAML_RE = re.compile(r"(arn:aws[a-z0-9-]*:iam::[^:]+:saml-provider/[^:]+):(user|group)/(.+)")
 
 #: Lake Formation's group of every IAM principal that IAM alone lets in.
 AWS_IAM_ALLOWED_PRINCIPALS = "IAM_ALLOWED_PRINCIPALS"
@@ -464,25 +473,80 @@ def resolve_principal(
 
 
 def aws_principal_account(identity: Any) -> Optional[str]:
-    """The account an IAM role or user (or a whole account) belongs to, or ``None``."""
+    """The account an AWS principal belongs to (a role, a user, the account itself, a SAML
+    provider's user or group), or ``None``. An ``{{ env.* }}`` template in its place is
+    returned as written."""
     key = aws_principal_key(identity)
-    named = _AWS_IAM_NAMED_RE.fullmatch(key)
-    if named:
-        return named.group(2)
-    return key if _AWS_ACCOUNT_RE.fullmatch(key) else None
+    if _AWS_ACCOUNT_RE.fullmatch(key):
+        return key
+    owned = _AWS_OF_AN_ACCOUNT_RE.fullmatch(key) or _AWS_ALL_OF_AN_ACCOUNT_RE.fullmatch(key)
+    return owned.group(1) if owned else None
 
 
-def aws_principal_spans(identity: Any, accounts: Iterable[str]) -> bool:
-    """Whether ``identity`` is a set of principals that may hold one in ``accounts``.
+def aws_principal_may_hold(principal: Any, identity: Any) -> bool:
+    """Whether ``principal`` is a set of principals that may hold ``identity``, another one.
 
-    ``IAM_ALLOWED_PRINCIPALS`` holds every IAM principal; a whole account holds every
-    role and user in it; an organization or organizational unit holds accounts this
-    module cannot list, so it is taken to hold them all.
+    Everything but one IAM role or user is a set. A whole account holds every role and user in
+    it, and the users and groups of its SAML providers, who sign in through one of its roles. A
+    SAML user or group may hold any role of the provider's account, since which one its people
+    sign in with is not known here, and any group of the same provider, as one person can be
+    in both; two users of a provider are two people. ``IAM_ALLOWED_PRINCIPALS`` holds every IAM
+    principal; an organization or organizational unit holds accounts this module cannot list,
+    and any other form is not known, so each is taken to hold them all.
+
+    ``fluid validate`` reads an ``{{ env.* }}`` template as written. One that leaves open what
+    the principal is, or whose account it is in, holds nothing until ``fluid apply`` resolves it.
     """
-    key = aws_principal_key(identity)
-    if key.upper() == AWS_IAM_ALLOWED_PRINCIPALS or _AWS_ORGANIZATION_RE.fullmatch(key):
+    key, held = aws_principal_key(principal), aws_principal_key(identity)
+    if key == held:
+        return False
+    templated = ENV_TEMPLATE_RE.search(key) is not None
+    if _AWS_IAM_NAMED_RE.fullmatch(ENV_TEMPLATE_RE.sub("env", key)):
+        return False
+    owned = _AWS_OF_AN_ACCOUNT_RE.fullmatch(key)
+    if templated and (owned is None or ENV_TEMPLATE_RE.match(owned.group(2))):
+        return False
+    account = aws_principal_account(key)
+    if account is None:
         return True
-    return _AWS_ACCOUNT_RE.fullmatch(key) is not None and key in set(accounts)
+    if account != aws_principal_account(held):
+        return False
+    one, other = _AWS_SAML_RE.fullmatch(key), _AWS_SAML_RE.fullmatch(held)
+    if one and other:
+        return one.group(1) == other.group(1) and "group" in (one.group(2), other.group(2))
+    return True
+
+
+#: What one principal is to another (:func:`aws_principal_relation`). ``HOLDS``: a grant to it
+#: reaches the other, whoever that is. ``MEMBER``: it belongs to the other, a whole account.
+#: ``MAY_SHARE``: one person can come in as both, which only the identity provider knows.
+HOLDS, MEMBER, MAY_SHARE = "holds", "member", "may-share"
+
+#: Two users or groups of one SAML provider, of which at least one is a group. A warning: that one
+#: group may read and another may not is an ordinary contract. ``HOLDS`` here refuses it instead.
+_TWO_OF_A_SAML_PROVIDER = MAY_SHARE
+
+
+def aws_principal_relation(principal: Any, identity: Any) -> Optional[str]:
+    """What ``principal`` is to ``identity``: ``HOLDS``, ``MEMBER``, ``MAY_SHARE`` or ``None``."""
+    key, held = aws_principal_key(principal), aws_principal_key(identity)
+    account = aws_principal_account(key)
+    one = _AWS_IAM_NAMED_RE.fullmatch(ENV_TEMPLATE_RE.sub("env", key))
+    saml = aws_principal_is_saml(key)
+    whole = held in (account, f"arn:aws:iam::{account}:root")  # the second with a template in it
+    if account is not None and whole and (one or saml):
+        return MEMBER
+    if aws_principal_may_hold(key, held):
+        return _TWO_OF_A_SAML_PROVIDER if saml and aws_principal_is_saml(held) else HOLDS
+    if one is None or account is None or account != aws_principal_account(held):
+        return None
+    # The role its people sign in with is not told apart from any other role of the account.
+    return MAY_SHARE if one.group(3) == "role" and aws_principal_is_saml(held) else None
+
+
+def aws_principal_is_saml(identity: Any) -> bool:
+    """Whether ``identity`` is a user or group of a SAML provider."""
+    return _AWS_SAML_RE.fullmatch(aws_principal_key(identity)) is not None
 
 
 def member_grant(member: str, template: AccessGrant) -> AccessGrant:
@@ -532,8 +596,13 @@ __all__ = [
     "LAKEKEEPER",
     "RESERVED_TLDS",
     "aws_principal_account",
+    "aws_principal_is_saml",
     "aws_principal_key",
-    "aws_principal_spans",
+    "aws_principal_may_hold",
+    "aws_principal_relation",
+    "HOLDS",
+    "MAY_SHARE",
+    "MEMBER",
     "gcp_grants",
     "grant_key",
     "logical_key",

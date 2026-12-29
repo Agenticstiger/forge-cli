@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+from fluid_build.copilot.agents import _sql_names
 from fluid_build.copilot.agents.base import BaseStageAgent, StageSession
 from fluid_build.copilot.agents.contract_forge_agent import ContractForgeAgent
 from fluid_build.copilot.schemas.data_model import DimensionalModel, DV2Model, JoinKeyDetail
@@ -119,13 +120,14 @@ class BuilderAgent(BaseStageAgent):
                         _source_select(
                             source,
                             columns,
+                            engine=engine,
                             distinct=True,
                         )
                         if source_backed
-                        else _empty_select(columns, source_name=source)
+                        else _empty_select(columns, engine=engine, source_name=source)
                     ),
                     outputs=[hub.hub_table_name],
-                    metadata=_placeholder(columns, source_name=source),
+                    metadata=_placeholder(columns, engine=engine, source_name=source),
                 )
             )
         for link in dv2.links:
@@ -136,12 +138,12 @@ class BuilderAgent(BaseStageAgent):
                     columns.append((join_key.column1, "varchar"))
                     columns.append((join_key.column2, "varchar"))
                 sql = (
-                    _source_join_select(link.join_keys[0], columns)
+                    _source_join_select(link.join_keys[0], columns, engine=engine)
                     if source_backed
-                    else _empty_select(columns)
+                    else _empty_select(columns, engine=engine)
                 )
             else:
-                sql = _empty_select([])
+                sql = _empty_select([], engine=engine)
             builds.append(
                 BuildSpec(
                     id=link.link_table_name,
@@ -151,7 +153,7 @@ class BuilderAgent(BaseStageAgent):
                     sql=sql,
                     depends_on=depends_on,
                     outputs=[link.link_table_name],
-                    metadata=_placeholder(columns),
+                    metadata=_placeholder(columns, engine=engine),
                 )
             )
         for satellite in dv2.satellites:
@@ -168,13 +170,13 @@ class BuilderAgent(BaseStageAgent):
                     engine=engine,
                     layer="marts",
                     sql=(
-                        _source_select(source, columns)
+                        _source_select(source, columns, engine=engine)
                         if source_backed
-                        else _empty_select(columns, source_name=source)
+                        else _empty_select(columns, engine=engine, source_name=source)
                     ),
                     depends_on=[satellite.parent_hub],
                     outputs=[satellite.satellite_table_name],
-                    metadata=_placeholder(columns, source_name=source),
+                    metadata=_placeholder(columns, engine=engine, source_name=source),
                 )
             )
         return TransformPlan(builds=builds)
@@ -184,7 +186,7 @@ class BuilderAgent(BaseStageAgent):
     ) -> TransformPlan:
         builds: List[BuildSpec] = []
         for dimension in dimensional.dimensions:
-            source_name = dimension.name.replace("dim_", "")
+            source_name = _sql_names.dimension_source(dimension.name)
             columns = [
                 (field.name, _sql_type_for_data_type(field.data_type))
                 for field in dimension.attributes
@@ -196,19 +198,16 @@ class BuilderAgent(BaseStageAgent):
                     engine=engine,
                     layer="staging",
                     sql=(
-                        _source_select(source_name, columns)
+                        _source_select(source_name, columns, engine=engine)
                         if source_backed
-                        else _empty_select(columns, source_name=source_name)
+                        else _empty_select(columns, engine=engine, source_name=source_name)
                     ),
                     outputs=[dimension.name],
-                    metadata=_placeholder(columns, source_name=source_name),
+                    metadata=_placeholder(columns, engine=engine, source_name=source_name),
                 )
             )
         for fact in dimensional.facts:
-            # Accept both the current ``fact_*`` naming and the legacy
-            # ``fct_*`` prefix so older cached models still generate the
-            # right source-table reference.
-            source_name = fact.name.removeprefix("fact_").removeprefix("fct_")
+            source_name = _sql_names.fact_source(fact.name)
             columns = [
                 (measure.name, _sql_type_for_data_type(measure.data_type))
                 for measure in fact.measures
@@ -221,13 +220,13 @@ class BuilderAgent(BaseStageAgent):
                     engine=engine,
                     layer="marts",
                     sql=(
-                        _source_select(source_name, columns)
+                        _source_select(source_name, columns, engine=engine)
                         if source_backed
-                        else _empty_select(columns, source_name=source_name)
+                        else _empty_select(columns, engine=engine, source_name=source_name)
                     ),
                     depends_on=[dimension.name for dimension in dimensional.dimensions],
                     outputs=[fact.name],
-                    metadata=_placeholder(columns, source_name=source_name),
+                    metadata=_placeholder(columns, engine=engine, source_name=source_name),
                 )
             )
         return TransformPlan(builds=builds)
@@ -247,14 +246,14 @@ class BuilderAgent(BaseStageAgent):
 
 
 def _placeholder(
-    columns: List[tuple[str, str]], *, source_name: str | None = None
+    columns: List[tuple[str, str]], *, engine: str, source_name: str | None = None
 ) -> Dict[str, Any]:
     """The metadata of a build whose SQL is, or can fall back to, :func:`_empty_select`: that text
     and its columns, for an engine that writes its own placeholder there (``engines/dbt``)."""
     about = f" of {source_name}" if source_name else ""
     return {
         "placeholder": {
-            "sql": _empty_select(columns, source_name=source_name),
+            "sql": _empty_select(columns, engine=engine, source_name=source_name),
             "columns": _columns_once(columns),
             "todo": f"Write the transformation{about}",
         }
@@ -273,13 +272,16 @@ def _columns_once(columns: List[tuple[str, str]]) -> List[tuple[str, str]]:
     return deduped or [("placeholder", "integer")]
 
 
-def _empty_select(columns: List[tuple[str, str]], *, source_name: str | None = None) -> str:
+def _empty_select(
+    columns: List[tuple[str, str]], *, engine: str, source_name: str | None = None
+) -> str:
     """Return deterministic, zero-row SQL that dbt can run without external sources."""
     select_lines = [
-        f"    cast(null as {sql_type}) as {_quote_identifier(column_name)}"
+        f"    cast(null as {sql_type}) as {_sql_names.column(column_name, engine)}"
         for column_name, sql_type in _columns_once(columns)
     ]
-    prefix = f"-- Source hint: {source_name}\n" if source_name else ""
+    hint = _sql_names.text(source_name, engine) if source_name else ""
+    prefix = f"-- Source hint: {hint}\n" if hint else ""
     return f"{prefix}select\n" + ",\n".join(select_lines) + "\nwhere false"
 
 
@@ -287,16 +289,17 @@ def _source_select(
     source_name: str,
     columns: List[tuple[str, str]],
     *,
+    engine: str,
     distinct: bool = False,
 ) -> str:
-    fallback = _empty_select(columns, source_name=source_name)
-    projection = _source_projection(columns)
+    fallback = _empty_select(columns, engine=engine, source_name=source_name)
+    projection = _source_projection(columns, engine=engine)
     if not projection:
         return fallback
     distinct_sql = " distinct" if distinct else ""
     return "\n".join(
         [
-            f"{{% set _src = source('raw', '{source_name}') %}}",
+            f"{{% set _src = source('raw', {_sql_names.source_literal(source_name)}) %}}",
             "{% if execute %}",
             "{% set _rel = adapter.get_relation(database=_src.database, schema=_src.schema, identifier=_src.identifier) %}",
             "{% else %}",
@@ -313,21 +316,21 @@ def _source_select(
     )
 
 
-def _source_join_select(join_key: JoinKeyDetail, columns: List[tuple[str, str]]) -> str:
-    fallback = _empty_select(columns)
-    left_projection = (
-        f"    l.{_quote_identifier(join_key.column1)} as {_quote_identifier(join_key.column1)}"
-    )
-    right_projection = (
-        f"    r.{_quote_identifier(join_key.column2)} as {_quote_identifier(join_key.column2)}"
-    )
+def _source_join_select(
+    join_key: JoinKeyDetail, columns: List[tuple[str, str]], *, engine: str
+) -> str:
+    fallback = _empty_select(columns, engine=engine)
+    column1 = _sql_names.column(join_key.column1.strip(), engine)
+    column2 = _sql_names.column(join_key.column2.strip(), engine)
+    left_projection = f"    l.{column1} as {column1}"
+    right_projection = f"    r.{column2} as {column2}"
     projection = left_projection
-    if join_key.column2.lower() != join_key.column1.lower():
+    if column2.lower() != column1.lower():
         projection += ",\n" + right_projection
     return "\n".join(
         [
-            f"{{% set _left_src = source('raw', '{join_key.table1}') %}}",
-            f"{{% set _right_src = source('raw', '{join_key.table2}') %}}",
+            f"{{% set _left_src = source('raw', {_sql_names.source_literal(join_key.table1)}) %}}",
+            f"{{% set _right_src = source('raw', {_sql_names.source_literal(join_key.table2)}) %}}",
             "{% if execute %}",
             "{% set _left_rel = adapter.get_relation(database=_left_src.database, schema=_left_src.schema, identifier=_left_src.identifier) %}",
             "{% set _right_rel = adapter.get_relation(database=_right_src.database, schema=_right_src.schema, identifier=_right_src.identifier) %}",
@@ -339,7 +342,7 @@ def _source_join_select(join_key: JoinKeyDetail, columns: List[tuple[str, str]])
             "select distinct",
             projection,
             "from {{ _left_src }} as l",
-            f"join {{{{ _right_src }}}} as r on l.{_quote_identifier(join_key.column1)} = r.{_quote_identifier(join_key.column2)}",
+            f"join {{{{ _right_src }}}} as r on l.{column1} = r.{column2}",
             "{% else %}",
             fallback,
             "{% endif %}",
@@ -347,7 +350,7 @@ def _source_join_select(join_key: JoinKeyDetail, columns: List[tuple[str, str]])
     )
 
 
-def _source_projection(columns: List[tuple[str, str]]) -> str:
+def _source_projection(columns: List[tuple[str, str]], *, engine: str) -> str:
     deduped: list[str] = []
     seen: set[str] = set()
     for column_name, _sql_type in columns:
@@ -355,12 +358,8 @@ def _source_projection(columns: List[tuple[str, str]]) -> str:
         if not normalized or normalized.lower() in seen:
             continue
         seen.add(normalized.lower())
-        deduped.append(f"    {_quote_identifier(normalized)}")
+        deduped.append(f"    {_sql_names.column(normalized, engine)}")
     return ",\n".join(deduped)
-
-
-def _quote_identifier(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'
 
 
 def _sql_type_for_data_type(data_type: str) -> str:

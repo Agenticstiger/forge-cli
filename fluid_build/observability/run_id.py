@@ -34,6 +34,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import stat
 from pathlib import Path
@@ -56,6 +57,11 @@ RUN_ID_FILE = "run-id.txt"
 #: only). The DAGs ``fluid generate schedule`` writes set them from Airflow's task context.
 SCHEDULER_JOB_ENV = "FLUID_SCHEDULER_JOB"
 SCHEDULER_RUN_ID_ENV = "FLUID_SCHEDULER_RUN_ID"
+
+
+#: What a persisted id looks like: one name, never a path. Wide enough for what a CI system calls
+#: a run (``8123456-2``, ``jenkins-loans-12``, ``manual__2026-12-24T10:00:00+00:00``).
+_USUAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+@=-]{0,127}\Z")
 
 
 class SchedulerRun(NamedTuple):
@@ -140,7 +146,8 @@ def _persisted_run_id(folder: str) -> Optional[str]:
 
     Read only from a regular file at ``run-id.txt``, opened without following a link there:
     state is read only from regular files inside the workspace. A file that is not UTF-8 text
-    raises, as it always did.
+    raises, as it always did. Text that is not an id (:data:`_USUAL_ID`) counts as none: the
+    file comes with the checkout, and stages name folders and reports by the id.
     """
     path = os.path.join(folder, RUN_ID_FILE)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -153,8 +160,25 @@ def _persisted_run_id(folder: str) -> Optional[str]:
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             return None
-        text = handle.read().decode("utf-8").strip()
+        text = handle.read().decode("utf-8-sig").strip()  # Windows editors write a BOM
+    if text and not _USUAL_ID.match(text):
+        LOG.warning(
+            "run_id_not_read: %s holds no run id (a letter or digit, then at most 127 of letters, "
+            "digits and . _ : + @ = -); set %s to name the run yourself",
+            path,
+            RUN_ID_ENV_VAR,
+        )
+        return None
     return text or None
+
+
+def folder_name(run_id: str) -> str:
+    """``run_id`` as the name of one folder. ``$FLUID_RUN_ID`` may be any text, and a project's
+    ``.env`` may set it: what is not a usual id, or begins like a Windows drive (``D:x``), has
+    every other character replaced."""
+    if _USUAL_ID.match(run_id) and run_id[1:2] != ":":
+        return run_id
+    return re.sub(r"[^A-Za-z0-9_-]", "_", run_id)[:128]
 
 
 def get_or_create_run_id(
@@ -268,6 +292,7 @@ def run_id_span_attribute(workspace_root: Optional[Path] = None) -> dict:
 __all__ = [
     "RUN_ID_ENV_VAR",
     "RUN_ID_FILE",
+    "folder_name",
     "get_or_create_run_id",
     "SCHEDULER_JOB_ENV",
     "SCHEDULER_RUN_ID_ENV",

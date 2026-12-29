@@ -17,6 +17,7 @@ from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
 from typing import (
+    TYPE_CHECKING,
     AbstractSet,
     Any,
     Dict,
@@ -31,6 +32,9 @@ from typing import (
 )
 
 from ._common import iter_exposes
+
+if TYPE_CHECKING:
+    from .._build_region import BuildPlace
 
 
 class EnforcementMode(Enum):
@@ -390,10 +394,11 @@ class SovereigntyValidator:
         sovereignty = contract.get("sovereignty")
         if not sovereignty:
             return True, []  # No sovereignty constraints = always valid
+        named = _named_by_builds(contract)
         return self.check_placements(
             sovereignty,
-            contract_placements(contract),
-            region_placed=region_placed_exposes(contract),
+            contract_placements(contract) + named,
+            region_placed=region_placed_exposes(contract) | {where for where, _region in named},
             snowflake_placed=region_placed_exposes(contract, frozenset({"snowflake"})),
             written=regions_as_written(contract),
         )
@@ -925,6 +930,30 @@ def contract_placements(contract: Mapping[str, Any]) -> List[Tuple[str, Optional
     return out + [(place.where, place.region) for place in client_regions(contract)]
 
 
+def build_regions(contract: Mapping[str, Any], **which: Any) -> List["BuildPlace"]:
+    """Each region a build names itself that no binding of its outputs says
+    (``_build_region.build_places``, which has ``which``), as the policy compares it. Nothing for
+    a managed Flink build: :func:`client_regions` has those."""
+    from .._build_region import build_places
+
+    bound = {
+        str(expose.get("exposeId", "unknown")): binding_region(expose.get("binding") or {})
+        for expose in iter_exposes(dict(contract))
+    }
+    return [
+        place._replace(region=_aws_region_of_client(place.region))
+        for place in build_places(contract, bound, known=_is_known_region, **which)
+    ]
+
+
+def _is_known_region(text: str) -> bool:
+    return may_show_region(_aws_region_of_client(text))
+
+
+def _named_by_builds(contract: Mapping[str, Any]) -> List[Tuple[str, Optional[str]]]:
+    return [(place.where, place.region) for place in build_regions(contract)]
+
+
 class ClientRegion(NamedTuple):
     """A region a managed Flink job writes an expose with, and what a finding calls it."""
 
@@ -1044,14 +1073,18 @@ def _shown_region(
 
 def placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
     """The part of ``contract`` a sovereignty check reads: the policy, where each expose is
-    placed, and the region a managed Flink build gives its clients. What a caller fills in from
-    the environment, and nothing beside it."""
+    placed, the region a build names itself, and the one a managed Flink build gives its clients.
+    What a caller fills in from the environment, and nothing beside it."""
+    from .._build_region import VIEW_KEY, build_views
+
     exposes = []
     for expose in iter_exposes(dict(contract)):
         binding = expose.get("binding")
         location = binding.get("location") if isinstance(binding, Mapping) else None
         placed = location if isinstance(location, Mapping) else {}
         kept = {key: placed[key] for key in ("region", "location") if key in placed}
+        if "path" in placed and not _placed_by_its_platform(binding):
+            kept["path"] = placed["path"]  # :func:`buckets_without_a_region`
         platform = binding.get("platform") if isinstance(binding, Mapping) else None
         exposes.append(
             {
@@ -1060,10 +1093,55 @@ def placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
             }
         )
     view = {"sovereignty": contract.get("sovereignty"), "exposes": exposes}
+    if contract.get("sovereignty") and contract.get("builds"):
+        view[VIEW_KEY] = build_views(contract)
     if _has_flink_parameters(contract):
         view["fluidVersion"] = contract.get("fluidVersion")
         view["builds"] = [_client_region_view(build) for build in contract["builds"]]
     return view
+
+
+def _placed_by_its_platform(binding: Any) -> bool:
+    platform = binding.get("platform") if isinstance(binding, Mapping) else None
+    return str(platform or "").lower() in REGION_PLACED_PLATFORMS
+
+
+def buckets_without_a_region(contract: Mapping[str, Any]) -> List[str]:
+    """``exposeId`` of each expose at an ``s3://`` location that names no region, on a platform
+    with none of its own (``local``). A build writes it to the bucket all the same, and the bucket
+    is in some region of AWS, unless the operator's environment names a store of their own
+    (``AWS_ENDPOINT_URL_S3``): only ``fluid apply`` can know that. :func:`contract_placements`
+    leaves such an expose out."""
+    from fluid_build.util.location_scheme import url_scheme
+
+    out: List[str] = []
+    for expose in iter_exposes(dict(contract)):
+        binding = expose.get("binding")
+        if not isinstance(binding, Mapping) or _placed_by_its_platform(binding):
+            continue
+        location = binding.get("location")
+        path = location.get("path") if isinstance(location, Mapping) else None
+        in_a_bucket = isinstance(path, str) and url_scheme(path.strip()) == "s3"
+        if in_a_bucket and binding_region(binding) is None:
+            out.append(str(expose.get("exposeId", "unknown")))
+    return out
+
+
+def unplaced_bucket_warnings(contract: Mapping[str, Any]) -> List[str]:
+    """What ``fluid validate`` and ``fluid plan`` say of :func:`buckets_without_a_region`, under
+    a policy: one message for each expose, as :func:`validate_sovereignty` words them."""
+    sovereignty = contract.get("sovereignty")
+    if not isinstance(sovereignty, Mapping) or not sovereignty:
+        return []
+    mode = sovereignty.get("enforcementMode", DEFAULT_ENFORCEMENT_MODE)
+    then = "refuses" if mode == EnforcementMode.STRICT.value else "reports"
+    return [
+        f"⚠️ [{expose_id}] The s3:// location names no region, so where its data lives cannot be "
+        f"checked against the sovereignty policy. fluid apply {then} it unless "
+        "AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL names an object store of your own"
+        "\n   💡 Set binding.location.region to the region of the bucket"
+        for expose_id in buckets_without_a_region(contract)
+    ]
 
 
 def _client_region_view(build: Any) -> Dict[str, Any]:
@@ -1113,12 +1191,19 @@ def validate_sovereignty(
     if as_written is None or not sovereignty:
         is_valid, violations = validator.validate(contract)
     else:
+        named = _named_by_builds(contract)
         is_valid, violations = validator.check_placements(
             sovereignty,
-            contract_placements(contract),
-            region_placed=region_placed_exposes(contract),
+            contract_placements(contract) + named,
+            region_placed=region_placed_exposes(contract) | {where for where, _region in named},
             snowflake_placed=region_placed_exposes(contract, frozenset({"snowflake"})),
-            written=_regions_in_the_contract(as_written),
+            written={
+                **_regions_in_the_contract(as_written),
+                **{
+                    place.where: place.region
+                    for place in build_regions(as_written, as_written=True)
+                },
+            },
             filled=True,
         )
 

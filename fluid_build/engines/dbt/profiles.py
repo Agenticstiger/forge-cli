@@ -25,6 +25,7 @@ from fluid_build._gcp_project import (
     location_of,
     tables_of_the_build,
 )
+from fluid_build.util.dbt_engine import WAREHOUSE_PLATFORMS, platform_adapter
 from fluid_build.util.dbt_jinja import inert
 
 from .project_yml import _sanitize_project_name
@@ -81,7 +82,7 @@ def generate_profiles(
         profile_name,
         output_dir=output_dir,
         schema_expr=resolve_schema_expr(
-            contract, build, platform="databricks" if platform == "databricks" else None
+            contract, build, platform=platform if platform in WAREHOUSE_PLATFORMS else None
         ),
         catalog_expr=resolve_catalog_expr(contract, build),
         project_expr=(
@@ -199,9 +200,9 @@ def resolve_schema_expr(
     ``env_var('X')`` by the same normaliser ``sources.py`` uses, so the two
     emitters agree on how contract placeholders reach dbt. Returns ``None``
     when the contract declares no schema, leaving the caller's env-var
-    fallback in place. With ``platform``, only that platform's bindings count:
+    fallback in place. With ``platform``, a warehouse, only the bindings on it count:
     a Databricks profile takes its schema from the binding it takes its catalog
-    from, not from another cloud's expose in the same contract.
+    from, and no profile takes one from another cloud's expose in the same contract.
     """
     return _declared_expr(
         contract, build, ("schema", "dataset"), ("schema", "dataset"), platform=platform
@@ -285,6 +286,15 @@ def resolve_location_expr(contract: Dict[str, Any], build: Dict[str, Any]) -> st
     return "{{ " + " or ".join([*_env_vars((DBT_LOCATION_ENV,)), *choice]) + " }}"
 
 
+def _is_on(binding: Dict[str, Any], warehouse: Optional[str]) -> bool:
+    """Whether ``binding`` may say the schema of a profile on ``warehouse``: it is there, or it
+    names no platform."""
+    platform = str(binding.get("platform") or "").strip().lower()
+    if not platform:
+        return warehouse != "databricks"  # its catalog comes from a Databricks binding only
+    return warehouse in (None, platform, platform_adapter(platform))
+
+
 def _declared_expr(
     contract: Dict[str, Any],
     build: Dict[str, Any],
@@ -301,7 +311,7 @@ def _declared_expr(
     candidates = [(resources, resource_keys)] if isinstance(resources, dict) else []
     for expose in contract.get("exposes", []) or []:
         binding = expose.get("binding") if isinstance(expose, dict) else None
-        if isinstance(binding, dict) and platform in (None, binding.get("platform")):
+        if isinstance(binding, dict) and _is_on(binding, platform):
             location = binding.get("location")
             if isinstance(location, dict):
                 candidates.append((location, location_keys))

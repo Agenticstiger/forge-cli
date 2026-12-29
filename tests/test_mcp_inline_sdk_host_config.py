@@ -46,6 +46,7 @@ from fluid_build.copilot.catalog.credentials import UnityCredentials, pin_to_own
 from tests._infrastructure.aws_endpoint_logger import AwsEndpointLogger, point_boto3_at
 from tests._infrastructure.file_read_sink import watch_opens
 from tests._infrastructure.http_auth_logger import HttpAuthLogger
+from tests._infrastructure.lookups import answer_made_up_names
 
 _ENV = "FLUID_ALLOW_METADATA_SERVICE"
 
@@ -123,6 +124,8 @@ def _isolate(mp: pytest.MonkeyPatch, home: Path) -> None:
         mp.delenv(key.lower(), raising=False)
     mp.setenv("HOME", str(home))
     mp.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
+    # The endpoints of these tests are on this machine, which an inline block may not name unlisted.
+    mp.setenv("FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST", "127.0.0.1,localhost")
     mp.chdir(home)
 
 
@@ -131,6 +134,7 @@ def home(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "home"
     path.mkdir()
     _isolate(monkeypatch, path)
+    answer_made_up_names(monkeypatch)
     monkeypatch.setattr(
         "fluid_build.copilot.catalog.credentials.SOURCES_CONFIG_DEFAULT",
         path / ".fluid" / "sources.yaml",
@@ -319,7 +323,7 @@ class TestUnityClientArguments:
         )
         assert "auth_type" not in adapter._credentials.to_connection_kwargs()
 
-    def test_saved_source_is_unchanged(self, home, monkeypatch):
+    def test_a_saved_token_names_its_auth_type(self, home, monkeypatch):
         monkeypatch.setenv("FLUID_ALLOW_PLAINTEXT_SOURCE_SECRETS", "1")
         sources = home / ".fluid" / "sources.yaml"
         sources.parent.mkdir()
@@ -334,7 +338,11 @@ class TestUnityClientArguments:
             {"source": "unity", "credentials": {"credential_id": "ws-saved"}}
         )
         kwargs = adapter._credentials.to_connection_kwargs()
-        assert kwargs == {"host": "https://ws.example.invalid", "token": _CALLER_TOKEN}
+        assert kwargs == {
+            "host": "https://ws.example.invalid",
+            "token": _CALLER_TOKEN,
+            "auth_type": "pat",  # no config file or profile is pinned: those stay the host's
+        }
 
     def test_a_caller_cannot_unpin_its_block(self, home):
         """The pin is not a field: a key in the block cannot set or clear it."""

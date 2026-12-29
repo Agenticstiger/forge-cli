@@ -543,8 +543,11 @@ def _attach_string_mysql(
 
 
 def _attach_string_sqlite(args: Dict[str, str], alias: str, *, read_only: bool = False) -> str:
+    from fluid_build.providers._duckdb_sandbox import refuse_backslash
+
     path = args["path"]
     reject_control_chars(path, "sqlite path")
+    refuse_backslash(path)
     options = _attach_options("sqlite", read_only)
     return f"ATTACH {quote_ansi_string_literal(path)} AS {alias} {options}"
 

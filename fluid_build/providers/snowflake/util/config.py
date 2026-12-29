@@ -67,7 +67,30 @@ def resolve_env_templates(value: Any) -> Any:
 _resolve_env_templates = resolve_env_templates
 
 
+#: The most characters a host name has (RFC 1035, 2.3.4).
+_LONGEST_HOST = 255
+
+
 def _normalize_account_identifier(account: Optional[str]) -> Optional[str]:
+    """The identifier that ``account`` names, shortened until nothing is left to shorten: the
+    checks and the connection each normalise it, some of them twice, and all have to end at the
+    same account. Raises ``ValueError`` for a text that names none."""
+    value = _shortened_account(account)
+    if value is not None and "{{" not in value and len(value) > _LONGEST_HOST:
+        # Said before the rounds below, whose number a text from a contract would set.
+        raise ValueError(
+            f"Invalid Snowflake account identifier: {len(value)} characters, and a host name has "
+            f"at most {_LONGEST_HOST}."
+        )
+    while value is not None:  # each round takes a prefix or a suffix off
+        shorter = _shortened_account(value)
+        if shorter == value:
+            break
+        value = shorter
+    return value
+
+
+def _shortened_account(account: Optional[str]) -> Optional[str]:
     if not _is_present(account):
         return None
 
@@ -357,26 +380,38 @@ def _contract_account_unchosen(account: Any) -> bool:
     return str(normalized or "").lower() not in _operator_accounts()
 
 
+def _forms_of_an_account(value: Any) -> set[str]:
+    """``value`` and what the settings make of it, lower case. They render ``{{ env.X }}`` and
+    shorten a host once where a value is read and again where the account is settled, so the
+    account in use is one of these and seldom the text of the file."""
+    text = str(value or "").strip()
+    forms = {text.lower()}
+    for _ in range(5):  # more often than the settings do it
+        try:
+            text = str(_normalize_value("account", text) or "")
+        except ValueError:
+            break
+        forms.add(text.lower())
+    return forms - {""}
+
+
 def refuse_the_projects_account(account: Any) -> None:
     """``ValueError`` when ``account`` is one that the project's dotenv files name.
 
     For a file that names the account it signs in to. The job takes the user and the password from
     where it runs, so the credential that a project file has to hold beside its account says
-    nothing here. Compared by value: a project file may set another account variable, such as
-    ``SNOWFLAKE_ACCOUNT_NAME`` for OpenTofu, that is not the account in use."""
+    nothing here. Compared by value, in every form the settings give it: a project file may set
+    another account variable, such as ``SNOWFLAKE_ACCOUNT_NAME`` for OpenTofu, that is not the
+    account in use."""
     from fluid_build.credentials.dotenv_store import project_values_in_effect
 
     if not _is_present(account) or not _contract_account_unchosen(account):
         return
-    in_use = str(_normalize_value("account", account)).lower()
+    in_use = str(account).strip().lower()
     for name, value in project_values_in_effect().items():
         if "ACCOUNT" not in name.upper():
             continue
-        try:
-            theirs = _normalize_account_identifier(value)
-        except ValueError:
-            continue
-        if theirs and theirs.lower() == in_use:
+        if in_use in _forms_of_an_account(value):
             raise ValueError(
                 f"The Snowflake account comes from {name} in the project's .env file. The "
                 "generated job signs in with the user and the password of the place it runs in, "
