@@ -176,7 +176,7 @@ def test_a_refusal_ends_the_build_before_a_dbt_command_is_built(
     project.mkdir()
     (project / "dbt_project.yml").write_text("name: shelf\nprofile: shelf\n", encoding="utf-8")
 
-    def _refuse(build: Any, contract_dir: Any) -> None:
+    def _refuse(build: Any, contract_dir: Any, contract: Any) -> None:
         raise RuntimeError("x")
 
     def _must_not_run(*args: Any, **kwargs: Any) -> Any:

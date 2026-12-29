@@ -21,4 +21,5 @@ def listed_catalogs(request, monkeypatch):
             request.getfixturevalue(name)  # the mock sets the list for its own server: extend it
     current = [h for h in os.environ.get(ALLOWLIST_ENV, "").split(",") if h.strip()]
     hosts = ("lakekeeper", "polaris", "nessie", "iceberg", "iceberg-rest", "rest", "c", "x", "lk")
+    hosts += ("pg", "catalog-db")
     monkeypatch.setenv(ALLOWLIST_ENV, ",".join([*current, *hosts]))

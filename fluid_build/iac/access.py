@@ -34,8 +34,9 @@ Snowflake's grants are compiled from the same ``accessPolicy`` by
 
 from __future__ import annotations
 
+import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Iterable, Mapping, Optional, Tuple
 
@@ -86,6 +87,9 @@ class AccessGrant:
     #: The grant has ``conditions`` (:func:`has_conditions`). Nothing here reads them, so an
     #: emitter that writes the grant would give the access without them: it refuses instead.
     conditional: bool = False
+    #: A digest of those ``conditions``, ``""`` for none: it tells two of them apart, and never
+    #: says what they are. They are free text, and can hold addresses.
+    conditions_digest: str = field(default="", repr=False)
 
     @property
     def scope(self) -> GrantScope:
@@ -150,6 +154,47 @@ def _normalize_permissions(raw: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _conditions_digest(conditions: Any) -> str:
+    """One digest for equal ``conditions``, whatever order their keys are written in.
+
+    A value counts with its type, as YAML also holds dates, sets and keys that are numbers. The
+    values are read from a list of open ones, not by recursion: a JSON contract nests as deep as
+    it likes, and an emitter that only wants the grant must not stop at that.
+    """
+    done: dict[int, str] = {}
+    opened: set[int] = set()
+    waiting = [conditions]
+    while waiting:
+        value = waiting[-1]
+        items = _items_of(value)
+        if id(value) not in opened:
+            opened.add(id(value))
+            inner = [x for item in items or () for x in item if id(x) not in opened]
+            if inner:
+                waiting.extend(inner)
+                continue
+        waiting.pop()
+        if items is None:
+            # In hex an integer has no longest text, which it has in decimal.
+            text = format(value, "x") if isinstance(value, int) else str(value)
+        else:
+            parts = ["=".join(done.get(id(x), "") for x in item) for item in items]
+            text = ",".join(parts if isinstance(value, (list, tuple)) else sorted(parts))
+        done[id(value)] = hashlib.sha256(
+            f"{type(value).__name__}:{text}".encode("utf-8", "surrogatepass")
+        ).hexdigest()
+    return done[id(conditions)]
+
+
+def _items_of(value: Any) -> Optional[list[Tuple[Any, ...]]]:
+    """What a mapping, a set or a list holds, or ``None`` for a single value."""
+    if isinstance(value, Mapping):
+        return list(value.items())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [(item,) for item in value]
+    return None
+
+
 def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
     """The schema-valid surface: ``accessPolicy.grants[]``."""
     policy = contract.get("accessPolicy")
@@ -169,6 +214,7 @@ def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
         # read as every expose. A string is one resource.
         raw = entry.get("resources")
         resources = grant_resources(raw)
+        conditional = has_conditions(entry)
         grants.append(
             AccessGrant(
                 principal=principal,
@@ -176,7 +222,10 @@ def _from_access_policy(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
                 permissions=_normalize_permissions(entry.get("permissions")),
                 resources=resources,
                 empty_list=isinstance(raw, list) and not raw,
-                conditional=has_conditions(entry),
+                conditional=conditional,
+                conditions_digest=(
+                    _conditions_digest(entry.get("conditions")) if conditional else ""
+                ),
             )
         )
     return tuple(grants)
@@ -229,6 +278,13 @@ def uses_legacy_policy_surface(contract: Mapping[str, Any]) -> bool:
     return isinstance((contract.get("metadata") or {}).get("policies"), Mapping)
 
 
+def access_grants_as_written(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
+    """Every access grant on the contract that has a permission, one for each entry, from both
+    surfaces: what :func:`normalize_access_grants` folds."""
+    written = _from_access_policy(contract) + _from_legacy_metadata_policies(contract)
+    return tuple(grant for grant in written if grant.permissions)
+
+
 def normalize_access_grants(contract: Mapping[str, Any]) -> Tuple[AccessGrant, ...]:
     """Every access grant on the contract, from whichever surface declares it.
 
@@ -241,9 +297,7 @@ def normalize_access_grants(contract: Mapping[str, Any]) -> Tuple[AccessGrant, .
     """
     seen: set[Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool, bool]] = set()
     out: list[AccessGrant] = []
-    for grant in _from_access_policy(contract) + _from_legacy_metadata_policies(contract):
-        if not grant.permissions:
-            continue
+    for grant in access_grants_as_written(contract):
         key = (
             grant.principal,
             grant.principal_type,

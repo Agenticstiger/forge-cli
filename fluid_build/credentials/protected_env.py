@@ -19,7 +19,7 @@ credentials, which is what they are for. They may not carry a setting that:
   ``LOCALAPPDATA``, ``ProgramData``, ``ALLUSERSPROFILE``, the temporary
   directory ``TMPDIR``/``TEMP``/``TMP``, ``FLUID_SECRETS_FILE``, ``FLUID_USER_HOME``,
   ``FLUID_HOME``,
-  ``FLUID_CONFIG``, ``FLUID_CACHE_DIR``, ``FLUID_LOG_FILE``,
+  ``FLUID_CONFIG``, ``FLUID_CACHE_DIR``, ``FLUID_LOG_FILE``, ``FLUID_LOG_WIRE``,
   ``FLUID_PRICES_JSON``, ``FLUID_STATE_BACKEND``, ``FLUID_STATE_ENCRYPTION``,
   ``FLUID_STORE_*`` locations,
   ``FLUID_AUDIT_*``, ``FLUID_ATHENA_OUTPUT_LOCATION``);
@@ -86,7 +86,7 @@ credentials, which is what they are for. They may not carry a setting that:
   ``TF_WORKSPACE``, and the SDK settings that name a credential helper
   program or an endpoint: ``AWS_CONFIG_FILE``,
   ``AWS_SHARED_CREDENTIALS_FILE``, ``KUBECONFIG``, ``CLOUDSDK_CONFIG``,
-  ``DOCKER_CONFIG``, ``DOCKER_HOST``,
+  ``DOCKER_CONFIG``, ``REGISTRY_AUTH_FILE``, ``DOCKER_HOST``,
   ``GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES``, cosign's hardware-key module
   ``COSIGN_PKCS11_MODULE_PATH`` ...), and what a shell script
   the CLI starts runs before or around its own commands: bash function
@@ -236,6 +236,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "FLUID_CONFIG_PATH",
         "FLUID_CACHE_DIR",
         "FLUID_LOG_FILE",
+        "FLUID_LOG_WIRE",  # puts what the clients receive into the log: the operator's call
         "FLUID_DIAG_OUT_DIR",
         "FLUID_PRICES_JSON",
         "FLUID_STATE_BACKEND",
@@ -561,7 +562,11 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "AWS_CSM_PORT",
         "AWS_CSM_CLIENT_ID",
         "AWS_CREDENTIAL_FILE",
+        "BOTO_CONFIG",  # the other legacy one, which botocore reads as well
         "AWS_LOGIN_CACHE_DIRECTORY",
+        # Lambda's own: there keys in the environment are the role of the function, and a saved
+        # Glue source lets them through (copilot/catalog/glue.py)
+        "AWS_LAMBDA_FUNCTION_NAME",
         # libpq service definitions can carry a host, a password and a
         # passfile: a project may neither pick one of the operator's
         # (PGSERVICE) nor supply its own (PGSERVICEFILE, PGSYSCONFDIR)
@@ -715,6 +720,7 @@ PROTECTED_ENV_KEYS: FrozenSet[str] = frozenset(
         "AWS_RESTRICT_FILE_PERMISSIONS",  # the check of who may read those files
         "KUBECONFIG",
         "DOCKER_CONFIG",
+        "REGISTRY_AUTH_FILE",  # the same kind of file: cosign reads it when there is no Docker one
         # libraries' own configuration files, and folders, that name a shared library to load by
         # its path: a plugin of Kerberos or a GSSAPI mechanism, which git's HTTP client and libpq
         # may use, an ODBC driver (unixODBC, iODBC), a SASL, MariaDB or MySQL plugin, Oracle's

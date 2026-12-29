@@ -10,7 +10,7 @@ from typing import AbstractSet, Any, Dict, List, Optional, Set
 
 from fluid_build.iac.providers.snowflake_bindings import shared_model_refusal
 from fluid_build.util import type_table
-from fluid_build.util.dbt_jinja import UnsafeDbtName, dbt_name, jinja_literal
+from fluid_build.util.dbt_jinja import UnsafeDbtName, dbt_name, dbt_text, jinja_literal
 
 from .._stages import stage_model_names
 from ..base import GenerationResult, TransformationIntent
@@ -350,9 +350,10 @@ def _generate_from_intent(
         materialization = _pinned_materialization(layer, model_name, declared_tables)
         catalog = _stage_catalog(contract, catalogs, model_name, materialization, build)
 
-        sql = _with_placeholder(sql, stage.get("placeholder"), adapter)
         # Rewrite FLUID env placeholders to dbt env_var() in AI-generated SQL.
         sql_rewritten = (model_sql(sql, f"stage {name!r}: its sql") or sql) if sql else ""
+        # After that: a name in the placeholder is text, also one that holds a $.
+        sql_rewritten = _with_placeholder(sql_rewritten, stage.get("placeholder"), adapter)
         if not sql_rewritten:
             dbt_name(name, "stages[].name")  # the comment below writes it
         content = (
@@ -379,7 +380,7 @@ def _with_placeholder(sql: str, given: Optional[Dict[str, Any]], adapter: Option
     if not sql or not given or given["sql"] not in sql:
         return sql
     try:
-        todo = dbt_name(given["todo"], "source table")
+        todo = dbt_text(given["todo"], "source table")
     except UnsafeDbtName:  # a comment dbt would run, or that ends early
         todo = "Write the transformation"
     columns = [
@@ -432,7 +433,7 @@ _QUOTE_CLOSERS = re.compile(r"[\"`\[\]]")
 def _column_sql(value: Any, what: str) -> str:
     """A column for the SELECT list: as written when it is one plain identifier, else through the
     adapter's own quoting, so a ``;`` or a ``)`` in a name cannot end the select."""
-    text = dbt_name(value, what)
+    text = dbt_text(value, what)
     return text if _PLAIN_COLUMN.fullmatch(text) else _quoted_column(text, what)
 
 
@@ -472,8 +473,8 @@ def _layer_materialization(layer: str) -> str:
 
 
 def _pinned_materialization(layer: str, model_name: str, declared_tables: Set[str]) -> str:
-    """The layer's materialization, except a table for a model that builds a declared Snowflake
-    table (:func:`_declared_table_models`), whatever its stage name reads as."""
+    """The layer's materialization, except a table for a model that builds a declared table
+    (:func:`_declared_table_models`), whatever its stage name reads as."""
     materialization = _layer_materialization(layer)
     if materialization == "view" and model_name.upper() in declared_tables:
         return "table"
@@ -485,8 +486,20 @@ def _declared_table_models(contract: Dict[str, Any], build: Optional[Dict[str, A
     Snowflake expose's binding declares and the build writes: the expose's id (schema.yml pins
     that model) and the table's name (a modelling layout's model named after it). Such a model is
     pinned to the declared table, so it is built as a table: as a view, dbt would drop the
-    declared table, with its grants and policies, to put the view in its place."""
-    if build is None or _types.adapter_for_build(build, contract) != "snowflake":
+    declared table, with its grants and policies, to put the view in its place. The same for a
+    BigQuery table with row access policies or policy tags."""
+    adapter = _types.adapter_for_build(build, contract) if build is not None else None
+    if build is not None and adapter == "bigquery":
+        from fluid_build.iac.providers.gcp import bigquery_table_name
+
+        from ._own_place import governed_bigquery_models
+
+        return {
+            str(name).upper()
+            for expose_id, expose in governed_bigquery_models(contract, build)
+            for name in (expose_id, bigquery_table_name(expose))
+        }
+    if build is None or adapter != "snowflake":
         return set()
     from fluid_build.iac.providers.snowflake_bindings import unquoted_name_problem
     from fluid_build.iac.providers.snowflake_platform import declared_snowflake_table

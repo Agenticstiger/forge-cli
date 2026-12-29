@@ -225,6 +225,9 @@ class EngineDriver(ABC):
     #: of the column types. The server sets it to the timeout of its queries.
     statement_timeout_seconds: Optional[float] = None
 
+    #: The folder of the served contract, when the server knows its file. The server sets it.
+    contract_dir: Optional["Path"] = None
+
     def __init__(
         self,
         *,

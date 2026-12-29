@@ -31,7 +31,7 @@ from fluid_build.providers._iceberg_catalog import resolve_iceberg_catalog
 from fluid_build.secrets.policy import ALLOWLIST_ENV as SECRET_REF_ALLOWLIST
 from fluid_build.util.env_templates import EnvTemplateError
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 _VAR = "FW2_LAKE_ENV"
 _FULL = "{{ env.%s }}" % _VAR

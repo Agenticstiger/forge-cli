@@ -146,6 +146,14 @@ class TestHttpxPinning:
         assert request.headers["Host"] == "example.com"
         assert request.extensions["sni_hostname"] == "example.com"
 
+    @pytest.mark.parametrize(
+        "port, host", [("", "[2606:4700::1]"), (":8080", "[2606:4700::1]:8080")]
+    )
+    def test_an_ipv6_address_keeps_its_brackets_in_the_host_header(self, port, host):
+        request = httpx.Request("GET", f"http://[2606:4700::1]{port}/x")
+        _pin_httpx_request_to_safe_ip(request)
+        assert request.headers["Host"] == host
+
     def test_hook_blocks_imds_request(self) -> None:
         request = httpx.Request("GET", "https://attacker.example/x")
 

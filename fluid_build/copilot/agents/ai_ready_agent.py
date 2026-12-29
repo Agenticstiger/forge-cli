@@ -62,7 +62,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Set
 
 from fluid_build.copilot.pii import classify_contract_schemas
-from fluid_build.policy.column_selection import ColumnSelectionError, restricted_columns
+from fluid_build.policy.column_selection import ColumnSelectionError
+from fluid_build.policy.shared_table import restricted_on_table
 
 LOG = logging.getLogger("fluid.copilot.ai_ready")
 
@@ -281,14 +282,18 @@ def _looks_like_identifier(col: Dict[str, Any]) -> bool:
     return bool(_ID_NAME_RE.search(str(col.get("name") or "").strip().lower()))
 
 
-def _never_embedded(expose: Dict[str, Any], schema: List[Dict[str, Any]]) -> Set[str]:
-    """The columns, in one case, that a restriction or a masking rule names. All of them when a
-    rule's columns cannot be told."""
+def _never_embedded(expose: Dict[str, Any], exposes: List[Any]) -> Set[str]:
+    """The columns, in one case, that a restriction or a masking rule names, of this expose or of
+    another one of ``exposes`` on its table. All of them when a rule's columns cannot be told."""
     try:
-        names = set(restricted_columns(expose))
+        names = set(restricted_on_table(expose, exposes))
     except ColumnSelectionError as exc:
         LOG.debug("ai_ready: no column is labelled for embedding: %s", exc)
-        names = {str(col.get("name") or "").strip() for col in schema if isinstance(col, dict)}
+        names = {
+            str(col.get("name") or "").strip()
+            for col in _schema_of(expose)
+            if isinstance(col, dict)
+        }
     return {name.strip().casefold() for name in names}
 
 
@@ -398,16 +403,18 @@ def enforce_ai_ready(
     if not isinstance(exposes, list):
         exposes = []
 
-    # 2) Per-port agentPolicy + embedding hints + description scan.
-    for expose in exposes:
+    # 2) Per-port agentPolicy + embedding hints + description scan. The rules of every port are
+    # read before a policy is filled in, which replaces one that cannot be read.
+    never = [
+        _never_embedded(each, exposes) if isinstance(each, dict) else set() for each in exposes
+    ]
+    for expose, withheld in zip(exposes, never, strict=True):
         if not isinstance(expose, dict):
             continue
         expose_id = str(expose.get("exposeId") or expose.get("id") or expose.get("name") or "port")
         schema = _schema_of(expose)
 
         sensitive = _expose_is_sensitive(expose)
-        # Before the policy is filled in, which replaces one that cannot be read.
-        withheld = _never_embedded(expose, schema)
         _enforce_agent_policy(expose, sensitive=sensitive, allowed_models=report.allowed_models)
         _annotate_embeddable(expose_id, schema, report, withheld)
         _scan_descriptions(expose_id, expose, schema, report)

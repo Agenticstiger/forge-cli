@@ -560,7 +560,7 @@ class TestGlobalRedactionSymmetryGaps:
 
     # -- Gap 1: bare ``passphrase=<value>`` assignment ---------------------
     def test_bare_passphrase_assignment_masked(self):
-        # Previously leaked: ``passphrase`` was absent from _ASSIGNMENT_RE.
+        # Previously leaked: ``passphrase`` was no name of the assignment rule.
         out = _redact_global("passphrase=SuperSecret123")
         assert "SuperSecret123" not in out
         assert "passphrase" in out  # key name preserved

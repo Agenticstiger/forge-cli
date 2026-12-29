@@ -2010,6 +2010,7 @@ def _check_pushed_settings(
         return
     _check_storage_hosts(head, runtime, targets, errors, warnings)
     _check_catalog_sign_in(head, runtime, targets, errors, warnings)
+    _check_driver_settings(head, runtime, errors)
     if raw_catalog_auth(sink) is None:  # its own check lists the catalog's host
         _check_catalog_hosts(head, runtime, targets, sink, errors, warnings)
     if runtime.engine == "kafka-connect":
@@ -2024,8 +2025,8 @@ def _check_catalog_hosts(
     errors: List[str],
     warnings: List[str],
 ) -> None:
-    """The operator lists the host of a REST, Nessie or Hive catalog, also without
-    ``sink.catalogAuth`` (:func:`_check_named_hosts`)."""
+    """The operator lists the host of a REST, Nessie, Hive or JDBC catalog, and of an endpoint for
+    Glue or DynamoDB, also without ``sink.catalogAuth`` (:func:`_check_named_hosts`)."""
     prefix = _property_prefix(runtime).lower()
     keys = {f"{prefix}uri", f"{prefix}nessie.uri"}  # Nessie reads its own key before ``uri``
     keys.add(
@@ -2041,20 +2042,38 @@ def _check_catalog_hosts(
         binding = target.get("binding") or {}
         location = binding.get("location")
         kind = catalog_kind_info(iceberg_catalog_kind(binding, sink)).runtime_type
-        if isinstance(location, Mapping) and (any_kind or kind in ("rest", "nessie", "hive")):
+        if isinstance(location, Mapping) and (
+            any_kind or kind in ("rest", "nessie", "hive", "jdbc")
+        ):
             written.append(("binding.location.uri", str(location.get("uri") or "").strip()))
     named: List[Tuple[str, str]] = []
     for field, value in written:
+        if not value:
+            continue
+        hosts = _jdbc_hosts(value)
+        if hosts is not None:
+            named.extend((field, f"https://{host}") for host in hosts)
+            continue
         entries = value.split(",")  # Hive's client takes several, with any scheme
-        if re.match(r"(?i)https?://", value):
+        web = bool(re.match(r"(?i)https?://", value))
+        if web:
             named.append((field, value))  # whole: a comma may stand before an ``@``
             del entries[0]
-        elif re.match(r"(?i)jdbc:(?!//)", value):
-            del entries[0]
+        read = True
         for entry in entries:
-            metastore = re.match(r"\s*[\w+.-]+://([^/?#]*)", entry)
+            metastore = _CATALOG_ENTRY_RE.match(entry)
             if metastore:
                 named.append((field, f"https://{metastore.group(1).strip()}"))
+            elif entry.strip():
+                read = web  # there a comma belongs to the URL
+        if not read and not _waits_on_a_template(value):
+            errors.append(f"{head}: {field} is an address {_ADDRESS_FORMS.format(prefix)}")
+    endpoints = {f"{prefix}{service}.endpoint" for service in ("glue", "dynamodb")}
+    named.extend(
+        (field, value)
+        for field, key, value in settings
+        if key in endpoints and not _AWS_CATALOG_RE.fullmatch(value)
+    )
     _check_named_hosts(
         head,
         "catalog",
@@ -2064,6 +2083,74 @@ def _check_catalog_hosts(
         warnings,
         known_hosts=_CATALOG_HOSTS,
     )
+
+
+#: One address of a catalog that is no JDBC address: a plain scheme and an authority. Whatever is
+#: neither this nor a JDBC address below is refused, and not looked at for what it may be: a driver
+#: can take ``jdbc%3A`` for ``jdbc:``.
+_CATALOG_ENTRY_RE = re.compile(r"\s*[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)")
+#: The JDBC addresses that are read: a driver, its plain hosts and a database. A driver takes many
+#: more forms, each with its own way to name a host, so every other one is refused.
+_JDBC_HOST = r"(?:\[[0-9A-Fa-f:.]+\]|[0-9A-Za-z._-]+)(?::[0-9]+)?"
+_JDBC_RE = re.compile(
+    rf"jdbc:(?:postgresql|mysql|mariadb)://({_JDBC_HOST}(?:,{_JDBC_HOST})*)/[\w.-]*"
+)
+#: A database of SQLite in memory or in a plain file: no parameter, no network path, also not one
+#: that ``%`` hides, and no ``:resource:``, which the driver may load from a URL.
+_JDBC_SQLITE_RE = re.compile(
+    r"jdbc:sqlite:(?::memory:|(?:file:)?(?:[A-Za-z]:(?=/))?(?!//)[^:?%\\$\x00-\x1f]*)"
+)
+_ADDRESS_FORMS = (
+    "of a form that is not read here (it is not shown), so the hosts it leads to cannot be "
+    "checked. A JDBC address is read with the driver (postgresql, mysql or mariadb), plain hosts "
+    "and a database, such as jdbc:postgresql://catalog-db:5432/iceberg, with no user and no "
+    "parameter, or as jdbc:sqlite: with a plain file path; the driver's settings go into "
+    "{}jdbc.<name>. Another catalog is read as scheme://host:port. With another driver, configure "
+    "the connector outside the contract"
+)
+#: What a contract may set of the driver, to which Iceberg hands every ``jdbc.*`` setting
+#: (``JdbcClientPool``): the sign-in, TLS, timeouts and the schema, and Iceberg's own settings.
+#: Drivers have settings that lead the connection elsewhere or load code, so another is refused.
+#: Spelled as the drivers do, since some read a name in its own spelling only.
+_DRIVER_SETTINGS = (
+    *("user", "password", "ssl", "sslmode", "sslMode", "sslrootcert"),
+    *("useSSL", "requireSSL", "verifyServerCertificate"),
+    *("connectTimeout", "socketTimeout", "loginTimeout", "tcpKeepAlive"),
+    *("currentSchema", "ApplicationName"),
+    *("schema-version", "strict-mode", "init-catalog-tables"),
+)
+_KNOWN_DRIVER_SETTINGS = frozenset(name.lower() for name in _DRIVER_SETTINGS)
+#: Glue and DynamoDB themselves. Other names of that cloud can be anybody's: a bucket, a load
+#: balancer.
+_AWS_CATALOG_RE = re.compile(
+    r"https://(?:glue|dynamodb)(?:-fips)?\.[a-z]{2,}(?:-[a-z]+)+-[0-9]+"
+    r"\.(?:amazonaws\.com(?:\.cn)?|api\.aws)(?::443)?/?"
+)
+
+
+def _jdbc_hosts(address: str) -> Optional[List[str]]:
+    """The hosts that a JDBC address names, or ``None`` for text that is none, or none that is
+    read. Under ``fluid validate`` the database may still be a template."""
+    if _waits_on_a_template(address):
+        start, slash, database = address.rpartition("/")
+        address = f"{start}{slash}{ENV_PLACEHOLDER_RE.sub('x', database)}"
+    if _JDBC_SQLITE_RE.fullmatch(address):
+        return []
+    match = _JDBC_RE.fullmatch(address)
+    return match.group(1).split(",") if match else None
+
+
+def _check_driver_settings(head: str, runtime: IcebergSinkPlan, errors: List[str]) -> None:
+    """Only known settings go to the driver of a JDBC catalog. HARD: no entry clears another."""
+    prefix = f"{_property_prefix(runtime).lower()}jdbc."
+    for field, key, _value in _override_settings(runtime):
+        if key.startswith(prefix) and key[len(prefix) :] not in _KNOWN_DRIVER_SETTINGS:
+            errors.append(
+                f"{head}: {field} is a setting of the JDBC driver that a contract may not set: "
+                "such a setting can lead the connection to another host or load code (its value "
+                f"is not shown). Accepted are {', '.join(_DRIVER_SETTINGS)}. If the "
+                "catalog needs another, configure the connector outside the contract"
+            )
 
 
 #: Google's and Microsoft's own Iceberg REST catalogs, which need no entry.

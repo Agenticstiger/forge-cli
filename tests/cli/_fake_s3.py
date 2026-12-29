@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -66,6 +67,11 @@ class FakeS3:
         #: the real time, unless a test fixes it.
         self.clock: Optional[datetime] = None
         self.modified: Dict[Tuple[str, str], datetime] = {}
+        self.modes: Dict[str, str] = {}  # a key's lock mode, where it is not the default's
+        #: The store's own time, the ``Date`` header of an answer: the real time, unless a test
+        #: fixes it. ``dated`` False: an answer without the header.
+        self.store_time: Optional[datetime] = None
+        self.dated = True
 
     def __call__(self, service: str, region: Optional[str]) -> "FakeS3":
         assert service == "s3"
@@ -129,7 +135,11 @@ class FakeS3:
         head: Dict[str, Any] = {
             "ContentLength": len(self.objects[(Bucket, Key)]),
             "LastModified": modified,
+            "ResponseMetadata": {"HTTPHeaders": {}},
         }
+        if self.dated:
+            date = format_datetime(self.store_time or datetime.now(timezone.utc), usegmt=True)
+            head["ResponseMetadata"]["HTTPHeaders"]["date"] = date
         checksum = self.checksums[(Bucket, Key)]
         if Key in self.misreport:
             checksum = b64(b"other")
@@ -141,6 +151,8 @@ class FakeS3:
             until = modified + timedelta(days=days)
             head.update(ObjectLockMode=self.retention[0], ObjectLockRetainUntilDate=until)
             head.update(self.head_lock)
+            if Key in self.modes:
+                head["ObjectLockMode"] = self.modes[Key]
             if Key in self.locks:
                 head["ObjectLockRetainUntilDate"] = self.locks[Key]
         return head

@@ -48,15 +48,6 @@ _RESERVED = frozenset(
 )
 
 
-_CONFIG = re.compile(r"\{\{-?\s*config\s*\((.*?)\)\s*-?\}\}", re.DOTALL)
-_PLACE_KEY = re.compile(r"\b(?:alias|schema|database|project|dataset)\b['\"]?\s*[=:]")
-
-
-def names_its_place(sql: str) -> bool:
-    """Whether a model's SQL says itself which table, dataset or project it builds."""
-    return any(_PLACE_KEY.search(config) for config in _CONFIG.findall(sql))
-
-
 def needs_quotes(name: str) -> bool:
     return not _PLAIN_NAME.fullmatch(name) or name.lower() in _RESERVED
 

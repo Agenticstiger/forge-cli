@@ -103,6 +103,10 @@ _NO_LIVE_VALIDATION = {
 }
 
 LOG = logging.getLogger("fluid.cli.contract_validation")
+
+_KEPT_BY_REDSHIFT = (
+    "Table not checked: Redshift Serverless keeps it, and the AWS validation provider reads Glue"
+)
 COMMAND = "contract-validation"
 
 
@@ -1161,6 +1165,7 @@ class ContractValidator:
         comparison that could not run is a failed rule, not a pass.
         """
         missing_table = any(i.category == "missing_resource" for i in resource_issues)
+        in_redshift = any(i.message == _KEPT_BY_REDSHIFT for i in resource_issues)
         # A schema --cache supplied can predate a change to the table: the outcome says so.
         cached = [i for i in resource_issues if i.category == "cache"]
         from_cache = (
@@ -1182,6 +1187,13 @@ class ContractValidator:
             if missing_table:
                 passed, actual = False, "table does not exist"
                 message = f"Rule '{rule_id}': the table does not exist, so no column could conform"
+            elif in_redshift:
+                passed, actual = False, "not executed"
+                message = (
+                    f"Rule '{rule_id}' is a schema rule, but the table is in Redshift Serverless "
+                    "and forge-cli does not read its columns there, so it was not checked. Set "
+                    "severity: warn on the rule, or take it out of this expose"
+                )
             elif not compared:
                 passed, actual = False, "not executed"
                 message = (
@@ -1446,7 +1458,9 @@ class ContractValidator:
             named = {k: location.get(k) or legacy.get(k) for k in ("project", "dataset", "table")}
             props = {key: value for key, value in named.items() if value}
             return self._validate_bigquery_resource(expose, path, props)
-        elif self.provider_name == "aws" and self._iceberg_outside_glue(expose, path):
+        elif self.provider_name == "aws" and (
+            self._iceberg_outside_glue(expose, path) or self._kept_by_redshift(expose, path)
+        ):
             return False
         elif self.provider_name == "local" and _report_iceberg_written_elsewhere(
             self.report, self.contract, expose, path
@@ -1639,6 +1653,21 @@ class ContractValidator:
             f"Table not checked: it lives in Iceberg catalog "
             f"'{binding_catalog_kind(binding)}', not AWS Glue, and the AWS "
             "validation provider reads Glue",
+            path,
+        )
+        return True
+
+    def _kept_by_redshift(self, expose: Dict[str, Any], path: str) -> bool:
+        """Report a table that Redshift Serverless keeps as not checked: ``fluid apply`` creates
+        no Glue table for it, and Glue is what the AWS provider reads."""
+        from fluid_build.iac.providers.aws_redshift import keeps_table
+
+        if not keeps_table(self.contract or {}, expose):
+            return False
+        self.report.add_issue(
+            "info",
+            "binding",
+            _KEPT_BY_REDSHIFT,
             path,
         )
         return True

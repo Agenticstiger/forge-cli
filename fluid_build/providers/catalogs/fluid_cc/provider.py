@@ -21,7 +21,8 @@ import hashlib
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import asdict
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -31,9 +32,11 @@ from fluid_build.errors import ConfigurationError
 from fluid_build.iac.provider_match import is_cloud
 from fluid_build.iac.providers.databricks_auth import HOST_ENV as DATABRICKS_HOST_ENV
 from fluid_build.iac.providers.databricks_auth import is_acceptable_host, normalize_host
+from fluid_build.util.masked_values import mask_published
 
 from ...common import CircuitBreaker, get_auth_headers, metrics_collector
 from ..base import PUBLIC_CLASSIFICATION, BaseCatalogProvider, CatalogAsset, PublishResult
+from .sent_contract import Withheld, fields_without_logins, without_logins
 
 #: Header the Command Center reads the caller's organization from. Its asset
 #: create route refuses a request without it (400), because an asset belongs to
@@ -79,6 +82,10 @@ _FLUID_VERSION_MAX = 20
 #: Headers a dry run prints with their value. Every other header (the API key,
 #: an ``Authorization`` value) is printed as present, never as its value.
 _SHOWN_HEADERS = frozenset({"Content-Type", "Accept", ORG_HEADER})
+
+
+#: What :meth:`FluidCommandCenterProvider._say_what_is_withheld` has said in this process.
+_SAID: Set[Tuple[str, str]] = set()
 
 
 class CommandCenterOrganizationError(ConfigurationError):
@@ -605,10 +612,13 @@ class FluidCommandCenterProvider(BaseCatalogProvider):
         except CommandCenterOrganizationError as e:
             return self._organization_failure(asset, e)
 
+        withheld = self._say_what_is_withheld(asset)
+
         # Retry with exponential backoff
         for attempt in range(self.max_retries):
             try:
                 result = await self.circuit_breaker.call(self._publish_impl, asset)
+                result.details.update(withheld)
 
                 latency = time.time() - start_time
                 metrics_collector.record_publish_success(self.name, latency)
@@ -691,6 +701,29 @@ class FluidCommandCenterProvider(BaseCatalogProvider):
         )
         return None
 
+    def _sent_contract(self, asset: CatalogAsset) -> Tuple[Optional[str], Withheld]:
+        """The contract text this provider sends for ``asset``, and what was left out of it: a
+        login is never sent (:mod:`.sent_contract`)."""
+        withheld = Withheld()
+        contract = _parse_contract(asset.contract_yaml)
+        if not contract:
+            return mask_published(asset.contract_yaml), withheld
+        sent = without_logins(contract, withheld)
+        if sent is contract:
+            return asset.contract_yaml, withheld
+        return yaml.safe_dump(sent, sort_keys=False), withheld
+
+    def _say_what_is_withheld(self, asset: CatalogAsset) -> Dict[str, Any]:
+        """One warning when a login of the contract is not sent, and the entry of ``details``."""
+        withheld = self._sent_contract(asset)[1]
+        if not withheld:
+            return {}
+        said = (asset.id, withheld.message())
+        if said not in _SAID:  # a build registers its product once per expose
+            _SAID.add(said)
+            self.logger.warning("%s: %s", *said)
+        return {"withheld": asdict(withheld)}
+
     def _asset_body(self, asset: CatalogAsset) -> Dict[str, Any]:
         """The ``POST`` / ``PATCH /api/v1/assets`` body for ``asset``.
 
@@ -740,8 +773,11 @@ class FluidCommandCenterProvider(BaseCatalogProvider):
             "is_public": asset.classification == PUBLIC_CLASSIFICATION,
             "metadata": metadata,
         }
+        kept = {k: metadata[k] for k in ("fluid_contract_id", "workspace_host") if k in metadata}
+        body = fields_without_logins(body, _parse_contract(asset.contract_yaml))
+        body["metadata"] = {**body["metadata"], **kept}
         if asset.contract_yaml:
-            body["contract_yaml"] = asset.contract_yaml
+            body["contract_yaml"] = self._sent_contract(asset)[0]
         return body
 
     def _contract_sync_body(
@@ -766,7 +802,7 @@ class FluidCommandCenterProvider(BaseCatalogProvider):
             )
         body: Dict[str, Any] = {
             "asset_id": asset_id,
-            "contract_yaml": asset.contract_yaml,
+            "contract_yaml": self._sent_contract(asset)[0],
             "fluid_version": fluid_version,
         }
         for key in _SYNC_PROVENANCE_KEYS:
@@ -981,6 +1017,7 @@ class FluidCommandCenterProvider(BaseCatalogProvider):
                 "body": body,
             },
             "contract_sync": contract_sync,
+            **self._say_what_is_withheld(asset),
             "lineage": {"declared_in": declared_in, "edges": edges},
             "summary": (
                 f"dry run: {verb} /api/v1/assets with is_public="

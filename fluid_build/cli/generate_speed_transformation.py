@@ -216,6 +216,8 @@ def run(args: Any, logger: logging.Logger) -> int:
         selected_builds = _drop_externally_run_builds(selected_builds)
         if not selected_builds:
             return 0
+        if logical_model is not None:
+            _refuse_model_names(logical_model, contract, [b for _, b in selected_builds])
         if getattr(args, "all_builds", False):
             results = _generate_all_builds(
                 args,
@@ -561,6 +563,45 @@ def _drop_externally_run_builds(
     return kept
 
 
+def _engine_name(build: Dict[str, Any]) -> str:
+    """The engine that generates ``build``."""
+    from fluid_build.engines import has_engine
+    from fluid_build.util.contract import get_build_engine
+    from fluid_build.util.dbt_engine import is_dbt_engine
+
+    name = get_build_engine(build) or "dbt"
+    # Every dbt-<adapter> generates through the dbt engine, which reads the
+    # adapter from the build itself (util/dbt_engine.py::adapter_for_build).
+    return "dbt" if not has_engine(name) and is_dbt_engine(name) else name
+
+
+def _writes_model_sql(build: Dict[str, Any]) -> bool:
+    """Whether the files of ``build`` hold the SQL the builder makes of a logical model. True for
+    an engine nobody listed here."""
+    from fluid_build.util.contract import build_pattern
+
+    engine, pattern = _engine_name(build), build_pattern(build)
+    if engine in ("glue", "dataflow"):
+        return False
+    if engine in ("dataform", "spark"):
+        return pattern == "multi-stage"
+    return engine != "dbt" or pattern not in ("multi-stage", "embedded-logic")
+
+
+def _refuse_model_names(
+    logical_model: Any, contract: Dict[str, Any], builds: List[Dict[str, Any]]
+) -> None:
+    """Before the first file: no build may write a name of the model that would be code."""
+    from fluid_build.copilot.agents._sql_names import refuse_unwritable_names
+    from fluid_build.engines.dbt._glue_text import contract_targets_glue
+
+    writing = [_engine_name(build) for build in builds if _writes_model_sql(build)]
+    if writing:
+        # Two builds of a contract can share one dbt project, so one Glue build is enough.
+        for_glue = "dbt" in writing and contract_targets_glue(contract)
+        refuse_unwritable_names(logical_model, for_glue=for_glue)
+
+
 def _generate_single_build(
     args: Any,
     logger: logging.Logger,
@@ -580,11 +621,7 @@ def _generate_single_build(
     from fluid_build.util.contract import get_build_engine
     from fluid_build.util.dbt_engine import is_dbt_engine
 
-    engine_name = get_build_engine(build) or "dbt"
-    if not has_engine(engine_name) and is_dbt_engine(engine_name):
-        # Every dbt-<adapter> generates through the dbt engine, which reads the
-        # adapter from the build itself (util/dbt_engine.py::adapter_for_build).
-        engine_name = "dbt"
+    engine_name = _engine_name(build)
 
     engine = get_engine(engine_name)
     if engine is None:
@@ -838,7 +875,8 @@ def _name_left_over_files(
         else:
             cprint_literal(
                 f"Note: {output_dir / path} is a model that build '{writer}' writes. If "
-                "that build has a dbt project of its own, delete the file and generate again."
+                "that build has a dbt project of its own, delete the file and generate again: "
+                "else both projects write that table."
             )
 
 
@@ -1140,8 +1178,17 @@ def _run_dbt_parse_gate(output_dir: Path, logger: logging.Logger) -> bool:
     the gate on a chore instead of on the user's contract, so we run
     ``dbt deps`` first.
     """
+    import os
     import subprocess
 
+    from fluid_build.build_runners.dbt._profile_hosts import (
+        DbtProfileHostError,
+        check_profile_hosts,
+    )
+    from fluid_build.build_runners.dbt.profiles import (
+        _load_dbt_project_config,
+        _resolve_dbt_profile_name,
+    )
     from fluid_build.build_runners.dbt.runner import (
         _configured_dbt_command_prefix,
         _resolve_dbt_executable,
@@ -1166,6 +1213,17 @@ def _run_dbt_parse_gate(output_dir: Path, logger: logging.Logger) -> bool:
     profiles_args: List[str] = []
     if (output_dir / "profiles.yml").exists():
         profiles_args = ["--profiles-dir", str(output_dir)]
+        if (output_dir / "dbt_project.yml").is_file():
+            try:
+                check_profile_hosts(
+                    {"id": output_dir.name},
+                    output_dir / "profiles.yml",
+                    _resolve_dbt_profile_name({}, _load_dbt_project_config(output_dir)),
+                    os.getenv("DBT_TARGET"),
+                )
+            except DbtProfileHostError as exc:
+                cprint_literal(f"✗ {exc.what}. {exc.why} {exc.fix}")
+                return False
 
     # ``--mesh-hub`` folds the package pins into ``dependencies.yml`` instead
     # (dbt forbids both files coexisting -- see ``engines/dbt/packages_yml``),

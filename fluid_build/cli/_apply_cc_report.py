@@ -377,13 +377,11 @@ def _contract_facts(contract: Mapping[str, Any]) -> Dict[str, Any]:
         "fluid_version": contract.get("fluidVersion"),
     }
     try:
-        import yaml
-
         from fluid_build.providers.catalogs.fluid_cc.provider import command_center_contract_hash
+        from fluid_build.providers.catalogs.fluid_cc.sent_contract import sent_text
 
-        facts["contract_hash"] = command_center_contract_hash(
-            yaml.safe_dump(dict(contract), sort_keys=False)
-        )
+        # Of the text ``fluid publish`` sends, which holds no login.
+        facts["contract_hash"] = command_center_contract_hash(sent_text(dict(contract)))
     except Exception:  # noqa: BLE001 - a hash is a join key, not required
         pass
     return facts

@@ -322,18 +322,21 @@ def test_one_note_per_expose_and_each_names_its_own_columns():
     assert "exposes[guests]" in found[1] and "(email, phone)" in found[1]
 
 
-@pytest.mark.parametrize("platform", ["local", "databricks"])
-def test_other_platforms_get_no_note_from_this_check(platform):
+def test_databricks_gets_no_note_from_this_check():
     contract = _contract("aws", "dbt")
-    contract["exposes"][0]["binding"] = {"platform": platform, "format": "parquet"}
+    contract["exposes"][0]["binding"] = {"platform": "databricks", "format": "parquet"}
     assert masking_notes(contract) == []
     assert not [w for w in validate_governance(contract)[1] if "policy.privacy.masking" in w]
 
 
-def test_an_expose_that_names_no_cloud_and_no_gcp_target_is_left_alone():
+@pytest.mark.parametrize("platform", [{"platform": "local"}, {}], ids=["local", "none named"])
+def test_a_local_output_of_a_build_that_may_treat_it_gets_the_same_note(platform):
     contract = _contract("gcp", "dbt")
-    contract["exposes"][0]["binding"] = {"format": "parquet", "location": {"path": "x.parquet"}}
-    assert masking_notes(contract) == []
+    location = {"path": "x.parquet"}
+    contract["exposes"][0]["binding"] = {**platform, "format": "parquet", "location": location}
+    (note,) = masking_notes(contract)
+    assert "the local target does not apply the declared policy.privacy.masking (phone)" in note
+    assert not [w for w in validate_governance(contract)[1] if "policy.privacy.masking" in w]
 
 
 # ── no build writes the expose: the same on all three clouds ──────────────

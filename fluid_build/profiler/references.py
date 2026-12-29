@@ -68,7 +68,8 @@ from typing import (
 
 from fluid_build.forge_datamodel.privacy_policy import is_withheld_reason
 from fluid_build.policy._common import list_at
-from fluid_build.policy.column_selection import ColumnSelectionError, restriction_selections
+from fluid_build.policy.column_selection import ColumnSelectionError
+from fluid_build.policy.shared_table import restricted_on_table
 from fluid_build.profiler import document
 from fluid_build.profiler._stats import ReadRefused, StatisticsBackend
 
@@ -491,9 +492,8 @@ def _restricts_rows(expose: Mapping[str, Any]) -> bool:
 
 
 def _labelled(expose: Mapping[str, Any]) -> FrozenSet[str]:
-    """The columns a contract labels: a sensitivity, a sensitive tag or label, a restriction or a
-    masking. A restriction that selects by tag labels the columns it selects; one whose columns
-    cannot be told raises :class:`~fluid_build.policy.column_selection.ColumnSelectionError`."""
+    """The columns a contract labels in their own entry: a sensitivity, a sensitive tag or label.
+    Those of a rule are :func:`_ruled`."""
     found = set()
     contract = expose.get("contract")
     schema = contract.get("schema") if isinstance(contract, Mapping) else None
@@ -504,15 +504,27 @@ def _labelled(expose: Mapping[str, Any]) -> FrozenSet[str]:
             or _labels_name_sensitive(entry)
         ):
             found.add(str(entry.get("name")))
-    policy = expose.get("policy")
-    policy = policy if isinstance(policy, Mapping) else {}
-    for _restriction, columns in restriction_selections(expose):
-        found.update(columns)
-    privacy = policy.get("privacy")
-    for masking in privacy.get("masking", ()) if isinstance(privacy, Mapping) else ():
-        if isinstance(masking, Mapping):
-            found.add(str(masking.get("column")))
     return frozenset(found)
+
+
+def _ruled(
+    expose: Mapping[str, Any], exposes: Sequence[Mapping[str, Any]], in_table: Set[str]
+) -> FrozenSet[str]:
+    """The columns that a column restriction or a masking names, of this expose or of another one
+    on its table, read as the output ports read them: without case, and a nested field for its
+    column. A name that is no column raises
+    :class:`~fluid_build.policy.column_selection.ColumnSelectionError`. For an expose that
+    declares no schema the columns are those of the table read."""
+    if not list_at(expose, "contract", "schema"):
+        columns = [{"name": name} for name in sorted(in_table)]
+        expose = {**expose, "contract": {"schema": columns}}
+    return frozenset(restricted_on_table(expose, exposes))
+
+
+def _named_in(in_table: Set[str], names: FrozenSet[str]) -> List[str]:
+    """The columns of the table that ``names`` holds, compared without case."""
+    folded = {name.casefold() for name in names}
+    return sorted(column for column in in_table if column.casefold() in folded)
 
 
 def _typed_personal_columns(expose: Mapping[str, Any]) -> FrozenSet[str]:
@@ -561,6 +573,7 @@ def _refusal(
     reaching: Sequence["Relationship"],
     backend: StatisticsBackend,
     sensitive: FrozenSet[str] = frozenset(),
+    exposes: Sequence[Mapping[str, Any]] = (),
 ) -> Tuple[Optional[str], Optional[Tuple[List[str], List[List[Optional[str]]]]]]:
     """Why a table marked public is not published, else its names and its rows, sorted."""
     if not reaching:
@@ -581,14 +594,15 @@ def _refusal(
         return "its contract tags the table as personal or sensitive data", None
     in_table = {column.name for column in plan.columns}
     try:
-        labelled = _labelled(expose) & in_table
+        labelled = _named_in(in_table, _labelled(expose) | _ruled(expose, exposes, in_table))
     except ColumnSelectionError as exc:
-        return f"its policy.authz.{exc.reason}", None
+        whose = "" if exc.reason.startswith("exposes[") else "its "
+        return f"{whose}{exc.reason}", None
     if labelled:
-        return f"column {_columns_named(sorted(labelled))} carries a label", None
-    personal = _typed_personal_columns(expose) & in_table
+        return f"column {_columns_named(labelled)} carries a label", None
+    personal = _named_in(in_table, _typed_personal_columns(expose))
     if personal:
-        return f"column {_columns_named(sorted(personal))} is typed as personal data", None
+        return f"column {_columns_named(personal)} is typed as personal data", None
     if read.row_count > MOST_REFERENCE_ROWS:
         return "it holds more rows than a table released whole may", None
     cells, unspellable = _cells(plan, read, backend)
@@ -635,7 +649,13 @@ def form_references(stage: Stage) -> References:
                 left_out[expose_id] = _NOT_PUBLIC
             continue
         why, found = _refusal(
-            expose, plan, read, reaching, stage.backend, stage.sensitive.get(expose_id, frozenset())
+            expose,
+            plan,
+            read,
+            reaching,
+            stage.backend,
+            stage.sensitive.get(expose_id, frozenset()),
+            tuple(stage.exposes.values()),
         )
         if why is not None or found is None:
             left_out[expose_id] = _published_not(why)

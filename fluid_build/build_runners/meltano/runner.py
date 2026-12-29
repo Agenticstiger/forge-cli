@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Dict, FrozenSet, Iterator, List, Optional
 
+from fluid_build._build_region import meltano_location
 from fluid_build.api.runner import (
     RunContext,
     RunnerCapability,
@@ -647,10 +648,8 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
     if _place_of(expose.get("binding") or {}) == "bigquery":
         # For the platform gcp the build itself gives the target its project.
         named = str((expose.get("binding") or {}).get("platform")).lower() == "bigquery"
-        given = meltano_props.get("target_config") or {}
-        apart = in_two_google_places(
-            exposes, engine="Meltano", project=named, region=not given.get("location")
-        )
+        own = meltano_location(meltano_props.get("target_config") or {})
+        apart = in_two_google_places(exposes, engine="Meltano", project=named, region=not own)
         if apart:
             return _failed(ctx, started_at, t_start, apart)
     elsewhere = first_elsewhere(exposes)
@@ -838,7 +837,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
         # an env var).
         given = meltano_props.get("target_config") or {}
         if _place_of(binding) == "bigquery":
-            region = given.get("location") or google_region(binding)
+            region = meltano_location(given) or google_region(binding)
             if region:
                 target_config["location"] = region
         for k, v in given.items():

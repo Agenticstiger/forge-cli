@@ -19,14 +19,23 @@ through, the repo's extraction convention.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fluid_build.util import type_table
 from fluid_build.util.contract import build_pattern
 from fluid_build.util.dbt_engine import (
     PROFILE_TARGET_ADAPTERS,
+    WAREHOUSE_PLATFORMS,
     adapter_for_build,
+    binding_warehouse,
     dbt_engine_adapter,
+    declared_platform,
+    first_bound_expose,
+    is_dbt_engine,
+    is_on_this_machine,
+    written_exposes,
+    written_warehouses,
 )
 from fluid_build.util.excerpt import excerpt
 
@@ -134,12 +143,6 @@ def refuse_type_arguments(expose_id: Any, columns: Iterable[Any], adapter: Optio
         )
 
 
-#: The binding platforms that are one warehouse, so that a dbt adapter writes there or
-#: does not. ``aws``, ``gcp`` and ``local`` hold files any engine can write (S3, GCS,
-#: disk), so they say nothing about the adapter.
-_WAREHOUSE_PLATFORMS = frozenset({"bigquery", "databricks", "redshift", "snowflake"})
-
-
 def _binding_platforms(contract: Optional[Mapping[str, Any]]) -> List[str]:
     """The platform of every ``exposes[].binding`` that names one, lower-cased: where the
     build's outputs land. ``execution.runtime.platform`` is not one: it names where the
@@ -163,9 +166,9 @@ def engine_platform_conflict(
     with an output on another platform, or files on S3, GCS or disk, can be deliberate.
     """
     adapter = dbt_engine_adapter(build.get("engine") if isinstance(build, Mapping) else None)
-    if adapter not in _WAREHOUSE_PLATFORMS:
+    if adapter not in WAREHOUSE_PLATFORMS:
         return None
-    warehouses = sorted({p for p in _binding_platforms(contract) if p in _WAREHOUSE_PLATFORMS})
+    warehouses = sorted({p for p in _binding_platforms(contract) if p in WAREHOUSE_PLATFORMS})
     if not warehouses or adapter in warehouses:
         return None
     return (
@@ -206,10 +209,38 @@ def engine_issues(
     if targets_glue(build):
         issues.extend((True, message) for message in glue_text_refusals(build, contract))
     issues.extend((True, message) for message in unmapped_column_types(build, contract))
-    unset = runtime_platform_unset_for_databricks(build, contract)
+    from ._own_place import sql_refusals
+
+    if adapter_for_build(build, contract) == "bigquery":
+        issues.extend((True, message) for message in sql_refusals(contract or {}, build))
+    unset = warehouse_refusal(build, contract) or runtime_platform_unset_for_databricks(
+        build, contract
+    )
     if unset:
         issues.append((True, unset))
+    issues.extend((True, message) for message in _databricks_schemas(build, contract))
     return issues
+
+
+def _databricks_schemas(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
+) -> List[str]:
+    """The refusal of a dbt build on Databricks whose exposes lie in more than one catalog or
+    schema, as ``fluid validate`` words it."""
+    if contract is None or adapter_for_build(build, contract) != "databricks":
+        return []
+    from fluid_build.iac.providers.databricks_dbt_names import schemas_refusal
+    from fluid_build.util.contract import is_databricks_job_build
+
+    from ._databricks_names import declared_places
+
+    refusal = schemas_refusal(
+        f"builds[{_build_position(build, contract)}] ({_shown(build.get('id'))})",
+        [(place.catalog, place.schema) for place in declared_places(contract, build)],
+        validating=True,
+        job=is_databricks_job_build(build),
+    )
+    return [f"{refusal} {' '.join(refusal.remediation)}"] if refusal else []
 
 
 def writes_column_types(build: Mapping[str, Any], *, model_contracts: bool = False) -> bool:
@@ -221,37 +252,6 @@ def writes_column_types(build: Mapping[str, Any], *, model_contracts: bool = Fal
     (:func:`_contracted_by_default`, judged per expose)."""
     pattern = build_pattern(build)
     return model_contracts or pattern not in ("embedded-logic", "multi-stage")
-
-
-#: Binding formats that are one warehouse's table on a platform that also holds files.
-_WAREHOUSE_FORMATS: Dict[str, str] = {
-    "bigquery_table": "bigquery",
-    "redshift_table": "redshift",
-    "redshift_serverless": "redshift",
-}
-
-
-def _binding_warehouse(expose: Mapping[str, Any]) -> Optional[str]:
-    """The warehouse an expose's binding is a table of (``snowflake``, ``databricks``, a
-    ``bigquery_table`` on ``gcp``, a ``redshift_table`` on ``aws``), or ``None`` for files
-    on S3, GCS or disk and anything else any adapter may write."""
-    binding = expose.get("binding")
-    if not isinstance(binding, Mapping):
-        return None
-    platform = str(binding.get("platform") or "").strip().lower()
-    if platform in _WAREHOUSE_PLATFORMS:
-        return platform
-    return _WAREHOUSE_FORMATS.get(str(binding.get("format") or "").strip().lower())
-
-
-def _written_exposes(
-    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
-) -> List[Mapping[str, Any]]:
-    """The exposes ``build`` writes (``util.contract.build_models_expose``)."""
-    from fluid_build.util.contract import build_models_expose, get_expose_id
-
-    exposes = [e for e in (contract or {}).get("exposes", []) or [] if isinstance(e, Mapping)]
-    return [e for e in exposes if build_models_expose(contract or {}, build, get_expose_id(e))]
 
 
 def unmapped_column_types(
@@ -266,7 +266,7 @@ def unmapped_column_types(
 
     Judged only where the project types columns (:func:`writes_column_types`, and a governed
     BigQuery table's model, which a contract types by default), and only
-    for the exposes the build writes (:func:`_written_exposes`), less those bound to a
+    for the exposes the build writes (:func:`~fluid_build.util.dbt_engine.written_exposes`), less those bound to a
     warehouse other than the adapter's. Not judged: an engine naming an adapter forge writes
     no profile for (``dbt-postgres``, ``dbt-glue``): its project is typed with the platform's
     table, and :func:`engine_issues` warns about that instead. BigQuery's types come from its IaC emitter, so only a spelling that emitter
@@ -281,10 +281,10 @@ def unmapped_column_types(
         return []
     typed = writes_column_types(build, model_contracts=model_contracts)
     messages: List[str] = []
-    for expose in _written_exposes(build, contract):
+    for expose in written_exposes(build, contract):
         if not typed and not (adapter == "bigquery" and _contracted_by_default(expose, contract)):
             continue
-        if _binding_warehouse(expose) in (None, adapter):
+        if binding_warehouse(expose) in (None, adapter):
             messages.extend(_unmapped_columns(expose, adapter))
     return messages
 
@@ -333,7 +333,8 @@ def _unmapped_columns(expose: Mapping[str, Any], adapter: str) -> List[str]:
 
 
 def _build_position(build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]) -> int:
-    """The index of ``build`` in ``contract['builds']``: by identity, else by ``id``, else 0."""
+    """The index of ``build`` in ``contract['builds']``: by identity, else by ``id``, else, for a
+    build without one, by its content, else 0."""
     builds = (contract or {}).get("builds") if isinstance(contract, Mapping) else None
     if not isinstance(builds, list):
         return 0
@@ -341,18 +342,20 @@ def _build_position(build: Mapping[str, Any], contract: Optional[Mapping[str, An
         if candidate is build:
             return i
     build_id = build.get("id")
-    if build_id is not None:
-        for i, candidate in enumerate(builds):
-            if isinstance(candidate, Mapping) and candidate.get("id") == build_id:
-                return i
+    for i, candidate in enumerate(builds):
+        if isinstance(candidate, Mapping) and (
+            candidate == build if build_id is None else candidate.get("id") == build_id
+        ):
+            return i
     return 0
 
 
 def _written_platforms(
     build: Mapping[str, Any], contract: Optional[Mapping[str, Any]]
 ) -> List[str]:
-    """The binding platforms of the exposes ``build`` writes (:func:`_written_exposes`)."""
-    return _binding_platforms({"exposes": _written_exposes(build, contract)})
+    """The binding platforms of the exposes ``build`` writes
+    (:func:`~fluid_build.util.dbt_engine.written_exposes`)."""
+    return _binding_platforms({"exposes": written_exposes(build, contract)})
 
 
 def runtime_platform_unset_for_databricks(
@@ -390,4 +393,121 @@ def runtime_platform_unset_for_databricks(
         "so it runs on this machine: on DuckDB unless the dbt project's own profiles.yml "
         f"names another target. Set builds[{index}].execution.runtime.platform to databricks "
         "to run it as a Databricks job, or to local to keep running it on this machine."
+    )
+
+
+#: What ``execution.runtime.platform`` calls each warehouse in every schema version: none has
+#: ``bigquery``, and ``redshift`` came with 0.7.3.
+PLATFORM_OF_WAREHOUSE = {
+    "bigquery": "gcp",
+    "databricks": "databricks",
+    "redshift": "aws",
+    "snowflake": "snowflake",
+    "duckdb": "local",
+}
+_DBT_PATTERNS = ("hybrid-reference", "embedded-logic", "multi-stage")
+
+
+def warehouse_refusal(
+    build: Mapping[str, Any], contract: Optional[Mapping[str, Any]] = None
+) -> Optional[str]:
+    """Why forge does not choose the warehouse of a dbt build that names none, or ``None``.
+
+    It names none with ``engine: dbt`` and no ``execution.runtime.platform``. The exposes it
+    writes say where it belongs (:func:`~fluid_build.util.dbt_engine.build_platform`). Refused is
+    a build whose exposes are on two warehouses, and one whose exposes are on another warehouse
+    than the contract's first expose: its project used to be written for that one, and rows do
+    not change their warehouse unless somebody has written it down. Files and topics are on no
+    warehouse, so one that stands first stops nothing. A build that writes only such ones, or
+    tables of Glue, Athena or Postgres, is refused where the first expose is a warehouse's table:
+    its rows would go there. One that writes only on this machine is built on DuckDB.
+    ``fluid validate``, ``plan`` and ``apply`` say this of the builds that dbt runs, and ``generate
+    transformation`` of each one it would write a dbt project for. Names ids and warehouses only.
+    """
+    from fluid_build.util.contract import get_build_engine, is_externally_run_build
+
+    if not isinstance(build, Mapping) or is_externally_run_build(build):
+        return None
+    engine = get_build_engine(build) or "dbt"
+    if not is_dbt_engine(engine) or build_pattern(build) not in _DBT_PATTERNS:
+        return None
+    if dbt_engine_adapter(engine) or declared_platform(build):
+        return None
+    written = written_warehouses(build, contract)
+    index = _build_position(build, contract)
+    build_id = build.get("id")
+    label = f"build '{_shown(build_id)}'" if build_id not in (None, "") else f"builds[{index}]"
+    field = f"builds[{index}].execution.runtime.platform"
+    if len(written) > 1:
+        return _two_warehouses(label, field, written)
+    first = first_bound_expose(contract)
+    used = binding_warehouse(first) if first else None
+    if used is None or used in written:
+        return None
+    if not written:
+        return _no_warehouse(label, index, build, contract or {}, used)
+    ((warehouse, exposes),) = written.items()
+    way = f"Set {field} to {PLATFORM_OF_WAREHOUSE[warehouse]} to build on {warehouse}"
+    if warehouse == "databricks":
+        way += " as a Databricks job, or to local to run dbt on this machine"
+    return (
+        f"{label} writes {_listed(exposes)} on {warehouse}, but the contract's first expose is "
+        f"not there, and forge used to write the dbt project of such a build for the first one "
+        f"({used}). {way}."
+    )
+
+
+def _no_warehouse(
+    label: str, index: int, build: Mapping[str, Any], contract: Mapping[str, Any], used: str
+) -> Optional[str]:
+    """The refusal of a build that writes no table of a warehouse, where the first expose is one
+    of ``used``. An Iceberg table that dbt on Snowflake writes through a catalog is where its
+    binding says, so it is not refused. On BigQuery the model does not name the catalog that
+    ``catalogs.yml`` lists, and Databricks gets none."""
+    from fluid_build.util.contract import get_expose_id
+
+    from .catalogs_yml import catalog_names
+
+    exposes = written_exposes(build, contract)
+    reached: Mapping[str, str] = {}
+    if used == "snowflake":
+        # Asked of the build's own exposes only. One whose names no catalog can hold is not
+        # reached; the check of its binding says what is wrong with it.
+        with contextlib.suppress(ValueError):
+            reached = catalog_names(
+                {**contract, "exposes": exposes}, {**build, "engine": "dbt-snowflake"}
+            )
+    lost = [
+        e for e in exposes if str(get_expose_id(e)) not in reached and not is_on_this_machine(e)
+    ]
+    if not lost:
+        return None
+    where = sorted({_shown((e.get("binding") or {}).get("platform")) for e in lost})
+    return (
+        f"{label} writes {_listed(lost)} on {', '.join(where)}, but names no dbt adapter for it, "
+        f"and forge writes the dbt project of such a build for the contract's first expose "
+        f"({used}): its rows would land there. Name the adapter in builds[{index}].engine, such "
+        f"as dbt-athena or dbt-postgres. Or set builds[{index}].execution.runtime.platform to "
+        f"local to run dbt on DuckDB, or to {PLATFORM_OF_WAREHOUSE[used]} to build on {used} "
+        "all the same."
+    )
+
+
+def _listed(exposes: Iterable[Mapping[str, Any]]) -> str:
+    """``exposes[a], exposes[b] and 3 more``."""
+    from fluid_build.util.contract import get_expose_id
+
+    names = [f"exposes[{_shown(get_expose_id(e))}]" for e in exposes]
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    return ", ".join(names[:3]) + more
+
+
+def _two_warehouses(label: str, field: str, written: Mapping[str, List[Mapping[str, Any]]]) -> str:
+    where = " and ".join(f"{_listed(exposes)} on {name}" for name, exposes in written.items())
+    values = " or ".join(f"{PLATFORM_OF_WAREHOUSE[name]} for {name}" for name in written)
+    return (
+        f"{label} writes {where}, and a dbt build writes one warehouse. Give each warehouse a "
+        "build of its own, with a repository of its own, that names its exposes in outputs. Or "
+        f"set {field} ({values}): dbt then builds every model of this build there, so the rows "
+        "of the other exposes do not reach their own tables."
     )

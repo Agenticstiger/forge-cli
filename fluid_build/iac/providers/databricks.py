@@ -226,6 +226,7 @@ from . import databricks_metrics as _metric_views
 from . import databricks_vacated as _vacated
 from .databricks_access import TableEnforcement, compile_enforcement
 from .databricks_auth import tofu_env_overlay
+from .databricks_dbt_names import templated_name_refusals
 from .databricks_enforce import (
     SqlRunner,
     Target,
@@ -482,7 +483,7 @@ def _ident(
     one still present names a variable that is not set.
     """
     text = str(raw or "").strip()
-    if not validating and _ENV_TEMPLATE_RE.search(text):
+    if not validating and _ENV_TEMPLATE_RE.search(text.lower()):
         refusals.append(
             _refusal(
                 "identifier",
@@ -1027,15 +1028,17 @@ def _resolve_table(
     comment, column_comments, classified = _comments(where, exposure, contract, columns, refusals)
     enforcement: Optional[TableEnforcement] = None
     if len(refusals) == before:
+        # The names go into the names of functions. On the emit path no template is left in them.
+        plain = {key: _ENV_TEMPLATE_RE.sub("env", str(name)) for key, name in names.items()}
         try:
             enforcement = compile_enforcement(
                 where=where,
                 index=index,
                 exposure=exposure,
                 binding=binding,
-                catalog=names["database"],
-                schema=names["schema"],
-                table=names["table"],
+                catalog=plain["database"],
+                schema=plain["schema"],
+                table=plain["table"],
                 columns=columns,
             )
         except UnsupportedBindingError as exc:
@@ -3462,7 +3465,7 @@ def validate_databricks_binding(
     compiled = _compile(contract, env, validating=True)
     if notes is not None:
         notes.extend(compiled.notes)
-    refusals = list(compiled.refusals)
+    refusals = list(compiled.refusals) + templated_name_refusals(contract, compiled.tables)
     warnings = _scale_zero_warnings(compiled.tables) + compiled.warnings
     # Without one resolved table a Genie refusal would only repeat the table's own.
     if compiled.tables or not refusals:

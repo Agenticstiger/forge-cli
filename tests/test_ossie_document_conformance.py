@@ -285,7 +285,7 @@ class TestVendoredSchemaProvenance:
 def _write_auxiliary_artifacts(args, *, output_path, logical) -> None:
     from fluid_build.cli.forge_data_model import _auxiliary_artifacts
 
-    for path, (_kind, text) in _auxiliary_artifacts(args, output_path, logical).items():
+    for path, (_kind, text) in _auxiliary_artifacts(args, output_path, logical, []).items():
         path.write_text(text, encoding="utf-8")
 
 

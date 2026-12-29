@@ -35,6 +35,11 @@ _SECRET_SEQUENCES = frozenset(
         ("service", "account", "key"), ("key", "file"),
     }
 )  # fmt: skip
+#: Further words of a key that name a credential, for a reader that would rather take out too much:
+#: what an import takes out of the settings of a connector, and what the Command Center is not sent.
+ALSO_SECRET_WORDS = frozenset(
+    {"cookie", "cookies", "cred", "creds", "otp", "passcode", "pin", "pwds", "sas", "signature"}
+)
 #: A key whose last word is one of these says something about a secret (a flag, a count, a
 #: kind, a policy, where it comes from) and holds none: ``auth_required``, ``pass_rate``,
 #: ``token_count_source``, ``secrets_policy``, ``signature_required``. It is no secret key,
@@ -116,6 +121,18 @@ def is_secret_key(name: str) -> bool:
     )
 
 
+def names_a_credential(name: str) -> bool:
+    """:func:`is_secret_key`, and the wider words too: ``passcode``, ``pin_code``, ``access_keys``."""
+    words = _key_words(name)
+    if not words or words[-1] in _REFERENCE_WORDS | _DESCRIBING_WORDS:
+        return False
+    one = [*words[:-1], words[-1].removesuffix("s")]
+    return any(
+        _words_name_a_secret(form) or not ALSO_SECRET_WORDS.isdisjoint(form)
+        for form in (words, one)
+    )
+
+
 def describes_a_secret(name: str) -> bool:
     """True when ``name`` holds a secret word but ends in a word that says something about a
     secret (``auth_required``, ``pass_rate``): :func:`is_secret_key` is False for it. Its value is
@@ -139,9 +156,11 @@ def is_secret_reference_key(name: str) -> bool:
 
 
 __all__ = [
+    "ALSO_SECRET_WORDS",
     "describes_a_flag",
     "describes_a_secret",
     "is_secret_key",
     "is_secret_reference_key",
+    "names_a_credential",
     "plain_key",
 ]

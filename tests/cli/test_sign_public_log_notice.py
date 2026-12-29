@@ -5,8 +5,8 @@
 
 Keyless signing records an entry in the public Sigstore log; signing with a key publishes
 nothing. ``fluid runs receipt record --sign``, ``fluid runs deploy --sign`` and
-``fluid ship --sign`` say so in their help, and the two receipt commands print one line after a
-signed write. cosign runs through a fake: no network and no real signing.
+``fluid ship --sign`` say so in their help, and each prints one line after a signed write (ship's
+is tested in ``test_ship_release.py``). cosign runs through a fake: no network and no real signing.
 """
 
 from __future__ import annotations
@@ -14,12 +14,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
 import pytest
 
 from fluid_build.cli import _release_deploy as deploys
+from fluid_build.cli import _release_receipt as receipts
 from fluid_build.cli import ship
 from tests.cli._release_fixtures import sealed
 from tests.cli.test_release_deploy import _parse
@@ -101,6 +103,9 @@ def test_a_keyless_receipt_says_what_the_public_log_now_holds(
     for part in ("SHA-256", "signature", "certificate", "identity", "OIDC issuer"):
         assert part in notice
     assert "never received the statement itself" in notice and key_refs == [None]
+    # What the other public service gets: the token, and the certificate for its own log.
+    assert "Fulcio" in notice and "identity token" in notice
+    assert "certificate-transparency log" in notice
 
 
 def test_a_receipt_signed_with_a_key_says_nothing_was_published(
@@ -183,3 +188,152 @@ def test_the_json_of_a_signed_deploy_is_unchanged(
     code, out = _deployed(capsys, monkeypatch, "s3://acme-releases/d.json", "--sign", "--json")
     assert code == 0 and "transparency" not in out
     assert set(json.loads(out)) == set(deploys.Deployed("s", "e", 0, "r").as_dict())
+
+
+# --- a signature whose record is not stored -------------------------------------------------------
+
+HOLDS = "now holds an entry"
+MAY = "may hold an entry"
+
+
+def _failing_write(
+    monkeypatch: pytest.MonkeyPatch, at: int, *, stores: bool = False, fails: Any = None
+) -> List[str]:
+    """The disk store's write number ``at`` (from 0) fails, before it stores the file or after
+    (``stores``: its answer was lost). The names it was given."""
+    names: List[str] = []
+    real = receipts._DirStore.write_once
+
+    def write_once(self: Any, name: str, data: bytes) -> None:
+        names.append(name)
+        failing = len(names) == at + 1
+        if not failing or stores:
+            real(self, name, data)
+        if failing:
+            raise fails or receipts.ReceiptError(
+                f"{name} cannot be written (OSError)", receipts.UNDECIDED
+            )
+
+    monkeypatch.setattr(receipts._DirStore, "write_once", write_once)
+    return names
+
+
+@pytest.mark.parametrize("stores", [False, True], ids=["not stored", "stored, answer lost"])
+@pytest.mark.parametrize(
+    ("fails", "code"), [(None, 2), (KeyboardInterrupt(), 130)], ids=["error", "ctrl-c"]
+)
+@pytest.mark.parametrize("at", [0, 1, 2, 3])
+def test_a_write_that_fails_after_keyless_signing_names_the_log_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    key_refs: List[Any],
+    record: List[str],
+    at: int,
+    stores: bool,
+    fails: Any,
+    code: int,
+) -> None:
+    names = _failing_write(monkeypatch, at, stores=stores, fails=fails)
+
+    got, out = _run(capsys, *record, "--sign")
+
+    said = caplog.text + out
+    assert got == code and key_refs == [None]
+    assert ("interrupted" if fails else "cannot be written (OSError)") in said
+    assert said.count("cannot be removed") == 1 and LOG in said and HOLDS in said
+    listed = re.search(
+        r"\bStored: (.+?)\. Perhaps stored: (.+?)\. Not stored: (.+?)\. The receipt", said
+    )
+    assert listed is not None
+    stored, perhaps, missing = (set(part.split(", ")) for part in listed.groups())
+    there = {path.name for path in (tmp_path / "receipts").rglob("*") if path.is_file()}
+    # What is said to be stored is there, what is said not to be is not, and only the file whose
+    # write failed is left open.
+    assert perhaps == {names[at]} and there == set(names[:at]) | ({names[at]} if stores else set())
+    assert stored == (set(names[:at]) or {"nothing"})
+    assert len(missing) == max(3 - at, 1) and not missing & there
+    assert (missing == {"nothing else"}) is (at == 3)
+
+
+@pytest.mark.parametrize("flags", [(), ("--sign-key", KEY)], ids=["keyless", "key"])
+def test_ctrl_c_while_cosign_signs(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    record: List[str],
+    flags: Any,
+) -> None:
+    from fluid_build.cli import _signing
+
+    def stopped(path: str, *, key_ref: Any = None) -> Dict[str, Any]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_signing, "cosign_available", lambda: True)
+    monkeypatch.setattr(_signing, "sign_blob", stopped)
+    if flags:  # nothing was published, so it ends as any Ctrl-C does
+        with pytest.raises(KeyboardInterrupt):
+            _run(capsys, *record, "--sign", *flags)
+        return
+    code, out = _run(capsys, *record, "--sign")
+    said = caplog.text + out
+    assert code == 130 and MAY in said and "nothing was written" in said
+
+
+def test_a_write_that_fails_after_signing_with_a_key_says_what_it_said(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    key_refs: List[Any],
+    record: List[str],
+) -> None:
+    _failing_write(monkeypatch, 1)
+    code, out = _run(capsys, *record, "--sign", "--sign-key", KEY)
+    said = caplog.text + out
+    assert code == 2 and key_refs == [KEY] and "cannot be written (OSError)" in said
+    assert "Sigstore" not in said and "Stored:" not in said
+
+
+@pytest.mark.parametrize(
+    ("result", "flags", "may"),
+    [
+        ({"exit_code": 0, "bundle_path": "/nowhere/b.json"}, (), True),
+        ({"exit_code": 124, "stderr_tail": "timeout after 300s"}, (), True),
+        ({"exit_code": -9}, (), True),
+        ({"exit_code": 137}, (), True),
+        ({"exit_code": 1, "stderr_tail": "tlog entry created with index: 7\nno space"}, (), True),
+        ({"exit_code": 1, "stderr_tail": "no identity token"}, (), False),
+        ({"exit_code": 127}, (), False),
+        ({"exit_code": 0, "bundle_path": "/nowhere/b.json"}, ("--sign-key", KEY), False),
+    ],
+    ids=[
+        "no bundle",
+        "a timeout",
+        "killed",
+        "killed in a shell",
+        "failed after its entry",
+        "refused",
+        "not started",
+        "no bundle with a key",
+    ],
+)
+def test_cosign_that_may_have_signed_says_that_an_entry_may_exist(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    record: List[str],
+    result: Dict[str, Any],
+    flags: Any,
+    may: bool,
+) -> None:
+    from fluid_build.cli import _signing
+
+    monkeypatch.setattr(_signing, "cosign_available", lambda: True)
+    monkeypatch.setattr(_signing, "sign_blob", lambda path, *, key_ref=None: result)
+
+    code, out = _run(capsys, *record, "--sign", *flags)
+
+    said = caplog.text + out
+    assert code == 2 and "nothing was written" in said
+    assert (MAY in said) is may and HOLDS not in said

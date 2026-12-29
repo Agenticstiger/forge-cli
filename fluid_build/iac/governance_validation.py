@@ -20,7 +20,7 @@ at apply. The same shape as ``validate_gcp_binding``.
 
 from __future__ import annotations
 
-from typing import Any, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ..providers._iceberg_catalog import binding_catalog_kind, is_glue_cataloged
 from ..util.excerpt import excerpt
@@ -89,6 +89,21 @@ def _shared_address_errors(contract: Mapping[str, Any]) -> List[str]:
         ]
     except PackagingError:
         return []
+
+
+def _lf_bucket_policy_errors(contract: Mapping[str, Any]) -> List[str]:
+    """The refusal of a bucket policy that would let a restricted reader read the files, and of
+    two exposes that ask one bucket for two kinds, which the AWS emitter raises for the whole
+    contract."""
+    from .providers.aws import refuse_bucket_policies
+
+    try:
+        refuse_bucket_policies(contract)
+    except UnsupportedBindingError as exc:
+        return [_message(exc)]
+    except ValueError:
+        return []  # ``packaging`` cannot be resolved (yet): its own check says so
+    return []
 
 
 def aws_plan_errors(contract: Mapping[str, Any]) -> List[str]:
@@ -218,6 +233,25 @@ def _aws_refusal(
     return ""
 
 
+def _aws_open_restrictions(
+    contract: Mapping[str, Any], exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
+) -> List[str]:
+    """Warnings for an expose the emitter does not refuse: a restriction on files that are not
+    registered with Lake Formation, and principals of an identity provider that one person can
+    come in as, one of them restricted and the other not."""
+    from .column_access import lf_shared_readers
+    from .providers.aws import lf_registration_findings, lf_shared_rows
+
+    try:
+        return [
+            *lf_registration_findings(contract, exposure, binding, index)[0],
+            *lf_shared_readers(exposure, binding, index),
+            *lf_shared_rows(exposure, binding, index)[0],
+        ]
+    except (UnsupportedBindingError, ValueError):
+        return []  # what the emitter does not get to: another check reports it
+
+
 def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
     """What the GCP emitter refuses about where a grant may be placed, in one pass: a scope
     it cannot read, conditions it does not write, a bucket or a table resource that a
@@ -240,20 +274,28 @@ def _grant_placement_errors(contract: Mapping[str, Any]) -> List[str]:
 
 
 def _access_gap(
-    exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
+    contract: Mapping[str, Any], exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int
 ) -> Optional[Tuple[str, str]]:
-    """``("glue", id)`` or ``("elsewhere", "id (catalog)")`` for an aws binding that declares no
-    Lake Formation grants, the one place the contract's access intent has nothing to write it."""
+    """``("glue", id)``, ``("redshift", id)`` or ``("elsewhere", "id (catalog)")`` for an aws
+    binding that declares no Lake Formation grants, the one place the contract's access intent
+    has nothing to write it."""
+    from .providers.aws_redshift import keeps_table
+
     if _lf_grants(binding):
         return None
     expose_id = excerpt(str(exposure.get("exposeId") or index))
+    if keeps_table(contract, exposure):
+        return "redshift", expose_id
     if is_glue_cataloged(binding):
         return "glue", expose_id
     return "elsewhere", f"{expose_id} ({excerpt(str(binding_catalog_kind(binding)))})"
 
 
-def _access_warnings(grants: Any, unenforced: List[str], elsewhere: List[str]) -> List[str]:
-    """What ``accessPolicy.grants`` the AWS emitter does not write are reported as."""
+def _access_warnings(grants: Any, gaps: Mapping[str, List[str]]) -> List[str]:
+    """What ``accessPolicy.grants`` the AWS emitter does not write are reported as. ``gaps``: the
+    exposes by where their table is (:func:`_access_gap`)."""
+    unenforced, elsewhere = gaps.get("glue"), gaps.get("elsewhere")
+    in_redshift = gaps.get("redshift")
     warnings: List[str] = []
     if grants and unenforced:
         # Only here is the contract's access intent unenforced on AWS: a binding
@@ -273,6 +315,12 @@ def _access_warnings(grants: Any, unenforced: List[str], elsewhere: List[str]) -
             "writes access only as Lake Formation grants on a Glue table. Grant access in "
             "that catalog."
         )
+    if grants and in_redshift:
+        warnings.append(
+            f"accessPolicy.grants are not enforced on aws binding(s) {', '.join(in_redshift)}: "
+            "Redshift Serverless keeps their tables, and the AWS emitter writes access only as "
+            "Lake Formation grants on a Glue table. Grant access in Redshift."
+        )
     return warnings
 
 
@@ -280,8 +328,8 @@ def aws_access_warnings(contract: Mapping[str, Any]) -> List[str]:
     """The ``accessPolicy.grants`` warnings of :func:`validate_governance`, alone, for the
     commands that print them and refuse nothing (``fluid plan``, ``fluid apply``)."""
     grants = normalize_access_grants(contract)
-    unenforced: List[str] = []
-    elsewhere: List[str] = []
+    gaps: Dict[str, List[str]] = {}
+    shared: List[str] = []
     for index, exposure in enumerate(contract.get("exposes") or []):
         binding = exposure.get("binding") if isinstance(exposure, Mapping) else None
         if isinstance(binding, Mapping) and is_cloud(binding, "aws"):
@@ -289,11 +337,13 @@ def aws_access_warnings(contract: Mapping[str, Any]) -> List[str]:
             gap = (
                 None
                 if _aws_refusal(contract, exposure, binding, index)
-                else _access_gap(exposure, binding, index)
+                else _access_gap(contract, exposure, binding, index)
             )
             if gap is not None:
-                (unenforced if gap[0] == "glue" else elsewhere).append(gap[1])
-    return _access_warnings(grants, unenforced, elsewhere)
+                gaps.setdefault(gap[0], []).append(gap[1])
+            # Again with every template resolved, which ``fluid validate`` could not judge.
+            shared.extend(_aws_open_restrictions(contract, exposure, binding, index))
+    return [*_access_warnings(grants, gaps), *shared]
 
 
 def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
@@ -348,10 +398,9 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
     errors.extend(column_errors)
     warnings.extend(column_warnings)
     grants = normalize_access_grants(contract)
-    unenforced: List[str] = []
-    # AWS Iceberg tables in another catalog: Lake Formation cannot reach them,
-    # so the remedy the warning below gives would itself be refused.
-    elsewhere: List[str] = []
+    # AWS tables in another catalog or in Redshift: Lake Formation cannot reach them,
+    # so the remedy the warning for a Glue table gives would itself be refused or useless.
+    gaps: Dict[str, List[str]] = {}
     for refuse in (_gov.refuse_mixed_dataset_encryption, _gov.refuse_shared_policy_tags):
         try:
             refuse(contract)
@@ -372,11 +421,13 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
             principal_map(binding)
             if is_cloud(binding, "aws"):
                 refusal = _aws_refusal(contract, exposure, binding, index)
-                gap = None if refusal else _access_gap(exposure, binding, index)
+                gap = None if refusal else _access_gap(contract, exposure, binding, index)
                 if refusal:
                     errors.append(refusal)
-                elif gap is not None:
-                    (unenforced if gap[0] == "glue" else elsewhere).append(gap[1])
+                    continue
+                warnings.extend(_aws_open_restrictions(contract, exposure, binding, index))
+                if gap is not None:
+                    gaps.setdefault(gap[0], []).append(gap[1])
                 continue
             if not _gov.gcp_owned(binding):
                 continue
@@ -392,9 +443,11 @@ def validate_governance(contract: Mapping[str, Any]) -> Tuple[List[str], List[st
                     gcp_grants(covering, binding, where=f"exposes[{index}] accessPolicy")
         except UnsupportedBindingError as exc:
             errors.append(_message(exc))
+    if not errors:  # the emitter gets to the bucket policy last
+        errors.extend(_lf_bucket_policy_errors(contract))
     for _index, refusal in row_level_policy_refusals(contract):
         errors.append(_message(refusal))
-    warnings.extend(_access_warnings(grants, unenforced, elsewhere))
+    warnings.extend(_access_warnings(grants, gaps))
     return errors, warnings
 
 

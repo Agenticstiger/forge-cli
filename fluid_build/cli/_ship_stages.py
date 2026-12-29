@@ -685,7 +685,9 @@ def _schedule_contract(opts: ShipOptions) -> Optional[Dict[str, Any]]:
 
     with _quiet_probe():
         try:
-            return _load_schedule_contract(Path(opts.contract), opts.env, logging.getLogger())
+            return _load_schedule_contract(
+                Path(opts.contract), opts.env, logging.getLogger(__name__)
+            )
         except FanoutError:
             return None
 

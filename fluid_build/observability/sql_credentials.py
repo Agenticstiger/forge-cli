@@ -39,7 +39,9 @@ _IDENTIFIED = (
 )
 #: Not the whole of a quoted text that is no value: what stands for one, or a word that says so. Nor
 #: the code after a text that ends on such a word (``concat('Your password ', name, '.')``). After a
-#: ``+``, which a generated password may start with, only a name that goes on as code does.
+#: ``+``, which a generated password may start with, only a name that goes on as code does. One
+#: that mixes capital and small letters and digits between two signs with no space is taken for a
+#: password, and an ``@name`` for code only after a space.
 _A_VALUE = r"""
     (?! (?: \{\{[^{}\r\n]{1,256}\}\} | (?-i:\$\{?[A-Z][A-Z0-9_]{0,128}\}?) | <[^<>'"\r\n]{1,64}>
         | %s | %\(\w{1,64}\)s | \*{3,64}
@@ -47,7 +49,9 @@ _A_VALUE = r"""
         | unset ) (?: ['"\\] | \$\$ ) )
     (?! \s{0,8} (?: , \s | , \w{1,64} \s? [,)] | \) (?: \s | $ )
         | \|\| (?: \s | [\w.]{1,64} \s? (?: \|\| | [+;,()] ) )
-        | \+ \s{0,8} [a-z_][\w.]{0,127} (?: \s? \( [^'"()\r\n]{0,64} \) )?
+        | (?! (?-i: \+ (?=[\w.]{0,127}[a-z]) (?=[\w.]{0,127}[A-Z]) (?=[\w.]{0,127}\d) )
+              [\w.]{8,128} \+ ['"\\] )
+          \+ (?: \s{0,8} [a-z_] | \s{1,8} @[a-z_] ) [\w.]{0,127} (?: \s? \( [^'"()\r\n]{0,64} \) )?
             (?: \s{0,8} \+ \s{0,8} ['"\\] | \s{1,8} (?: from | as | where | then | else | end ) \b
               | (?<=\w) \s{0,8} [,;)] (?: \s | $ ) ) ) )
 """

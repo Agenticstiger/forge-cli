@@ -49,7 +49,9 @@ from fluid_build.providers._duckdb_sandbox import (
     broad_root_reason,
     copy_tmp_path,
     copy_tmp_paths,
+    folders_may_have_changed,
     is_sandbox_refusal,
+    refuse_backslash,
     refuse_broad_root,
     sandbox_refusal_message,
     secure_duckdb_connect,
@@ -166,6 +168,7 @@ def _validate_ident(name: str) -> str:
 
 def _mkdir(p: PathLike) -> Path:
     p = Path(p)
+    refuse_backslash(p)  # DuckDB would write into another folder than this one
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -576,6 +579,7 @@ class LocalProvider(BaseProvider):
         """
         start_ts = time.time()
         self._log_info("local_apply_start", {"project": self.project, "region": self.region})
+        folders_may_have_changed()  # a hook of a plugin may have run since they were looked at
 
         # ---- Normalize actions from inputs ----
         norm_actions: Optional[List[Dict[str, Any]]] = None

@@ -83,6 +83,7 @@ from ..base import UnsupportedBindingError
 from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
 from . import databricks_names as names
+from .databricks_dbt_names import job_name_refusals, schemas_refusal
 from .databricks_dbt_tests import runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
 
@@ -1043,6 +1044,7 @@ def compile_dbt_jobs(
             item, compiled.refusals, validating=validating, rules=runs_rules(contract, written)
         )
         if source is not None:
+            compiled.refusals.extend(job_name_refusals(item.where, written, source.files))
             source = _with_tests(contract, item, builds, tables, source, compiled.refusals)
         if len(compiled.refusals) == before and table is not None and source is not None:
             script = rebuild_script(build) if rebuild_script is not None else None
@@ -1147,18 +1149,14 @@ def _target_table(
     when they are in more than one schema: the job runs dbt in one catalog and schema.
     ``fluid validate`` does not compare a templated catalog or schema, which the apply path
     renders first."""
-    schemas = sorted({f"{table.catalog}.{table.schema}" for table in written})
-    templated = validating and any(ENV_PLACEHOLDER_RE.search(schema) for schema in schemas)
-    if len(schemas) > 1 and not templated:
-        refusals.append(
-            _refusal(
-                "multi-schema",
-                f"{item.where} writes Databricks exposes in {', '.join(schemas)}; the job runs dbt "
-                f"in one catalog and schema ({schemas[0]} first), so the others would be built "
-                "there.",
-                "Split the build in two, one per schema, each listing its own outputs.",
-            )
-        )
+    refusal = schemas_refusal(
+        item.where,
+        [(table.catalog, table.schema) for table in written],
+        validating=validating,
+        job=True,
+    )
+    if refusal is not None:
+        refusals.append(refusal)
         return None
     if written:
         return written[0]

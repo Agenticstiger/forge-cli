@@ -120,6 +120,25 @@ Remove the variable from the project file and set it in the operator
 environment instead. A template line with no value, such as
 `FLUID_FEDERATION_SECRET_REF_ALLOWLIST=` in `.env.example`, is fine.
 
+## The endpoint holds no login
+
+An endpoint with a user name (`https://name@host/...`), with or without a
+password, is refused when the manifest loads. The file is committed, and a
+user name can be a token. An `ssh://` endpoint keeps its `git@`.
+
+Azure DevOps and Bitbucket put a name into the address they offer for
+cloning, for example `https://username@bitbucket.org/...`. Delete `username@`.
+If git needs the name, set it where git reads it:
+
+```bash
+git config --global credential.https://bitbucket.org.username myname
+```
+
+If the name is a token, make it invalid first. Then set `auth.mode` and name
+the variable that holds the new one in `auth.secret_ref`, as above. Without
+a mode, nothing is sent. The endpoint has to be `https://`, and for any host
+but GitHub's the variable has to be listed.
+
 ## How the credential travels
 
 - **https only.** A credential is attached only to `https://` endpoints. An `http://` or `git://` endpoint with `auth.secret_ref`
@@ -139,8 +158,6 @@ environment instead. A template line with no value, such as
   and cloned fresh; git only ever runs on the cache directory itself, never
   on a repository that encloses it. If a refresh cannot fetch, the upstream
   is reported `unreachable` rather than checked against the stale cache.
-  An endpoint that already carries its own `user@` part is used as written
-  and is not sent the token.
   git sends every `http.extraHeader` that applies to a URL, so federation
   first resets the list for the endpoint (an empty `extraHeader`, which git
   documents as clearing it), then hands back the extra headers your git
@@ -178,6 +195,12 @@ environment instead. A template line with no value, such as
   A hop to a different origin (scheme, host or port) drops `Authorization`,
   `Proxy-Authorization` and `Cookie` for the rest of the chain. A redirect
   from `https://` to `http://` is refused, with or without a credential.
+  Unless `FLUID_FEDERATION_HOST_ALLOWLIST` lists a host, federation connects
+  to the one address it has checked, an IPv4 one if the name has any. Through
+  a proxy, an `https://` host is asked for by its name, and its certificate
+  has to fit the name; an `http://` host is asked for by its address, with
+  the name in the `Host` header. A listed host is asked for by its name, at
+  any address, and nothing is checked.
 - **Logs.** A resolved credential is registered with the global log
   redactor, and refusal messages name the variable, never its value.
 
@@ -209,6 +232,11 @@ Library callers get the typed `FederationCredentialPolicyError`
 
 ## Upgrading
 
+- An endpoint with a user name (`https://name@host/...`) is now refused, for
+  all three kinds. See "The endpoint holds no login". A cached clone made
+  from such an endpoint has it in `.git/config` until the next fetch from the
+  corrected endpoint. If you removed the workspace instead, delete
+  `~/.cache/fluid/federation-git/<workspace id>`.
 - A manifest whose `secret_ref` is not `GITHUB_TOKEN`/`GH_TOKEN` toward
   GitHub now needs a `FLUID_FEDERATION_SECRET_REF_ALLOWLIST` entry.
 - An `http://` or `git://` endpoint with `auth.secret_ref` must move to

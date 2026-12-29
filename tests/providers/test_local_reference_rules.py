@@ -43,9 +43,11 @@ def _write_parquet(path: Path, ids: List[Optional[int]]) -> None:
         f"SELECT {'NULL' if i is None else i}::INTEGER AS branch_id" for i in ids
     )
     con = duckdb.connect()
-    quoted = str(path).replace("'", "''")
+    written = path.with_name("written.tmp")  # DuckDB is not asked to write a name with ``*``
+    quoted = str(written).replace("'", "''")
     con.execute(f"COPY ({rows}) TO '{quoted}' (FORMAT PARQUET)")
     con.close()
+    written.replace(path)
 
 
 def _upstream_contract(
@@ -98,7 +100,10 @@ class Workspace:
         return directory
 
     def loans(self, ids: List[Optional[int]]) -> None:
-        _write_parquet(self.downstream_dir / "loans.parquet", ids)
+        _write_parquet(self.downstream_dir / self.own, ids)
+
+    #: The file of the downstream product, in its own directory.
+    own: str = "loans.parquet"
 
     #: The products the checked rules may read, and the downstream column's label.
     scope: Optional[ReferenceScope] = SCOPE
@@ -110,7 +115,7 @@ class Workspace:
             "binding": {
                 "platform": "local",
                 "format": "parquet",
-                "location": {"path": "loans.parquet"},
+                "location": {"path": self.own},
             },
             "contract": {
                 "schema": [
@@ -253,6 +258,155 @@ def test_a_path_holding_a_quote_is_read_as_one_literal(ws: Workspace) -> None:
     _write_parquet(ws.root / "branches" / "data" / "o'brien's.parquet", [1])
     ws.upstream(_upstream_contract([_expose("branches", "data/o'brien's.parquet")]))
     assert ws.check() == []
+
+
+_NAMES = pytest.mark.skipif(os.name == "nt", reason="Windows allows no * or ? in a name")
+_LINKS = pytest.mark.skipif(os.name == "nt", reason="a link needs a right most accounts lack")
+
+
+@pytest.mark.parametrize(
+    "name, other",
+    [
+        pytest.param("b[1]", "b1", id="set"),
+        pytest.param("b*", "bb", id="star", marks=_NAMES),
+        pytest.param("b?", "bc", id="one", marks=_NAMES),
+    ],
+)
+def test_the_declared_file_is_read_and_not_one_its_name_matches(
+    ws: Workspace, name: str, other: str
+) -> None:
+    ws.loans([1])
+    data = ws.root / "branches" / "data"
+    ws.upstream(_upstream_contract([_expose("branches", f"data/{name}.parquet")]))
+    _write_parquet(data / f"{name}.parquet", [1])
+    _write_parquet(data / f"{other}.parquet", [2])
+    assert ws.check() == []
+
+    _write_parquet(data / f"{name}.parquet", [2])
+    _write_parquet(data / f"{other}.parquet", [1])
+    (issue,) = ws.check()
+    assert issue.actual == "1 value(s) missing"
+
+
+def test_the_checked_file_is_read_and_not_the_one_it_refers_to(ws: Workspace) -> None:
+    ws.own = "v[1].parquet"
+    ws.loans([1])
+    upstream = _upstream_contract([_expose("branches", "../loans/v1.parquet")])
+    ws.upstream(upstream)
+    _write_parquet(ws.downstream_dir / "v1.parquet", [2])
+    (issue,) = ws.check()
+    assert issue.actual == "1 value(s) missing"
+
+
+@_LINKS
+@pytest.mark.parametrize(
+    "path, link",
+    [
+        ("data/b[1].parquet", "data/b[[]1].parquet"),
+        ("data [1]/b.parquet", "data [[]1]"),
+        ("data [1]/", "data [[]1]"),
+        ("data/B[1].parquet", "data/B[[]1].parquet"),
+    ],
+    ids=["file", "folder of the file", "folder", "other letter case"],
+)
+def test_a_link_at_an_escaped_name_is_not_read(
+    ws: Workspace, tmp_path_factory: pytest.TempPathFactory, path: str, link: str
+) -> None:
+    """The id 7 is only in a file outside the workspace: a check that reads it would pass."""
+    ws.loans([7])
+    outside = tmp_path_factory.mktemp("outside")
+    _write_parquet(outside / "b.parquet", [7])
+    home = ws.root / "branches"
+    ws.upstream(_upstream_contract([_expose("branches", path)]))
+    _write_parquet(home / (path + "b.parquet" if path.endswith("/") else path.lower()), [1])
+    (home / link).symlink_to(outside / "b.parquet" if link.endswith(".parquet") else outside)
+    (issue,) = ws.check()
+    assert issue.actual in ("1 value(s) missing", "not executed")
+
+
+@_NAMES
+def test_a_backslash_in_a_name_is_not_a_folder(ws: Workspace) -> None:
+    ws.own = "b\\c[1].parquet"
+    ws.loans([7])
+    _write_parquet(ws.downstream_dir / "b" / "c[1].parquet", [1])
+    ws.upstream(_upstream_contract([_expose("branches", "../loans/b/c[1].parquet")]))
+    (issue,) = ws.check()
+    assert issue.severity == "error" and "write the path with '/', not a backslash" in issue.message
+
+
+@_LINKS
+def test_a_link_out_of_the_workspace_leaves_only_its_own_rule_out(
+    ws: Workspace, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    ws.loans([1])
+    outside = tmp_path_factory.mktemp("outside") / "b.parquet"
+    _write_parquet(outside, [1])
+    ws.upstream(_upstream_contract([_expose("branches", "data/b[1].parquet")]))
+    (ws.root / "branches" / "data").mkdir()
+    (ws.root / "branches" / "data" / "b[1].parquet").symlink_to(outside)
+    (issue,) = ws.check(
+        [dict(RULE), {"id": "ids", "type": "completeness", "selector": "branch_id"}]
+    )
+    assert issue.actual == "not executed"
+
+
+@_NAMES
+def test_a_directory_with_a_file_named_like_its_pattern_is_read_whole(ws: Workspace) -> None:
+    ws.loans([1, 2, 3])
+    for name, ids in (("part-1", [1]), ("part-2", [2]), ("*", [3])):
+        _write_parquet(ws.root / "branches" / "data" / f"{name}.parquet", ids)
+    ws.upstream(_upstream_contract([_expose("branches", "data/")]))
+    assert ws.check() == []
+
+
+@_NAMES
+def test_a_backslash_in_the_name_of_a_directory_is_not_a_folder(ws: Workspace) -> None:
+    ws.loans([7])
+    home = ws.root / "branches"
+    for folder, ids in (("a[1]\\z", [1]), ("a1\\z", [7]), ("a1/z", [7])):
+        _write_parquet(home / folder / "b.parquet", ids)
+    ws.upstream(_upstream_contract([_expose("branches", "a[1]\\z/")]))
+    assert "write the path with '/', not a backslash" in _not_executed(ws.check())
+
+
+def test_the_columns_of_key_value_folders_stay(ws: Workspace) -> None:
+    ws.own = "year=2024/v[1].parquet"
+    ws.loans([1])
+    spec = {
+        "exposeId": "loans",
+        "binding": {"platform": "local", "format": "parquet", "location": {"path": ws.own}},
+        "contract": {"schema": [{"name": "year", "type": "integer"}]},
+    }
+    rule = {"id": "years", "type": "completeness", "selector": "year", "severity": "error"}
+    provider = LocalValidationProvider({"base_dir": str(ws.downstream_dir)})
+    assert provider.run_quality_checks(spec, [rule]) == []
+
+
+@pytest.mark.parametrize("folder", ["branch_id=1/old [1]", "old [1]/branch_id=1"])
+def test_the_columns_of_key_value_folders_stay_for_a_directory(ws: Workspace, folder: str) -> None:
+    ws.loans([1])
+    path = ws.root / "branches" / folder / "part-1.parquet"
+    path.parent.mkdir(parents=True)
+    con = duckdb.connect()
+    con.execute(f"COPY (SELECT 5 AS other) TO '{path.with_name('part.tmp')}' (FORMAT PARQUET)")
+    con.close()
+    path.with_name("part.tmp").replace(path)
+    ws.upstream(_upstream_contract([_expose("branches", f"{folder}/")]))
+    assert ws.check() == []
+
+
+def test_a_directory_whose_name_holds_a_pattern_is_read_whole(ws: Workspace) -> None:
+    ws.loans([1, 2])
+    for part, ids in (("part-1", [1]), ("part-2", [2])):
+        _write_parquet(ws.root / "branches" / "old [1]" / f"{part}.parquet", ids)
+    ws.upstream(_upstream_contract([_expose("branches", "old [1]/")]))
+    assert ws.check() == []
+
+    # A directory that the name matches as a pattern is another one, and is not read.
+    ws.loans([1, 2, 3])
+    _write_parquet(ws.root / "branches" / "old 1" / "part-3.parquet", [3])
+    (issue,) = ws.check()
+    assert issue.actual == "1 value(s) missing"
 
 
 def test_an_env_variable_in_the_upstream_path_is_rendered(

@@ -1492,6 +1492,12 @@ _STORAGE_ACTIONS = {
         "from its principal, and revoke any SELECT granted outside the contract that reaches "
         "them (including one to IAM_ALLOWED_PRINCIPALS on the table)"
     ),
+    "restrictedFiles": (
+        "Re-apply: forge writes no statement for a restricted reader. With bucketPolicy: none, "
+        "or for a statement written outside the contract, take it out of the bucket policy by "
+        "hand. Register the location with Lake "
+        "Formation (registerLocation: true), and the reader comes in through it"
+    ),
     "encryption:key-not-enabled": (
         "Bring the key back to the Enabled state (see its KeyState in kms:DescribeKey and "
         "the KMS key states table); until then S3 can neither write nor read its objects"
@@ -1502,7 +1508,7 @@ _STORAGE_ACTIONS = {
 def _storage_problems(dimensions: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """``(message, action)`` for every failed storage dimension."""
     problems: List[Tuple[str, str]] = []
-    for name in ("retention", "encryption", "columnRestrictions"):
+    for name in ("retention", "encryption", "columnRestrictions", "restrictedFiles"):
         dimension = dimensions.get(name) or {}
         if dimension.get("status") != "fail":
             continue

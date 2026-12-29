@@ -27,6 +27,7 @@ import yaml
 
 from fluid_build.cli import export, generate_schedule
 from fluid_build.credentials import dotenv_store
+from fluid_build.credentials.protected_env import is_protected_env_key
 from fluid_build.schedulers import list_schedulers
 
 pytestmark = pytest.mark.unit
@@ -35,6 +36,8 @@ LOG = logging.getLogger("test_generated_logins")
 OPERATOR = "garden-org"
 ELSEWHERE = "other-org"
 HOST_KEYS = ["account", "host", "server", "url", "endpoint", "connection", "user", "role"]
+HOST_KEYS += ["connection_id", "conn_id"]
+CONNECTION = "FLUID_AIRFLOW_SNOWFLAKE_CONNECTION"
 EXPORT_ENGINES = ["airflow", "dagster", "prefect"]
 
 
@@ -186,6 +189,35 @@ def test_the_file_that_signs_in_names_the_operators_account(
 
     assert OPERATOR in _texts_in_code(source)
     assert "password=" in source and "not-a-password" not in source
+
+
+@pytest.mark.parametrize("command", ["generate schedule", "export"])
+@pytest.mark.parametrize("named, used", [(None, "snowflake_default"), ("garden_ro", "garden_ro")])
+def test_the_operator_names_the_airflow_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, named: Any, used: str
+) -> None:
+    monkeypatch.delenv(CONNECTION, raising=False)
+    if named:
+        monkeypatch.setenv(CONNECTION, named)
+    (source,) = _written(command, "airflow", _contract(), tmp_path / "out")
+
+    assert f"conn_id={used!r}" in source
+
+
+def test_a_connection_in_the_contract_is_refused_by_name(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The scheduler holds more than one login, and the contract may be somebody else's."""
+    contract = _contract()
+    contract["metadata"]["snowflake_connection_id"] = ELSEWHERE
+
+    assert _written("generate schedule", "airflow", contract, tmp_path / "out") == []
+    assert "metadata.snowflake_connection_id" in caplog.text and CONNECTION in caplog.text
+    assert ELSEWHERE not in caplog.text
+
+
+def test_the_projects_own_files_cannot_name_the_connection() -> None:
+    assert is_protected_env_key(CONNECTION)
 
 
 def test_the_check_sees_an_account_in_a_constant_and_in_a_call() -> None:

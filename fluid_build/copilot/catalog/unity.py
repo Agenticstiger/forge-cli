@@ -48,6 +48,7 @@ from fluid_build.copilot.catalog.base import (
     CatalogError,
 )
 from fluid_build.copilot.catalog.credentials import (
+    CredentialNotFoundError,
     CredentialResolver,
     UnityCredentials,
 )
@@ -133,13 +134,25 @@ class UnityCatalogAdapter(CatalogAdapter):
                 ],
             ) from exc
 
-        from fluid_build.iac.providers.databricks_auth import client_for_kwargs
+        from fluid_build.copilot.catalog._caller_named import CallerNamedHostError, names_a_server
+        from fluid_build.iac.providers.databricks_auth import can_renew_in_call, client_for_kwargs
+
+        callers_own = names_a_server()
+        if callers_own and not can_renew_in_call():
+            raise CallerNamedHostError(
+                "Source-catalog tools refused the inline unity login: the databricks-sdk of this "
+                "server renews a token where its address cannot be checked. Its operator upgrades "
+                "databricks-sdk, or saves the source."
+            )
 
         try:
             client = client_for_kwargs(
                 self._credentials.to_connection_kwargs(),
                 pinned=self._credentials.own_material_only,
+                renew_in_call=callers_own,
             )
+        except CredentialNotFoundError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise CatalogConnectionError(
                 message=f"Databricks Unity workspace client construction failed: {exc}",

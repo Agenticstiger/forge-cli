@@ -1130,6 +1130,37 @@ def _check_other_planners(validation_result: ValidationResult, contract: Mapping
             )
 
 
+def _warn_unplaced_buckets(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """Say which local exposes ``fluid apply`` may refuse for a bucket whose region the contract
+    does not name: a warning where an apply from here would refuse it, else a note, which
+    ``--strict`` does not count. A location written as ``{{ env.NAME }}`` is read where the
+    variable is set."""
+    from fluid_build.iac.placement import refuses_an_unplaced_bucket
+    from fluid_build.policy.sovereignty import unplaced_bucket_warnings
+
+    from .plan import filled_placement_view
+
+    if not isinstance(contract, Mapping) or not contract.get("sovereignty"):
+        return
+    try:
+        view = filled_placement_view(contract)
+        found = unplaced_bucket_warnings(view)
+        refused = bool(found) and refuses_an_unplaced_bucket(view["sovereignty"])
+    except Exception:  # noqa: BLE001 - the policy check above reports a shape it cannot read
+        return
+    if found:
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_sovereignty",
+            warnings=found if refused else (),
+            notes=() if refused else [text.replace("⚠️", "ℹ️", 1) for text in found],
+            anchor="sovereignty",
+        )
+
+
 def _governance_messages(
     validation_result: ValidationResult,
     contract: Mapping[str, Any],
@@ -1221,6 +1252,7 @@ def _run_contract_rules(
 
         if not sovereignty_valid:
             validation_result.is_valid = False
+        _warn_unplaced_buckets(validation_result, contract)
 
         agent_policy_valid, agent_messages = _governance_messages(
             validation_result, contract, validate_agent_policy, "agent policy"
@@ -1456,6 +1488,28 @@ def _run_contract_rules(
             )
             validation_result.is_valid = False
 
+        # --- policy.privacy.masking that the build of an output would drop ------
+        try:
+            from fluid_build.iac.masking_gate import MASKING_ERROR_FIX, masking_errors
+
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_privacy",
+                masking_errors(contract),
+                anchor="builds",
+                fix=MASKING_ERROR_FIX,
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_privacy",
+                [f"The masking of the outputs could not be checked ({type(exc).__name__})"],
+                anchor="builds",
+                fix="Report it as a forge-cli bug, with the contract if you can share it.",
+            )
+
         # --- policy.privacy.masking on what the local provider writes ------
         # A rule the apply cannot check is an error; one it checks against the written
         # data is a note (the contract is right as written when its SQL treats the column).
@@ -1644,6 +1698,28 @@ def _run_contract_rules(
 
         _check_glue_layout(validation_result, contract)
 
+        # --- two exposes on one table, and only one restricts a column (NOTE) -----
+        # A note, not a warning: the contract is as valid as before, also under --strict.
+        try:
+            from fluid_build.output_ports.vector import embedded_columns
+            from fluid_build.policy.shared_table import shared_table_warnings
+
+            _add_findings(
+                validation_result,
+                contract,
+                "contract_shared_table_restrictions",
+                notes=shared_table_warnings(contract, embedded=embedded_columns),
+                anchor="exposes",
+            )
+        except Exception as exc:  # noqa: BLE001 - reported, never skipped
+            _add_stopped_check(
+                validation_result,
+                contract,
+                exc,
+                "shared table check",
+                "whether two exposes of one table restrict the same columns",
+            )
+
         # --- pgvector vector output-port binding checks ---------------------
         # A pgvector-bound expose (binding.platform: pgvector) needs a vector
         # dimension and non-colliding embeddings-table names — surface a clean
@@ -1763,6 +1839,7 @@ def _run_contract_rules(
                 pointer="",
             )
 
+        _dbt_warehouse_check(validation_result, contract)
         _dbt_runtime_platform_check(validation_result, contract)
         _dbt_table_notes(validation_result, contract)
 
@@ -3544,6 +3621,33 @@ def _dbt_column_type_check(
     )
 
 
+def _dbt_warehouse_refusal(build: Mapping[str, Any], contract: Mapping[str, Any]) -> Optional[str]:
+    """``warehouse_refusal`` of a build that dbt runs, as ``fluid plan`` and ``apply`` ask it."""
+    from fluid_build.build_runners.base import starts_dbt
+    from fluid_build.engines.dbt._types import warehouse_refusal
+
+    return warehouse_refusal(build, contract) if starts_dbt(dict(build)) else None
+
+
+def _dbt_warehouse_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """A dbt build that names no warehouse and that forge does not choose one for, as an error:
+    its exposes are on two, or on another than the contract's first expose."""
+
+    def findings(build: Mapping[str, Any]) -> List[str]:
+        message = _dbt_warehouse_refusal(build, contract)
+        return [message] if message else []
+
+    _dbt_build_findings(
+        validation_result,
+        contract,
+        findings,
+        event="contract_dbt_warehouse",
+        anchor="builds",
+        check="dbt warehouse",
+        unchecked="a dbt build that names no warehouse",
+    )
+
+
 def _dbt_runtime_platform_check(
     validation_result: ValidationResult, contract: Mapping[str, Any]
 ) -> None:
@@ -3552,9 +3656,11 @@ def _dbt_runtime_platform_check(
     without a ``profiles.yml`` of the project's own)."""
 
     def findings(build: Mapping[str, Any]) -> List[str]:
-        from fluid_build.engines.dbt._types import runtime_platform_unset_for_databricks
+        from fluid_build.engines.dbt import _types as dbt_types
 
-        message = runtime_platform_unset_for_databricks(build, contract)
+        if _dbt_warehouse_refusal(build, contract):
+            return []  # said by the check above, with the same line to write
+        message = dbt_types.runtime_platform_unset_for_databricks(build, contract)
         return [message] if message else []
 
     _dbt_build_findings(

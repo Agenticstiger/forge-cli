@@ -19,8 +19,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build._errors import spell
 from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
+from fluid_build.providers._duckdb_names import PlainNames
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
+    DuckDBSandboxError,
     confine_connection_sql,
     declaration_roots,
     declared_output,
@@ -142,6 +144,13 @@ def _null_issue(name: str, nulls: int, rows: Optional[int]) -> ValidationIssue:
         actual=f"{nulls} null",
         suggestion=f"Fill '{name}' in the build, or declare it with required: false",
     )
+
+
+def _names_one_file(path: str) -> bool:
+    """Whether a reference's ``path`` is a file, whatever its name looks like: DuckDB would take
+    ``b[1].parquet`` for a pattern and read a ``b1.parquet`` beside it. ``<directory>/*.parquet``
+    stands for a directory, also when a file in it has that very name."""
+    return not os.path.basename(path).startswith("*.") and os.path.isfile(path)
 
 
 def _scoped_reference(
@@ -274,6 +283,7 @@ class LocalValidationProvider(ValidationProvider):
             read_only=read_only,
             config=config,
             before_lock=None if "TimeZone" in (config or {}) else self._pin_zone,
+            contract_dir=self.base_dir,
         )
 
     def _pin_zone(self, con: Any) -> None:
@@ -681,7 +691,11 @@ class LocalValidationProvider(ValidationProvider):
         return fields
 
     def _with_references(
-        self, allow: DuckDBAllowlist, resource_spec: Dict[str, Any], rules: List[Dict[str, Any]]
+        self,
+        allow: DuckDBAllowlist,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+        names: PlainNames,
     ):
         """``(allow, resolve_reference)``: the files the reference rules read, granted.
 
@@ -692,9 +706,8 @@ class LocalValidationProvider(ValidationProvider):
         declare files in (``DuckDBAllowlist.with_declared``: its own directory, its workspace
         and the operator's ``FLUID_DUCKDB_ALLOWED_DIRS``). A reference that cannot be resolved,
         or whose file is outside them or does not exist yet, leaves its rule "not executed"
-        with the reason, never passed.
+        with the reason, never passed. ``names`` holds the names the SQL calls the files by.
         """
-        from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declaration_roots
         from fluid_build.providers.quality_engine import rule_references
 
         wanted = rule_references(rules, expose_columns(resource_spec))
@@ -719,6 +732,9 @@ class LocalValidationProvider(ValidationProvider):
                 continue
             try:
                 granted = allow.with_declared(ref.path, within=within)
+                one_file = _names_one_file(ref.path)
+                if one_file:
+                    granted = allow.with_one_file(ref.path, within=within)
             except DuckDBSandboxError as exc:
                 refused[(product, column)] = spell(exc.what)
                 continue
@@ -732,8 +748,13 @@ class LocalValidationProvider(ValidationProvider):
             except LookupError as exc:
                 refused[(product, column)] = str(exc)
                 continue
+            try:
+                named = names.file(ref.path) if one_file else names.pattern(ref.path)
+            except DuckDBSandboxError as exc:
+                refused[(product, column)] = spell(exc.what)
+                continue
             allow = granted
-            found[(product, column)] = ref
+            found[(product, column)] = replace(ref, path=named)
 
         def resolve(product: str, column: str) -> str:
             key = (product, column)
@@ -772,6 +793,13 @@ class LocalValidationProvider(ValidationProvider):
     ) -> List[Any]:
         """Execute DQ rules against a local file via DuckDB: every rule's ``QualityCheckResult``,
         or, when the file cannot be read at all, the generic ``ValidationIssue`` for it."""
+        with PlainNames() as names:
+            return self._quality_by(names, resource_spec, rules)
+
+    def _quality_by(
+        self, names: PlainNames, resource_spec: Dict[str, Any], rules: List[Dict[str, Any]]
+    ) -> List[Any]:
+        """:meth:`_quality`, with the files called by ``names`` in its SQL."""
         if skipped := _quality_not_run(self.config, resource_spec):
             return skipped
         file_path, abs_path, refused = self._output_file(resource_spec)
@@ -838,7 +866,9 @@ class LocalValidationProvider(ValidationProvider):
                         path="exposes[].binding.location",
                     )
                 ]
-            allow, resolver = self._with_references(DuckDBAllowlist.none(), resource_spec, rules)
+            allow, resolver = self._with_references(
+                DuckDBAllowlist.none(), resource_spec, rules, names
+            )
             conn = self._connect(
                 abs_path, allow=allow, read_only=True, config=_expression_config(rules)
             )
@@ -876,13 +906,25 @@ class LocalValidationProvider(ValidationProvider):
                     path="contract.dq.rules",
                 )
             ]
-        table_ref = "{fn}({p})".format(fn=read_fn, p=quote_ansi_string_literal(abs_path))
-        # The rules are contract input: they reach the file they check, no other.
+        # The rules are contract input: they reach the file they check and the ones they refer to.
         allow, resolver = self._with_references(
             DuckDBAllowlist.none().with_one_file(abs_path, within=self._roots or ()),
             resource_spec,
             rules,
+            names,
         )
+        try:
+            named = names.file(abs_path, alone=resolver is None)
+        except DuckDBSandboxError as exc:
+            return [
+                ValidationIssue(
+                    severity="error",
+                    category="quality",
+                    message=f"Cannot run quality checks: {spell(exc.what)}. {spell(exc.fix)}",
+                    path="contract.dq.rules",
+                )
+            ]
+        table_ref = "{fn}({p})".format(fn=read_fn, p=quote_ansi_string_literal(named))
         conn = self._connect(allow=allow, config=_expression_config(rules))
         try:
 
@@ -916,9 +958,15 @@ class LocalValidationProvider(ValidationProvider):
 
     def run_invariants(self, contract: Dict[str, Any]) -> Optional[List[Any]]:
         """Judge the contract's rules about valid data on DuckDB: one view per expose that is a
-        file this run can read, every such file on the sandbox allowlist and no other path.
+        file this run can read, every such file on the sandbox allowlist and no other path. Each
+        is read by a name that stands for it alone, so one output is never read for another.
         An expose that is not a readable file (a DuckDB database, a missing file, a table another
         engine writes) has no view, so a rule that reads it is listed as not executed."""
+        with PlainNames() as names:
+            return self._invariants_by(names, contract)
+
+    def _invariants_by(self, names: PlainNames, contract: Dict[str, Any]) -> Optional[List[Any]]:
+        """:meth:`run_invariants`, with the files called by ``names`` in its SQL."""
         from fluid_build import fluid_sql as fs
         from fluid_build.providers import quality_invariants as qi
         from fluid_build.providers.quality_engine import QueryTimeout
@@ -945,8 +993,6 @@ class LocalValidationProvider(ValidationProvider):
         # Each file is granted only inside the roots a contract may declare files in (the
         # contract's directory or the workspace), as a reference check grants its upstream's file;
         # a path outside them has no view, so a rule that reads it is not executed.
-        from fluid_build.providers._duckdb_sandbox import DuckDBSandboxError, declaration_roots
-
         within = declaration_roots(Path(self.base_dir).resolve())
         allow = DuckDBAllowlist.none()
         for expose_id, (path, reader) in list(files.items()):
@@ -963,14 +1009,15 @@ class LocalValidationProvider(ValidationProvider):
             for expose_id, (path, reader) in files.items():
                 try:
                     name = fs.sql_name("duckdb", expose_id)
+                    named = names.file(path, alone=len(files) == 1)
                     sql = (
                         f"CREATE VIEW {name} AS "
-                        f"SELECT * FROM {reader}({quote_ansi_string_literal(path)})"
+                        f"SELECT * FROM {reader}({quote_ansi_string_literal(named)})"
                     )
                     confine_connection_sql(conn, sql)
                     # binding the view reads the file's header, so it is stopped like a query
                     with_duckdb_timeout(conn, lambda text: conn.execute(text))(sql)
-                except (duckdb.Error, ValueError, QueryTimeout):
+                except (duckdb.Error, DuckDBSandboxError, ValueError, QueryTimeout):
                     continue  # no view: a rule that reads this expose is not executed
                 table_of[expose_id] = name
 

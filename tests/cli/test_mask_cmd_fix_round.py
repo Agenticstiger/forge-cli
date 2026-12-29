@@ -159,10 +159,15 @@ class TestWholePolicyOnEveryWrittenExpose:
 
 
 class TestPathsAndErrors:
-    def test_a_backslash_in_a_directory_name_is_read_as_itself(self, workspace):
+    def test_a_source_with_a_backslash_in_its_name_is_refused(self, workspace, capsys):
+        """DuckDB 2 would read ``rec/in``, another folder, and mask that one."""
         (workspace / "records").rename(workspace / "rec\\in")
-        assert _mask(source="rec\\in") == 0
-        assert (workspace / "masked" / "dues.parquet").is_file()
+        assert _mask(source="rec\\in") == 1
+        captured = capsys.readouterr()
+        said = " ".join((captured.out + captured.err).replace("│", " ").split())
+        assert "has a backslash in it" in said
+        assert "Rename the folder (or the file) without the backslash" in said
+        assert not list(workspace.glob("masked/**/*"))
 
     def test_a_quote_in_a_directory_name_is_read_as_itself(self, workspace):
         (workspace / "records").rename(workspace / "o'hara")

@@ -208,7 +208,12 @@ def mask_published(value: _T) -> _T:
     As :func:`mask_stored`, and each value the contract holds under a credential's key is masked
     wherever else it stands. A placeholder stays, and so does the text around one unless that holds
     a credential itself. A key that says where a secret is kept, or which mode of authentication
-    is used, keeps its value. ``value`` itself is returned when there is nothing to mask."""
+    is used, keeps its value. ``value`` itself is returned when there is nothing to mask.
+
+    A credential that a URL's parameter, a header or a pair names is masked in what this leaves
+    (:mod:`fluid_build.util.credential_shapes`)."""
+    from fluid_build.util.credential_shapes import mask_shapes
+
     judged = _map_strings(value, lambda _key, text: _PLACEHOLDER.sub(_STAND_IN, text))
     secrets = contract_secrets(judged)
 
@@ -217,7 +222,7 @@ def mask_published(value: _T) -> _T:
         return mask_record_text(text, secrets)
 
     masked = _published(value, _walk(judged, mask), mask, None)
-    return value if masked == value else masked  # type: ignore[no-any-return]
+    return mask_shapes(value if masked == value else masked)  # type: ignore[no-any-return]
 
 
 def mask_record_text(text: str, secrets: Tuple[str, ...]) -> str:
@@ -400,6 +405,19 @@ def _published(value: Any, masked: Any, mask: Mask, key: Optional[str]) -> Any:
     if value.strip() and _holds_secret(key):
         masked = REDACTED
     parts = _PLACEHOLDER.split(value)
+    if len(parts) > 1 and not _holds_secret(key):
+        from fluid_build.util.credential_shapes import open_header
+
+        # A log hides all behind ``Cookie:`` or ``Authorization:``. Here the name of the cookie or
+        # the scheme stays beside a placeholder, so what stands behind the header's name is judged
+        # by itself.
+        header = open_header(value)
+        if header is not None:
+            parts = _PLACEHOLDER.split(header[1])
+            rest = mask(_PLACEHOLDER.sub(_STAND_IN, header[1]))
+            if _in_order(parts, rest) and _in_order(parts, mask(header[1])):
+                return value
+            return masked if _STAND_IN not in str(masked) else REDACTED
     # Judged with the stand-in and as it is: next to a word, ``password=`` is not read as a key.
     if len(parts) > 1 and _in_order(parts, str(masked)) and _in_order(parts, mask(value)):
         return value  # only a placeholder was hidden, or nothing

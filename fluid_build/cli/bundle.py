@@ -37,6 +37,7 @@ from .._console import shown_error
 from ..loader import RefResolutionError, collect_overlay_warnings, contract_has_refs
 from ..observability.secret_redactor import SecretRedactingFilter
 from ..observability.tracing import traced_stage
+from ._logging import OwnLinesOnly, wire_log_wanted
 
 COMMAND = "bundle"
 
@@ -440,6 +441,10 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         # The handler is shared by loggers that do not propagate, so the filter sits on it:
         # the records of every one of them print masked.
         _stderr_handler.addFilter(SecretRedactingFilter())
+        if (
+            not wire_log_wanted()
+        ):  # it goes on the root logger too, where the libraries' lines arrive
+            _stderr_handler.addFilter(OwnLinesOnly())
         for _lgr in [logging.getLogger(), logger, logging.getLogger("fluid.loader")]:
             for h in list(_lgr.handlers):
                 if getattr(h, "stream", None) is sys.stdout:

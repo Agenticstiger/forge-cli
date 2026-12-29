@@ -116,6 +116,10 @@ def __init__(self, *, project=None, region=None, logger=None, **kwargs):
 All providers receive `project`, `region`, and `logger` from the CLI. Extra
 keyword arguments are stored in `self.extra`.
 
+Log through that `logger`, or through the helper methods below, which use it.
+The lines of a logger with a name of your own are shown from `WARNING` up only,
+like those of any library, unless `FLUID_LOG_WIRE=1` is set.
+
 ### Abstract Methods (required)
 
 | Method | Signature | Returns |

@@ -177,7 +177,7 @@ class TestEmitDimensionalVariants:
 
 def _write_auxiliary_artifacts(args, *, output_path, logical) -> None:
     """The files beside a model, as ``fluid forge data-model`` lists them, on disk."""
-    for path, (_kind, text) in _auxiliary_artifacts(args, output_path, logical).items():
+    for path, (_kind, text) in _auxiliary_artifacts(args, output_path, logical, []).items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
@@ -249,7 +249,7 @@ class TestWriteAuxiliaryArtifacts:
 
         monkeypatch.setattr(
             "fluid_build.cli.forge_data_model.emit_ddl_files",
-            lambda _logical: {
+            lambda _logical, **_: {
                 "../escaped.sql": "create table escaped (id string);\n",
                 "/tmp/absolute.sql": "create table absolute (id string);\n",
             },

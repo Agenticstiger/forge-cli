@@ -1946,7 +1946,7 @@ def test_a_folding_duckdb_warns_once_per_run(version, new_run, tmp_path, caplog)
     have = ".".join(str(n) for n in version)
     assert f"DuckDB {have}" in message
     assert "duckdb<2" in message
-    assert "#29765" in message
+    assert "by its text and can open another one" in message
     assert f"{sandbox.PATH_CHECK_ENV}=strict" in message
 
 
@@ -1958,7 +1958,7 @@ def test_the_operator_can_refuse_a_folding_duckdb(value, new_run, tmp_path) -> N
         secure_duckdb_connect(allow=DuckDBAllowlist.none().with_dirs(tmp_path))
     assert "DuckDB 2.0.1" in refused.value.what
     assert f"{sandbox.PATH_CHECK_ENV}=strict" in refused.value.what
-    assert "#29765" in refused.value.why
+    assert "by its text" in refused.value.why
     assert "duckdb<2" in refused.value.fix
 
 

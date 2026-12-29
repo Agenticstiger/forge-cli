@@ -345,7 +345,7 @@ def forget_filled_after() -> Iterator[None]:
             _FILLED.update(before)
 
 
-def as_written(contract: Mapping[str, Any]) -> Any:
+def as_written(contract: Mapping[str, Any], *, anywhere: bool = True) -> Any:
     """``contract``, as it was rendered, with its placeholders put back (:func:`remember_filled`).
 
     For a copy of the contract that others can read: what an environment variable held is the
@@ -353,7 +353,8 @@ def as_written(contract: Mapping[str, Any]) -> Any:
     no variable was filled into is returned as it is. For a product this process has rendered no
     contract of, what was filled into any contract is put back: a wrong placeholder there is
     better than a value. A program that handles several contracts puts each into
-    :func:`forget_filled_after`, so that none shows another's placeholder."""
+    :func:`forget_filled_after`, so that none shows another's placeholder. ``anywhere=False``: a
+    text the author wrote as it stands stays, whatever variable holds the same."""
     with _FILLED_LOCK:
         mine = _FILLED.get(str(contract.get("id")))
         texts = dict(mine) if mine is not None else {}
@@ -379,7 +380,7 @@ def as_written(contract: Mapping[str, Any]) -> Any:
         if not isinstance(node, str) or node not in written:
             return node
         own = texts.get((where, node))
-        if own is not None and (own != node or len(node) < _PUT_BACK_ANYWHERE):
+        if own is not None and (own != node or len(node) < _PUT_BACK_ANYWHERE or not anywhere):
             return own
         return written[node]
 

@@ -433,7 +433,7 @@ def _generate_from_intent(
             f"-- Stage: {_comment_safe(name)}\n"
         )
         if depends_on:
-            header += f"-- Depends on: {', '.join(depends_on)}\n"
+            header += f"-- Depends on: {_comment_safe(', '.join(str(d) for d in depends_on))}\n"
 
         if sql:
             body, reason = _materialise(sql, outputs.get(str(name)))

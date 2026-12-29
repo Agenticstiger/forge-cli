@@ -27,7 +27,7 @@ from fluid_build.build_runners.kafka_connect.iceberg_sink_validation import (
     validate_iceberg_sink,
 )
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 _JDBC_URI = "jdbc:postgresql://catalog-db:5432/iceberg"
 _REFUSED = "derive different warehouses from binding.location.bucket and path"

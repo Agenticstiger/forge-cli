@@ -15,8 +15,9 @@ The real ``fluid`` CLI applies a garden's two tables, one whose semantics join t
 * a view dropped by hand fails ``fluid verify`` and the next apply creates it again; one replaced
   by hand with another expression fails ``fluid verify`` with the difference; a table built again
   without a column a metric reads fails it as a view that does not answer;
-* a contract forge's emitter wrote, with one table whose semantics do not fit a view, applies:
-  the other table gets its view, which counts rows, and the run names the one without;
+* a contract forge's emitter wrote, with one table whose semantics do not fit a view, applies
+  into the source's schema, which is there already: the other table gets its view, which counts
+  rows, and the run names the one without;
 * a row filter on a table that has a view stops the apply, and nothing changes; with the
   semantics taken out the apply drops the view and sets the policy.
 
@@ -41,6 +42,7 @@ import yaml
 
 from ._live_names import LiveNames
 from ._live_snowflake import connect_kwargs
+from .conftest import create_container
 from .test_snowflake_semantics_forged import _forged_hubs
 
 pytestmark = [
@@ -507,6 +509,9 @@ def test_live_a_forged_contract_gives_a_view_to_the_table_that_fits(
     contract["metadata"]["owner"]["team"] = "library"
     for expose in contract["exposes"]:
         expose["binding"]["location"].update(database=live_db, schema=_SCHEMA)
+    # The contract shares the database and the schema of its source, so an apply creates neither.
+    assert contract["packaging"]["containers"]["schema"] == "shared"
+    create_container(sf_connection, live_db, _SCHEMA)
     (loans,) = [e for e in contract["exposes"] if e["exposeId"] == "hub_loans"]
     loans["semantics"]["dimensions"].append(
         {

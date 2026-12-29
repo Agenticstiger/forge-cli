@@ -24,6 +24,7 @@ import logging
 import re
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
+from ..util.credential_shapes import mask_shapes
 from ..util.prose_masking import is_credential_label, mask_prose, own_secrets, text_secrets
 from .base import UnsupportedBindingError
 from .provider_match import is_cloud
@@ -98,7 +99,9 @@ def _masked(contract: Mapping[str, Any], secrets: Tuple[str, ...]) -> Any:
             return [walk(item, f"{where}[{index}]", text) for index, item in enumerate(node)]
         if not text or not isinstance(node, str):
             return node
-        shown = mask_prose(node, secrets)
+        # The second look a table's record gets too, at each text by itself: put together with
+        # other words, a link in one would have the rest read as its parameters.
+        shown = mask_shapes(mask_prose(node, secrets))
         changed = changed or shown != node
         return shown
 

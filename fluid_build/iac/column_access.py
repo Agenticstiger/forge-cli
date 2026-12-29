@@ -50,11 +50,33 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 from ..policy.column_selection import ColumnSelectionError, selected_columns
 from .base import UnsupportedBindingError
-from .principals import AWS, aws_principal_key, principal_map, resolve_principal
+from .principals import (
+    AWS,
+    AWS_IAM_ALLOWED_PRINCIPALS,
+    HOLDS,
+    MAY_SHARE,
+    MEMBER,
+    aws_principal_is_saml,
+    aws_principal_key,
+    aws_principal_relation,
+    principal_map,
+    resolve_principal,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -384,6 +406,194 @@ def _lf_grant_where(where: str, index: int) -> str:
     return f"{where}: governance.lakeFormation.grants[{index}]"
 
 
+@dataclass(frozen=True)
+class WithheldColumns:
+    """The columns the restrictions keep from an identity, against a grant to a set that may
+    hold it. Lake Formation unions grants, so an identity whose own grant excludes a column
+    reads it through one to its account or to a group it signs in with."""
+
+    #: ``{aws_principal_key: (identity as written, columns)}`` of each denied or masked one.
+    withheld: Mapping[str, Tuple[str, Tuple[str, ...]]]
+    #: The same of each reader that an allow list leaves out, for ``fluid verify``: the emitter
+    #: excludes such a column from every grant the list does not name, a set's included.
+    left_out: Mapping[str, Tuple[str, Tuple[str, ...]]]
+    #: ``{column: keys an ``access: allow`` names}``.
+    allowed: Mapping[str, FrozenSet[str]]
+
+    def reached_through(
+        self, principal: str, columns: Iterable[str], relation: str = HOLDS
+    ) -> Dict[str, Tuple[str, ...]]:
+        """``{identity: its withheld columns among columns}`` for each identity to which
+        ``principal`` stands in ``relation``
+        (:func:`~fluid_build.iac.principals.aws_principal_relation`), where a grant to
+        ``principal`` reaches ``columns``.
+
+        A principal that an ``allow`` names for a column is the contract's own word that it reads
+        it, whoever comes in as it. That does not help an account that holds the denied one:
+        there the two are certain to meet.
+        """
+        key = aws_principal_key(principal)
+        reaches = set(columns)
+        unnamed = {c for c in reaches if key not in self.allowed.get(c, frozenset())}
+        certain = relation == HOLDS and not aws_principal_is_saml(principal)
+        found: Dict[str, Tuple[str, ...]] = {}
+        for kept, open_to in (
+            (self.withheld, reaches if certain else unnamed),
+            (self.left_out if relation == HOLDS else {}, unnamed),
+        ):
+            for held, (identity, withheld) in kept.items():
+                hit = tuple(c for c in withheld if c in open_to)
+                if hit and aws_principal_relation(principal, held) == relation:
+                    more = found.get(identity, ())
+                    found[identity] = (*more, *(c for c in hit if c not in more))
+        return found
+
+
+def lf_withheld(
+    exposure: Mapping[str, Any],
+    binding: Mapping[str, Any],
+    index: int = 0,
+    expected: Optional[Mapping[str, Sequence[str]]] = None,
+) -> WithheldColumns:
+    """What the expose's ``deny`` and ``mask`` restrictions withhold, from whom. ``expected`` is
+    :func:`lf_expected_exclusions`'s, which adds the readers an allow list leaves out."""
+    restrictions = restrictions_for(exposure, index)
+    where = _where(exposure, index)
+    mapping = principal_map(binding) if restrictions else None
+    order = restricted_columns(exposure, restrictions)
+    names: Dict[str, str] = {}
+    withheld: Dict[str, set[str]] = {}
+    allowed: Dict[str, set[str]] = {}
+    for restriction in restrictions:
+        if restriction.access == ALLOW:  # a list that names nobody here still closes the column
+            for column in restriction.columns:
+                allowed.setdefault(column, set())
+        for identity in resolve_principal(
+            restriction.principal, mapping, platform=AWS, where=where
+        ):
+            key = aws_principal_key(identity)
+            if restriction.access == ALLOW:
+                for column in restriction.columns:
+                    allowed[column].add(key)
+            else:
+                names.setdefault(key, identity)
+                withheld.setdefault(key, set()).update(restriction.columns)
+    left_out = {
+        aws_principal_key(identity): (identity, tuple(columns))
+        for identity, columns in (expected or {}).items()
+        if identity != AWS_IAM_ALLOWED_PRINCIPALS
+    }
+    return WithheldColumns(
+        {key: (names[key], tuple(c for c in order if c in cs)) for key, cs in withheld.items()},
+        left_out,
+        {column: frozenset(keys) for column, keys in allowed.items()},
+    )
+
+
+def lf_set_grant_refusal(
+    kind: str, at: str, principal: str, could: str, holds: str, narrower: str
+) -> UnsupportedBindingError:
+    """The refusal of a read grant to a set that may hold a principal the contract keeps
+    something from: ``could`` says what that one could still read, ``holds`` whom it may hold.
+    ``narrower`` is the way that keeps a grant to a SAML user or group, which no role replaces."""
+    by_role = "Grant each reader by its own IAM role or user ARN."
+    return UnsupportedBindingError(
+        kind,
+        f"{at} lets {principal} read the table, and that names a set of principals that may "
+        f"hold {holds}. Lake Formation unions grants, so it could still read {could} through "
+        "that grant.",
+        (narrower, by_role) if aws_principal_is_saml(principal) else (by_role,),
+    )
+
+
+def _columns_of(reached: Mapping[str, Sequence[str]]) -> str:
+    return ", ".join(sorted({column for hit in reached.values() for column in hit}))
+
+
+_NAME_THE_READERS = (
+    "Name every reader of these columns with access: allow in policy.authz.columnRestrictions, "
+    "this one included: the list is closed, and forge-cli excludes the columns from every other "
+    "grant. Its people then read the columns, also those who are denied them elsewhere."
+)
+
+
+def _refuse_what_reaches(
+    rule: WithheldColumns, at: str, principal: str, columns: Iterable[str]
+) -> None:
+    """Refuse a read grant through which a denied or masked identity could still read a column
+    withheld from it: one to a set that may hold it, or one to a role of an account that is
+    denied as a whole. Here, so ``fluid validate`` says it too."""
+    columns = set(columns)
+    reached = rule.reached_through(principal, columns)
+    if reached:
+        raise lf_set_grant_refusal(
+            "column-restriction-unenforceable",
+            at,
+            principal,
+            _columns_of(reached),
+            f"{', '.join(sorted(reached))}, from which the contract's column restrictions "
+            f"withhold {_columns_of(reached)}",
+            _NAME_THE_READERS,
+        )
+    denied = rule.reached_through(principal, columns, MEMBER)
+    if denied:
+        raise UnsupportedBindingError(
+            "column-restriction-unenforceable",
+            f"{at} lets {principal} read {_columns_of(denied)}, and the contract's column "
+            f"restrictions withhold them from {', '.join(sorted(denied))}, the whole account it "
+            "belongs to. Lake Formation gives it what its own grant says.",
+            (
+                "Deny each role or user by its own ARN.",
+                "Or name it with access: allow in policy.authz.columnRestrictions, with every "
+                "other reader of these columns, if it may read them.",
+            ),
+        )
+
+
+def lf_shared_readers(
+    exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int = 0
+) -> List[str]:
+    """What ``fluid validate`` warns of: read grants to a SAML group, or to a role, beside a
+    denied or masked SAML user or group of the same provider or account. The restriction holds
+    for what that one was given. A person who comes in as both reads the column, and who that is
+    only the identity provider knows, so the contract is not refused."""
+    exclusions = lf_exclusions(exposure, binding, index)
+    if exclusions is None:
+        return []
+    rule = lf_withheld(exposure, binding, index)
+    order = restricted_columns(exposure, restrictions_for(exposure, index))
+    grants = ((binding.get("governance") or {}).get("lakeFormation") or {}).get("grants") or []
+    shared: Dict[Tuple[str, Tuple[str, ...]], List[str]] = {}
+    for i, grant in enumerate(grants):
+        if not lf_grant_reads(grant):
+            continue
+        principal = str(grant.get("principal"))
+        reaches = set(grant.get("columns") or order).difference(exclusions.get(i, ()))
+        for identity, columns in rule.reached_through(principal, reaches, MAY_SHARE).items():
+            shared.setdefault((identity, columns), []).append(principal)
+    return [
+        f"{_where(exposure, index)}: {lf_share_line(identity, readers, columns)}. "
+        f"If that is meant, say so: {_NAME_THE_READERS}"
+        for (identity, columns), readers in shared.items()
+    ]
+
+
+def lf_share_line(identity: str, readers: Sequence[str], columns: Sequence[str]) -> str:
+    """One line on a restricted principal and the readers that one person can come in as too.
+    No ``columns`` means every row, for a row filter."""
+    what = ", ".join(columns)
+    kept = (
+        f"{what} is withheld from {identity} and open to"
+        if columns
+        else (f"{identity} is filtered, and every row is open to")
+    )
+    return (
+        f"{kept} {', '.join(dict.fromkeys(readers))}; a person who comes in both ways could still "
+        f"read {what or 'every row'}, as Lake Formation unions grants, and who that is only the "
+        "identity provider knows"
+    )
+
+
 def lf_exclusions(
     exposure: Mapping[str, Any], binding: Mapping[str, Any], index: int = 0
 ) -> Optional[Dict[int, Tuple[str, ...]]]:
@@ -394,7 +604,11 @@ def lf_exclusions(
     restrictions, each read grant's excluded columns are the restricted ones its
     principal may not read, and a grant that already declares ``excludedColumns``
     (or a ``columns`` projection) must agree, or the emit is refused rather than
-    left with two policies that disagree.
+    left with two policies that disagree. A read grant to a set of principals (an account, a
+    SAML group) that may hold a denied or masked identity is refused where that identity could
+    read a withheld column through it, and so is one to a role of an account denied as a whole
+    (:class:`WithheldColumns`). What only an identity provider knows is a warning
+    (:func:`lf_shared_readers`).
     """
     restrictions = restrictions_for(exposure, index)
     if not restrictions:
@@ -423,6 +637,7 @@ def lf_exclusions(
 
     readers = lf_readers(grants)
     by_column = column_readers(exposure, restrictions, resolve, readers, where=where)
+    rule = lf_withheld(exposure, binding, index)
     out: Dict[int, Tuple[str, ...]] = {}
     for i, grant in enumerate(grants):
         if not lf_grant_reads(grant):
@@ -441,6 +656,7 @@ def lf_exclusions(
                     "which the contract's column restrictions do not let it read.",
                     ("Drop those columns from the grant's columns, or change the restriction.",),
                 )
+            _refuse_what_reaches(rule, _lf_grant_where(where, i), principal, declared_columns)
             continue
         if declared_excluded is not None and set(declared_excluded) != set(excluded):
             raise UnsupportedBindingError(
@@ -453,6 +669,9 @@ def lf_exclusions(
                     "restrictions), or change it or the restrictions until they match.",
                 ),
             )
+        _refuse_what_reaches(
+            rule, _lf_grant_where(where, i), principal, set(by_column).difference(excluded)
+        )
         regrant = {str(p).upper() for p in grant.get("permissionsWithGrantOption") or ()}
         if excluded and LF_READ_PERMISSIONS & regrant:
             # Refused here, not first at emit, so `fluid validate` says it too.
@@ -523,12 +742,17 @@ __all__ = [
     "MASK",
     "MASK_RULES",
     "Restriction",
+    "WithheldColumns",
     "authz_readers",
     "column_masks",
     "column_readers",
     "lf_exclusions",
     "lf_grant_reads",
     "lf_readers",
+    "lf_set_grant_refusal",
+    "lf_share_line",
+    "lf_shared_readers",
+    "lf_withheld",
     "lf_expected_exclusions",
     "restricted_columns",
     "restrictions_for",

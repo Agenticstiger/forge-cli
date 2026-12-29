@@ -336,7 +336,9 @@ def _require_present(path: str, product_id: str, expose_id: str) -> None:
         # wildcard), and no file system call takes it.
         raise LookupError(f"{path!r} cannot be read ({exc})") from exc
     if any(ch in path for ch in "*?["):
-        if not glob.glob(path):
+        from fluid_build.providers._duckdb_names import directory_as_named
+
+        if not glob.glob(directory_as_named(path)):
             raise LookupError(
                 f"{path} matches no file, so {product_id} has not been built here "
                 f"(expose {expose_id})"

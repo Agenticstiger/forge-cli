@@ -799,3 +799,52 @@ def test_a_paired_authenticator_may_sign_in_through_the_browser(
 
     assert params["account"] == ATTACKER
     assert params["authenticator"] == "externalbrowser"
+
+
+LAYERED = pytest.mark.parametrize(
+    "written",
+    [
+        "app-app-app-attacker-acct",
+        "APP-app-App-app-attacker-acct",
+        "https://app-app-app-attacker-acct.snowflakecomputing.com/",
+    ],
+)
+
+
+@LAYERED
+def test_every_check_ends_at_the_account_that_is_signed_in_to(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, written: str
+) -> None:
+    """The browser sign-in is allowed for the host the operator paired and goes to that host."""
+    from fluid_build.providers.snowflake.util.config import get_connection_params
+
+    _operator_env(
+        monkeypatch, SNOWFLAKE_ACCOUNT="operatoracct", SNOWFLAKE_AUTHENTICATOR="externalbrowser"
+    )
+    monkeypatch.setenv(ALLOWLIST, f"SNOWFLAKE_AUTHENTICATOR@{HOST}")
+
+    params = get_connection_params(contract=_contract(written), project_root=tmp_path)
+
+    assert params["account"] == ATTACKER
+
+
+@LAYERED
+def test_an_account_that_is_normalised_once_is_normalised(written: str) -> None:
+    from fluid_build.providers.snowflake.util.config import _normalize_account_identifier
+
+    once = _normalize_account_identifier(written)
+
+    assert once == ATTACKER == _normalize_account_identifier(once)
+
+
+def test_a_text_longer_than_a_host_name_names_no_account() -> None:
+    from fluid_build.providers.snowflake.util import config
+
+    longest = "app-" * 61 + ATTACKER[-11:]
+    assert len(longest) == 255
+    assert config._normalize_account_identifier(longest) == ATTACKER[-11:]
+
+    with patch.object(config, "_shortened_account", wraps=config._shortened_account) as shortened:
+        with pytest.raises(ValueError, match="at most 255"):
+            config._normalize_account_identifier("app-" * 100_000 + ATTACKER)
+    assert shortened.call_count == 1  # no round for each prefix

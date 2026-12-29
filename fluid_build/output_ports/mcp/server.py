@@ -289,6 +289,8 @@ class SessionState:
                     readable_paths=self.policy.readable_paths,
                 )
                 self.driver.statement_timeout_seconds = self.query_timeout_seconds
+                if self.policy.contract_path is not None:
+                    self.driver.contract_dir = Path(self.policy.contract_path).resolve().parent
             return self.driver
 
     def close_driver(self) -> None:

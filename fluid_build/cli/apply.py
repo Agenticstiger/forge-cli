@@ -293,6 +293,7 @@ def _gate_contract_for_apply(
     local_iceberg: bool = True,
     local_masking: bool = True,
     sql: bool = True,
+    dbt: bool = True,
 ) -> None:
     """Reject pre-0.7 + schema-invalid contracts before any DDL.
 
@@ -302,15 +303,21 @@ def _gate_contract_for_apply(
     to apply — whether loaded from a ``.fluid.yaml`` or extracted from a
     pre-built ``plan.json`` — so an end-of-life or structurally-broken
     contract never reaches a provider with exit 0. ``sql`` is
-    ``refuse_credential_variables``'s.
+    ``refuse_credential_variables``'s. ``dbt=False`` is for a mode that never starts a build:
+    a scheduled ``--mode maintain`` goes on.
 
     Raises:
         CLIError: ``contract_version_unsupported`` for pre-0.7 contracts,
             ``apply_contract_invalid`` for schema-invalid contracts,
             ``credential_variable_refused`` for one that needs a credential-shaped variable
-            in a name, a location or SQL.
+            in a name, a location or SQL, ``dbt_warehouse_refused`` for a dbt build whose
+            warehouse nobody named and forge does not choose.
     """
-    from fluid_build.cli.plan import _gate_contract_for_plan_or_apply, refuse_credential_variables
+    from fluid_build.cli.plan import (
+        _gate_contract_for_plan_or_apply,
+        refuse_credential_variables,
+        refuse_unchosen_dbt_warehouse,
+    )
 
     _gate_contract_for_plan_or_apply(
         contract,
@@ -320,6 +327,8 @@ def _gate_contract_for_apply(
         local_masking=local_masking,
     )
     refuse_credential_variables(contract, sql=sql)
+    if dbt:
+        refuse_unchosen_dbt_warehouse(contract)
 
 
 def _gate_build_ids_for_apply(contract: Dict[str, Any]) -> None:
@@ -2098,8 +2107,12 @@ def _run_reconcile_mode(
     try:
         contract = _load_apply_source(args, None, logger)
         # Reconcile writes no file, so the local Iceberg refusal is not its to make.
-        _gate_contract_for_apply(contract, logger, local_iceberg=False, sql=False)
+        _gate_contract_for_apply(contract, logger, local_iceberg=False, sql=False, dbt=False)
         _gate_selected_build_for_apply(contract, build_id)
+        from fluid_build.cli._run_placement import check_run_placement, written_by_jobs
+
+        streams = written_by_jobs(contract, build_id=build_id, streams_only=True)
+        check_run_placement(contract, logger, module=None, written=streams)
         _ask_whose_default_bucket(
             contract, only=_spark_exposes(contract), writes=True, creates=False, dry_run=dry_run
         )
@@ -2144,6 +2157,15 @@ def _spark_exposes(contract: Mapping[str, Any]) -> FrozenSet[str]:
     return every & (written | maintained)
 
 
+def _exposes_on(contract: Mapping[str, Any], cloud: Any) -> FrozenSet[str]:
+    """The exposes on ``cloud``: one of them can name a bucket in S3 too, as Tableflow's does."""
+    from fluid_build.iac.provider_match import canonical_cloud, is_cloud
+
+    exposes = [e for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
+    named = canonical_cloud(cloud)
+    return frozenset(str(e.get("exposeId")) for e in exposes if is_cloud(e.get("binding"), named))
+
+
 def _leaves_aws_alone(args: Any) -> bool:
     """Whether ``--provider`` names another cloud. Without it the contract has one cloud, and one
     without AWS has no table there to ask about."""
@@ -2161,12 +2183,13 @@ def _ask_whose_default_bucket(
     builds: bool = False,
     creates: bool = True,
     only: Optional[FrozenSet[str]] = None,
+    applied: Optional[FrozenSet[str]] = None,
 ) -> None:
     """``cli/_default_bucket.py::check_default_bucket``, before anything is created or started. A
     contract with no table there asks nothing. ``writes``: the mode loads data, ``builds``: it
     runs the builds; a Spark build writes whatever the mode, as every apply starts it. ``creates``:
     the mode runs OpenTofu, which creates the buckets the contract names. ``only``: the exposes that
-    the mode touches."""
+    the mode touches, ``applied``: the ones of the cloud that OpenTofu applies."""
     from fluid_build.cli._default_bucket import check_default_bucket
 
     check_default_bucket(
@@ -2175,8 +2198,67 @@ def _ask_whose_default_bucket(
         writes=writes or _spark_exposes(contract),
         builds=builds,
         creates=creates,
+        applied=applied,
         preview=dry_run,
     )
+
+
+def _check_where_it_writes(
+    args: Any,
+    contract: Dict[str, Any],
+    logger: logging.Logger,
+    *,
+    opentofu: bool,
+    builds: bool,
+    build_id: Optional[str],
+    job_first: bool,
+    plan: Optional[Mapping[str, Any]],
+) -> None:
+    """Ask the sovereignty policy about every place the engines of this run write, before a hook,
+    a question, a job or a build (``cli/_run_placement.py``)."""
+    if not contract.get("sovereignty"):
+        return
+    from fluid_build._build_region import build_name
+    from fluid_build.cli._run_placement import (
+        builds_that_run,
+        check_run_placement,
+        with_a_profile_of_their_own,
+        written_by_builds,
+        written_by_jobs,
+        written_here,
+    )
+
+    module = record = None
+    if opentofu:
+        from fluid_build.cli._apply_opentofu_engine import module_cloud
+        from fluid_build.forge.core.plan_digest import TOFU_PLAN_FIELD
+
+        module = module_cloud(args, logger, contract)
+        saved = plan.get(TOFU_PLAN_FIELD) if plan is not None else None
+        record = saved if isinstance(saved, Mapping) else None  # its shape is the engine's to check
+    written: Optional[FrozenSet[str]]
+    if builds:
+        written = written_by_builds(contract, build_id=build_id)
+    elif opentofu:
+        written = written_by_jobs(contract, build_id=build_id)
+    else:
+        written = written_here(contract)
+    run = builds_that_run(contract, build_id=build_id) if builds else []
+    own_profile = with_a_profile_of_their_own(run, _spark_workspace(args, plan)) if run else []
+    check_run_placement(
+        contract,
+        logger,
+        module=module,
+        written=written,
+        job_first=job_first,
+        plan=record,
+        builds=[build_name(contract, build) for build in run],
+        own_profile=[build_name(contract, build) for build in own_profile],
+    )
+    if module and job_first:
+        from fluid_build.cli._apply_opentofu_engine import refuse_module_before_a_job
+
+        refuse_module_before_a_job(args, logger, contract, module)
 
 
 def _check_expose_id_mode(expose_id: Optional[str], resolved_mode) -> None:
@@ -2231,7 +2313,10 @@ def _run_maintain_mode(
         )
     try:
         contract = _load_apply_source(args, None, logger)
-        _gate_contract_for_apply(contract, logger, local_iceberg=False, sql=False)
+        _gate_contract_for_apply(contract, logger, local_iceberg=False, sql=False, dbt=False)
+        from fluid_build.cli._run_placement import note_maintained_placement
+
+        note_maintained_placement(contract, logger, expose_id=expose_id)
         _ask_whose_default_bucket(
             contract, only=_spark_exposes(contract), writes=True, creates=False, dry_run=dry_run
         )
@@ -3077,6 +3162,7 @@ _PATH_ENV_VARS = (
     "TF_PLUGIN_CACHE_DIR",
     "CLOUDSDK_CONFIG",
     "DOCKER_CONFIG",
+    "REGISTRY_AUTH_FILE",
     "AZURE_CONFIG_DIR",
     "AZURE_FEDERATED_TOKEN_FILE",
     "KUBE_CONFIG_PATH",
@@ -3624,16 +3710,39 @@ def _run_in_project(args, logger: logging.Logger) -> int:
                 apply_engine,
             )
             _gate_compute_for_apply(args, engine_contract, verified_plan_data, resolved_build_id)
+        if not (mixed and resolved_build_id in {a.build_id for a in streaming}):
+            # Else the managed job alone runs.
+            _check_where_it_writes(
+                args,
+                engine_contract,
+                logger,
+                opentofu=apply_engine == "opentofu",
+                builds=needs_build(resolved_mode),
+                build_id=resolved_build_id,
+                job_first=mixed and not resolved_build_id,
+                plan=verified_plan_data,
+            )
+        if mixed and (
+            not resolved_build_id or resolved_build_id in {a.build_id for a in streaming}
+        ):
+            # Not for a build of the engines alone: the managed half is not touched then.
+            check_managed_streaming_placement(source_contract, logger)
         on_aws = apply_engine != "opentofu" or not _leaves_aws_alone(args)
-        every_table = on_aws or mixed or needs_build(resolved_mode)
+        # Without --provider the contract has one cloud, so nothing is left out.
+        one_cloud = (
+            apply_engine == "opentofu" and (getattr(args, "provider", None) or "auto") != "auto"
+        )
+        applied = _exposes_on(source_contract, args.provider) if one_cloud else None
+        every_table = applied is None or mixed or needs_build(resolved_mode)
         _ask_whose_default_bucket(
             source_contract,
             writes=mixed,
             builds=needs_build(resolved_mode),
-            # An apply of another cloud touches nothing on AWS but what a Spark job writes there:
+            # An apply of one cloud touches its own tables, and what a Spark job writes on AWS:
             # those start whatever --provider names.
-            only=None if every_table else _spark_exposes(source_contract),
+            only=None if every_table else _spark_exposes(source_contract) | applied,
             creates=on_aws,
+            applied=applied,
             dry_run=effective_dry_run,
         )
     except CLIError as exc:
@@ -3642,9 +3751,6 @@ def _run_in_project(args, logger: logging.Logger) -> int:
     # Warn-only, on every engine (OpenTofu, the build modes, the native engine).
     _warn_on_federated_consumes_drift(args, source_contract, logger)
     if mixed:
-        if not resolved_build_id or resolved_build_id in {a.build_id for a in streaming}:
-            # Not for a build of the engines alone: the managed half is not touched then.
-            check_managed_streaming_placement(source_contract, logger)
         if getattr(args, "config_override", None):
             # Read before the managed half starts: an invalid override must refuse the whole
             # apply, not follow a job that is already deployed.

@@ -62,13 +62,23 @@ def run(args, logger: logging.Logger) -> int:
         return 1
 
     # Heavy import deferred so `fluid --help` / parser build stays cold-path clean.
-    from fluid_build.output_ports.vector import compile_vector_port, validate_vector_binding
+    from fluid_build.output_ports.vector import (
+        compile_vector_port,
+        embedded_columns,
+        validate_vector_binding,
+    )
+    from fluid_build.policy.shared_table import shared_table_warnings
 
     try:
         contract = load_contract_with_overlay(contract_path, getattr(args, "env", None), logger)
         contract = resolve_env_templates_in_contract(contract)
 
         errors, warnings = validate_vector_binding(contract)
+        warnings += shared_table_warnings(
+            contract,
+            second_is=lambda expose: embedded_columns(expose) is not None,
+            embedded=embedded_columns,
+        )
         for msg in warnings:
             cprint_literal(f"  warning: {msg}")
         if errors:

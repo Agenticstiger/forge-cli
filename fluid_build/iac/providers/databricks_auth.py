@@ -531,7 +531,22 @@ def workspace_client(
     )
 
 
-def client_for_kwargs(kwargs: Mapping[str, Any], *, pinned: bool = True) -> Any:
+#: The Databricks SDK renews a token that is half through its life in a thread of its own, unless
+#: this setting says otherwise.
+_RENEW_IN_CALL = "disable_async_token_refresh"
+
+
+def can_renew_in_call() -> bool:
+    """Whether this SDK can be kept from connecting in a thread of its own."""
+    from databricks.sdk.core import Config
+    from databricks.sdk.oauth import Refreshable
+
+    return hasattr(Config, _RENEW_IN_CALL) or not hasattr(Refreshable, "_get_executor")
+
+
+def client_for_kwargs(
+    kwargs: Mapping[str, Any], *, pinned: bool = True, renew_in_call: bool = False
+) -> Any:
     """A databricks-sdk ``WorkspaceClient`` for arguments a caller already holds (a
     catalog adapter's credential). With ``pinned`` the arguments must name an
     ``auth_type``, a ``config_file`` (``os.devnull``) and an empty ``profile`` (a set
@@ -539,7 +554,11 @@ def client_for_kwargs(kwargs: Mapping[str, Any], *, pinned: bool = True) -> Any:
     them from this host's ``DATABRICKS_AUTH_TYPE`` and ``~/.databrickscfg`` profile,
     whose ``databricks_cli_path`` it then runs. A credential the operator saved, or
     allowed with ``--allow-metadata-service``, is built with ``pinned=False`` and
-    keeps the host's configuration, as the operator chose."""
+    keeps the host's configuration, as the operator chose.
+
+    ``renew_in_call`` keeps every connection in the thread that makes the call, for a login
+    whose connections are judged there (``copilot/catalog/_caller_named.py``). A release without
+    the setting is asked with :func:`can_renew_in_call` first."""
     if pinned:
         missing = [key for key in ("auth_type", "config_file") if not kwargs.get(key)]
         if kwargs.get("profile") is None:
@@ -548,10 +567,16 @@ def client_for_kwargs(kwargs: Mapping[str, Any], *, pinned: bool = True) -> Any:
             raise ValueError(f"a Databricks client must pin {' and '.join(missing)}")
     from databricks.sdk import WorkspaceClient
 
+    if renew_in_call:
+        from databricks.sdk.core import Config
+
+        if hasattr(Config, _RENEW_IN_CALL):
+            return WorkspaceClient(config=Config(**{**kwargs, _RENEW_IN_CALL: True}))
     return WorkspaceClient(**kwargs)
 
 
 __all__ = [
+    "can_renew_in_call",
     "client_for_kwargs",
     "PROFILE_SECRET_KEYS",
     "SECRET_ENV_VARS",

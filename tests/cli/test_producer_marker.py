@@ -634,14 +634,35 @@ class TestABuildWithNoOutputsBesideAMarkedTopic:
         contract = self._contract()
         assert _writes_a_databricks_table(contract, contract["builds"][0]) is False
 
-    def test_the_masking_gate_never_sees_the_topic(self) -> None:
+    def test_the_masking_note_names_the_producer_and_no_build(self) -> None:
         from fluid_build.iac.masking_gate import _noted_cloud, masking_findings
 
         contract = self._contract()
         assert _noted_cloud(contract["exposes"][1]["binding"]) is None
-        assert masking_findings(contract) == masking_findings(
-            _contract([_table()], [_scheduled(_sql_build())])
-        )
+        ((note, fix),) = masking_findings(contract)
+        assert note.startswith("exposes[readings_stream]: ")
+        assert "the producer outside forge-cli that writes this expose (meter gateway)" in fix
+        assert fix in note and "build" not in note
+
+    @pytest.mark.parametrize("platform", ["aws", "gcp", "kafka", "local"])
+    def test_so_it_does_for_a_stream_on_any_target(self, platform: str) -> None:
+        from fluid_build.iac.masking_gate import masking_notes
+
+        contract = self._contract()
+        contract["exposes"][1].update(kind="stream", producer={"kind": "external"})
+        contract["exposes"][1]["binding"]["platform"] = platform
+        (note,) = masking_notes(contract)
+        assert f"masking (meter_id) on {platform}. Treat these columns in the producer" in note
+        assert "that writes this expose, and look" in note and "build" not in note
+
+    def test_a_topic_that_a_flink_build_writes_keeps_the_build(self) -> None:
+        from fluid_build.iac.masking_gate import masking_notes
+
+        contract = self._contract()
+        del contract["exposes"][1]["producer"]
+        contract["builds"] = [_flink_build(["readings_stream"])]
+        (note,) = masking_notes(contract)
+        assert "Treat these columns in the build that writes this expose" in note
 
     @pytest.mark.parametrize("cloud", ["databricks", "aws", "gcp", "snowflake"])
     def test_a_kafka_binding_is_no_cloud_expose(self, cloud: str) -> None:

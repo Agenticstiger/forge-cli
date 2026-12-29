@@ -272,6 +272,65 @@ def test_a_description_is_published_with_the_credential_masked(
 
 
 @CLOUD
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("description",),
+        ("description", "purpose"),
+        ("description", "usage"),
+        ("metadata", "description"),
+        ("exposes", "[]", "description"),
+        ("exposes", "[]", "binding", "properties", "comment"),
+        ("exposes", "[]", "contract", "schema", "[]", "description"),
+    ],
+    ids=".".join,
+)
+def test_what_the_parameter_of_a_link_names_is_masked_in_a_description(
+    cloud: str, path: Tuple[str, ...]
+) -> None:
+    text = f"The beds: https://catalog.garden.test/beds?page=2&subscription-key={PASSWORD} for all"
+    contract = _put(_contract(cloud), path, text)
+    assert PASSWORD not in _module(cloud, contract)
+    (where,) = texts.masked_fields(contract)
+    assert where == ".".join(path).replace(".[]", "[0]")
+
+    shown = json.dumps(texts.published_texts(contract))
+    assert text.replace(PASSWORD, "***REDACTED***") in shown, "the rest of the text stays"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "See https://garden.test/beds?key=opening-hours for the times.",
+        "The space https://wiki.garden.test/view?key=BEDS and https://garden.test/task?key=BEDS-123.",
+        "The map: https://maps.garden.test/?q=rose+beds&zoom=12&layer=paths",
+        "https://garden.test/search?q=watering%20by%20hand&sort=name&page=2",
+        "How it is counted: https://garden.test/help#section=wet-beds&view=print",
+        "jdbc:hive2://db.garden.test:10000/raw;AuthMech=3;ssl=true",
+        "https://garden.test/beds?session=morning&sort_key=bed_id",
+        "Two links: https://garden.test/a?id=12 and https://garden.test/b?lang=en; ask the desk.",
+        "git@github.com:garden/readings.git, or https://github.com/garden/readings/issues?q=is%3Aopen",
+    ],
+)
+@CLOUD
+def test_an_ordinary_link_in_a_description_stays(cloud: str, text: str) -> None:
+    for path in (("description",), ("description", "usage"), ("exposes", "[]", "description")):
+        contract = _put(_contract(cloud), path, text)
+        assert texts.published_texts(contract) is contract
+        assert texts.masked_fields(contract) == []
+
+
+@CLOUD
+def test_a_link_in_one_text_does_not_reach_into_the_next(cloud: str) -> None:
+    contract = _put(
+        _contract(cloud), ("description",), "See https://catalog.garden.test/beds?page=2"
+    )
+    usage = ("exposes", "[]", "contract", "schema", "[]", "description")
+    contract = _put(contract, usage, "Filled by ?mode=slow&key=bed-number; ask the desk")
+    assert texts.published_texts(contract) is contract
+
+
+@CLOUD
 def test_a_value_the_contract_holds_as_a_credential_is_found_in_its_words(cloud: str) -> None:
     contract = _contract(cloud)
     contract["builds"] = [{"id": "load", "properties": {"connection": {"password": PASSWORD}}}]

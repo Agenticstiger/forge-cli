@@ -61,7 +61,15 @@ MASKED = [
     # as a generated one may start
     *(
         f"ALTER ROLE gardener PASSWORD '{value}'"
-        for value in ("+@;Lq02vT", "+@(Lq02vT", "+8.3hs,@", "+ @", "+Rose,@", "+Ab12cd34+@/=")
+        for value in (
+            "+@;Lq02vT",
+            "+@(Lq02vT",
+            "+8.3hs,@",
+            "+ @",
+            "+Rose,@",
+            "+Ab12cd34+@/=",
+            "+@+",
+        )
     ),
 ]
 
@@ -91,6 +99,9 @@ UNTOUCHED = [
     "Parser Error (line 3, token 'from_date')",
     "SELECT 'Reset password '+name+'!' FROM gardeners",
     "SELECT 'Reset password ' + g.name + '!' FROM gardeners g",
+    "SELECT 'Reset password ' + @first_name + ' today'",
+    "SELECT 'Reset password '+firstName+'!' FROM gardeners",
+    "SELECT 'Reset password '+name_2+'!' FROM gardeners",
     "SELECT 'Your password ' || g.first_name || ' today' FROM gardeners g",
     "SELECT 'Your password '||upper(name)||' today' FROM gardeners",
     "SELECT 'Your password ' || first_name FROM gardeners WHERE name = 'ann'",
@@ -106,6 +117,12 @@ UNTOUCHED = [
 def test_a_password_may_start_with_a_plus(value: str) -> None:
     for sql in (f"ALTER ROLE gardener PASSWORD '{value}'", f"SECRET_ACCESS_KEY '{value}' CSV"):
         assert value not in redact_secret_text(sql), sql
+
+
+@pytest.mark.parametrize("rest", ["Ab12cd34+", "Rose+", "+", "Ab12cd34; x", "Ab12cd34, x"])
+def test_a_password_may_go_on_with_an_at_sign(rest: str) -> None:
+    sql = f"ALTER ROLE gardener PASSWORD '+@{rest}'"
+    assert redact_secret_text(sql) == f"ALTER ROLE gardener PASSWORD '{MASK}'"
 
 
 @pytest.mark.parametrize("layer", sorted(LAYERS))
@@ -195,6 +212,7 @@ HOSTILE: Dict[str, Callable[[int], str]] = {
     "many written line breaks": lambda n: "password" + "\\n" * (1_000 * n) + "'x'",
     "many users": lambda n: "identified with x " * (200 * n) + "'",
     "many names after a plus": lambda n: "password '+ name( " * (200 * n),
+    "a long name between two pluses": lambda n: "password '+" + "aB1_" * (1_000 * n) + "+'",
     "a long name after a plus": lambda n: "password '+" + "a.b_" * (1_000 * n) + " x'",
 }
 

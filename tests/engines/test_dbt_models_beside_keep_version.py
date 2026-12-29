@@ -108,10 +108,12 @@ def test_its_table_is_the_same_whichever_build_ran_last(
     platform: str, version: Optional[str], load: bool, tmp_path: Path
 ) -> None:
     """Where no build names ``loans``, the model of that name can have the name of the declared
-    table, and with it the row filter. Generating another build must not take it away."""
+    table, and with it the row filter. Generating another build must not take it away. On
+    Snowflake a build may have no model of such a table that it does not write."""
     contract = _contract(platform, stage=True, table="loans_curated", version=version)
     row_filter = {"principal": "group:clerks@library.example", "name": "mine", "where": "true"}
-    contract["exposes"][0]["policy"] = {"authz": {"rowFilters": [row_filter]}}
+    if platform != "snowflake":
+        contract["exposes"][0]["policy"] = {"authz": {"rowFilters": [row_filter]}}
     if not load:
         contract["builds"][0]["outputs"] = ["fees"]
     names = [

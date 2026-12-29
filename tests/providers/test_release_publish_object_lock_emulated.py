@@ -12,6 +12,7 @@ write does not. Runs on every PR with zero credentials (moto, in process).
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any, Iterator, List
 
@@ -41,6 +42,14 @@ def _checksum_header_hook(seen: List[bool]) -> Any:
     return add
 
 
+def _date_header(parsed: Any, **_: Any) -> None:
+    """moto in process answers without a ``Date`` header, which every HTTP server sends (RFC 9110,
+    6.6.1) and by which the publish tells whether a lock has run out."""
+    parsed["ResponseMetadata"]["HTTPHeaders"]["date"] = format_datetime(
+        datetime.now(timezone.utc), usegmt=True
+    )
+
+
 @pytest.fixture
 def sent_checksums() -> List[bool]:
     """One entry per write the client under test sent: did it carry the SHA-256 checksum."""
@@ -64,6 +73,7 @@ def locked_bucket(sent_checksums: List[bool]) -> Iterator[Any]:
         client.meta.events.register(
             "before-call.s3.PutObject", _checksum_header_hook(sent_checksums)
         )
+        client.meta.events.register("after-call.s3.HeadObject", _date_header)
         client.create_bucket(Bucket=BUCKET, ObjectLockEnabledForBucket=True)
         client.put_object_lock_configuration(
             Bucket=BUCKET,
@@ -87,7 +97,7 @@ def test_a_re_run_passes_the_minimum_the_first_run_met(
     sealed(tmp_path / "rel")
     first = _publish(locked_bucket, tmp_path / "rel")
     again = _publish(locked_bucket, tmp_path / "rel")
-    assert first.written == 4 and first.retention == "GOVERNANCE, 1 days"
+    assert first.written == 4 and str(first.retention).startswith("GOVERNANCE, until 20")
     assert (again.written, again.already) == (0, 4)
     assert sent_checksums and all(sent_checksums)  # every write carried its own checksum
 

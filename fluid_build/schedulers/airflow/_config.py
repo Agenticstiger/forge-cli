@@ -14,6 +14,28 @@ from typing import Any, Dict
 
 from fluid_build._gcp_project import project_of_the_exposes
 
+#: The Airflow connection the Snowflake tasks of a DAG sign in with. The operator's to name: a
+#: project's own .env cannot set a variable of this prefix (``credentials/protected_env.py``).
+SNOWFLAKE_CONNECTION_ENV = "FLUID_AIRFLOW_SNOWFLAKE_CONNECTION"
+
+
+def snowflake_connection() -> str:
+    """The connection ``FLUID_AIRFLOW_SNOWFLAKE_CONNECTION`` names, else Airflow's default."""
+    return os.environ.get(SNOWFLAKE_CONNECTION_ENV, "").strip() or "snowflake_default"
+
+
+def _operators_snowflake_connection(metadata: Dict[str, Any]) -> str:
+    """:func:`snowflake_connection`; ``ValueError`` when the contract names one. An Airflow holds
+    several logins, and a contract may be somebody else's: it must not pick the one its SQL runs
+    with."""
+    if metadata.get("snowflake_connection_id"):
+        raise ValueError(
+            "metadata.snowflake_connection_id is not read: a contract does not choose the Airflow "
+            "connection its SQL runs with. Remove it, and name the connection in "
+            f"{SNOWFLAKE_CONNECTION_ENV} where you generate the DAG (default: snowflake_default)."
+        )
+    return snowflake_connection()
+
 
 def resolve_provider_config(provider: str, contract: Dict[str, Any]) -> Dict[str, Any]:
     """``provider_config`` for ``render_dag``: only values that resolved."""
@@ -46,7 +68,7 @@ def resolve_provider_config(provider: str, contract: Dict[str, Any]) -> Dict[str
         }
     elif provider == "snowflake":
         config = {
-            "connection_id": metadata.get("snowflake_connection_id") or "snowflake_default",
+            "connection_id": _operators_snowflake_connection(metadata),
             "account": metadata.get("snowflake_account") or os.environ.get("SNOWFLAKE_ACCOUNT"),
             "database": metadata.get("snowflake_database") or os.environ.get("SNOWFLAKE_DATABASE"),
             "warehouse": metadata.get("snowflake_warehouse")

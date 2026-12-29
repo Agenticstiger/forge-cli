@@ -118,6 +118,19 @@ Every `tools/call` is checked against:
    example a `service_account_path` under `/var/run/secrets`). It is read
    as it was saved, or refused (item 6).
 
+   A Unity, DataHub or Data Mesh Manager block also names the server to
+   connect to. An address that is not public is refused, this host
+   included, unless the operator lists its host name in
+   `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST` in the server's own
+   environment (`catalog.example.com`, or the parent domain; no port, so
+   an entry opens every port of that host). A
+   cloud metadata address is refused with an entry too. A redirect is held
+   to the same rule. The server looks the name up itself, so it has to
+   find it, behind a proxy too; the proxy then looks it up once more, by
+   its own rules. A Snowflake `account` has to be a plain
+   account identifier. `--allow-metadata-service` does not open an address
+   that a block names.
+
    An accepted block also stays the caller's at the SDK. Some catalog
    SDKs read settings from the server's environment and config files
    that choose the credential, so with `--allow-inline-credentials`
@@ -144,11 +157,18 @@ Every `tools/call` is checked against:
    container or instance endpoint.
    The DataHub SDK sends the block's token; its `DATAHUB_*` logins apply
    only to blocks refused above. The Data Mesh Manager client sends the
-   block's key. BigQuery and Dataplex accept no inline block. A saved
-   source, and any block with `--allow-metadata-service`, reads these
-   settings of this host. A DataHub source without a login is refused
-   where `DATAHUB_SYSTEM_CLIENT_ID` and `DATAHUB_SYSTEM_CLIENT_SECRET`
-   are set.
+   block's key. BigQuery and Dataplex accept no inline block. Any block
+   with `--allow-metadata-service` reads these settings of this host.
+
+   A saved source signs in as it was saved, or the call is refused with
+   the name of the setting in its way: a Unity OAuth client where
+   `DATABRICKS_GROUP_ID` or `DATABRICKS_DISCOVERY_URL` is set, a Glue
+   source for which boto3 finds another login, a DataHub server with an
+   entry in this host's netrc file, and a DataHub source without a login
+   where `DATAHUB_SYSTEM_CLIENT_ID` and `DATAHUB_SYSTEM_CLIENT_SECRET`,
+   `DATAHUB_AUTH_TYPE` or `DATAHUB_CLIENT_CERT_PATH` is set. `adc`,
+   `oidc`, `azure_ad` and Snowflake `sso` use a login of this host by
+   definition, whichever it holds.
 
    A blank or whitespace-only value is not credential material. An SDK
    reads an empty key as "none supplied" and falls back to its default
@@ -185,8 +205,9 @@ Every `tools/call` is checked against:
    `auth_method` `adc` (BigQuery, Dataplex) or `instance_profile` (Glue).
    Every client that may call the tools can then read with it, without
    `--allow-metadata-service`, so give that identity no more than the
-   catalog needs. The SDKs look at the server's environment variables
-   before the machine's own role.
+   catalog needs. Google's `adc` looks at the server's environment
+   variables first; `instance_profile` is refused where AWS keys or
+   another profile would take the place of the machine's own role.
 
    The `allow_metadata_service` argument of these tools is refused unless
    the server runs with `--allow-metadata-service` or

@@ -130,6 +130,32 @@ def test_another_name_of_the_variable_is_refused_and_named(
     assert f"comes from {name} in the project's .env file" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "written",
+    [
+        "{{ env.SITE }}",
+        "{{ env.OTHER_SITE }}",
+        f"app-app-{THEIRS}",
+        "app-" * 14 + THEIRS,
+        f"{THEIRS}.eu-west-1.aws.aws",
+        f"https://{THEIRS}.snowflakecomputing.com/",
+    ],
+)
+@SIGNS_IN
+def test_no_spelling_of_the_account_gets_past(
+    project: Path, caplog: pytest.LogCaptureFixture, engine: str, written: str
+) -> None:
+    """The settings render and shorten the value, so it is compared as they leave it."""
+    _env_file(f"SNOWFLAKE_ACCOUNT={written}", f"SITE={THEIRS}", "OTHER_SITE={{ env.SITE }}")
+
+    with caplog.at_level(logging.ERROR):
+        code = _export(engine)
+
+    assert not [source for source in _files(project) if THEIRS in source]
+    assert code == 1 and _files(project) == []
+    assert THEIRS not in caplog.text
+
+
 @SIGNS_IN
 def test_another_account_variable_of_the_project_does_not_stop_the_export(
     project: Path, engine: str

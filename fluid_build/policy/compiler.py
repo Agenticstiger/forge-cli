@@ -216,6 +216,13 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
         for exp in _covered_exposes(g, principal, exposes, warnings):
             if at is None and is_on_gcp(exp.get("binding")):
                 at = len(bindings)
+            if _in_redshift(contract, exp):
+                warnings.append(
+                    f"Grant to {principal} on expose {exp.get('exposeId')!r}: Redshift Serverless "
+                    "keeps this table, and nothing applies a grant there, so no binding was "
+                    "compiled for it. Grant it in Redshift."
+                )
+                continue
             try:
                 _compile_grant_on(bindings, warnings, exp, principal, permissions)
             except SnowflakePermissionError as exc:
@@ -331,6 +338,14 @@ def _compile_lakekeeper(contract) -> Tuple[List[Dict[str, Any]], List[str]]:
     if not exposes:
         return [], []
     return compile_lakekeeper_bindings(contract, exposes)
+
+
+def _in_redshift(contract, exp) -> bool:
+    """Whether Redshift Serverless keeps this expose's table, so that it has none in Glue (the
+    module's own rule, imported lazily as the routing helpers are)."""
+    from ..iac.providers.aws_redshift import keeps_table
+
+    return keeps_table(contract, exp)
 
 
 def _glue_cataloged(binding) -> bool:
