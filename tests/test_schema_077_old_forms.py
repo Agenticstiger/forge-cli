@@ -63,7 +63,9 @@ OLD_ENUMS = [
 
 @pytest.fixture(autouse=True)
 def _outside_the_repository(tmp_path, monkeypatch):
-    # ``fluid validate`` reads the workspace it runs in; keep it to the test's own directory.
+    # ``fluid validate`` reads the workspace it runs in. The empty ``pyproject.toml`` ends
+    # the search for a consumed product here; without it, it climbs above the test's directory.
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
 
