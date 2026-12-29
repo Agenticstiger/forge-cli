@@ -60,6 +60,15 @@ UPSTREAM_MAX_CHARS = 20_000
 _VALIDATE_TIMEOUT_SECONDS = 120
 _AGENT_TIMEOUT_SECONDS = 900
 _MAX_TURNS = 60
+#: Bounds on what forge prints of a model's own words: the open questions of a one-call
+#: contract, and a headless agent's final message.
+_MAX_OPEN_QUESTIONS = 8
+_OPEN_QUESTION_MAX_CHARS = 300
+_AGENT_REPORT_MAX_CHARS = 4_000
+_OPEN_PREFIX = "# Open:"
+#: Runs of control characters (tab excepted) and Unicode line separators. YAML 1.1 ends a
+#: comment at ``\r``, ``\x85``, ``\u2028`` and ``\u2029``, which an editor shows as one line.
+_OPEN_BREAKS_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]+")
 
 #: What Claude Code may do without asking, before the per-run rules from
 #: :func:`agent_rules`: read the workspace and the skills, list and count files, and read
@@ -88,7 +97,10 @@ _CLAUDE_REQUIRED_FLAGS = ("--setting-sources", "--strict-mcp-config")
 
 _NON_INTERACTIVE_NOTE = (
     "You are running non-interactively: nobody will answer questions. Make the smallest "
-    "reasonable assumption where the request is silent, and say so in your final message."
+    "reasonable assumption where the request is silent, and say so in your final message. "
+    "For what one row is, what an empty or special value means, the unit or currency of a "
+    "number, and what must not be added up, assume nothing: leave it out of the descriptions "
+    "and ask in your final message."
 )
 
 #: A fenced block and its info string (```yaml, ```bash, ```). Every fence is read as a
@@ -371,6 +383,9 @@ def user_prompt(request: AuthoringRequest) -> str:
         "Keep every fact the request states: owners, schedules, quality rules, columns.",
         "Never invent an owner, email, column, source or business rule.",
         "Answer with the whole contract as one ```yaml fenced block and nothing else.",
+        "Nobody can answer a question now. For each of these that stays open (what one row is, "
+        "what an empty or special value means, the unit or currency of a number, what must not "
+        f"be added up), put a comment line at the top of the YAML: `{_OPEN_PREFIX} <question>`.",
     ]
     return "\n".join(lines)
 
@@ -406,7 +421,8 @@ def agent_prompt(request: AuthoringRequest, *, interactive: bool) -> str:
     elif interactive:
         lines += [
             "Help me author a FLUID data product contract. Ask me what it reads, what it "
-            "produces, who owns it and when it runs.",
+            "produces, who owns it and when it runs. Ask me too what one row is, the unit of "
+            "each number, what an empty or special value means, and what must not be added up.",
             "",
         ]
     verb = "Change" if request.refine else "Write"
@@ -500,6 +516,37 @@ def yaml_mapping_error(contract_text: str) -> Optional[str]:
     if not isinstance(data, dict):
         return "The answer is not a YAML mapping (a contract starts with fluidVersion:)."
     return None
+
+
+def mend_open_lines(contract_text: str) -> str:
+    """``contract_text`` with each leading ``# Open:`` line kept one comment for every reader.
+
+    The line is a model's text: a break in it that only YAML 1.1 reads would turn the rest of
+    the question into a key. Every other line, and every other byte, stays as it is.
+    """
+    lines = contract_text.split("\n")
+    for index, raw in enumerate(lines):
+        line = raw.strip().lstrip("\ufeff")
+        if line and line != "---" and not line.startswith("#"):
+            break
+        if line.startswith(_OPEN_PREFIX):
+            end = "\r" if raw.endswith("\r") else ""
+            lines[index] = _OPEN_BREAKS_RE.sub(" ", raw[: len(raw) - len(end)]) + end
+    return "\n".join(lines)
+
+
+def open_questions(contract_text: str) -> List[str]:
+    """The ``# Open:`` questions in the comment lines a contract text starts with."""
+    found: List[str] = []
+    for raw in contract_text.split("\n"):
+        line = raw.strip().lstrip("\ufeff")
+        if line and line != "---" and not line.startswith("#"):
+            break
+        if line.startswith(_OPEN_PREFIX):
+            question = line[len(_OPEN_PREFIX) :].strip()
+            if question:
+                found.append(question)
+    return found[:_MAX_OPEN_QUESTIONS]
 
 
 @dataclass
@@ -636,7 +683,9 @@ def _ask_intent(console: Any) -> str:
     _say(
         console,
         "Describe the data product: what it reads, what it produces, who owns it, "
-        "when it runs and which rules its data must meet.",
+        "when it runs and which rules its data must meet. Say too what a reader has to know: "
+        "what one row is, the unit of each number, what an empty or special value means, and "
+        "what must not be added up.",
     )
     try:
         return input("> ").strip()
@@ -669,7 +718,7 @@ def one_call(request: AuthoringRequest, config: Any, *, args: Any, console: Any 
     try:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             answer = call_llm(provider, config, system, prompt)
-            contract_text = extract_contract_yaml(answer)
+            contract_text = mend_open_lines(extract_contract_yaml(answer))
             problem = yaml_mapping_error(contract_text)
             if problem:
                 errors = [problem]
@@ -712,6 +761,14 @@ def one_call(request: AuthoringRequest, config: Any, *, args: Any, console: Any 
         _say(console, "Nothing written.")
         return 1
     _say(console, f"Wrote {request.shown_path()}: `fluid validate` passed.")
+    questions = open_questions(contract_text)
+    if questions:
+        from fluid_build.observability.secret_redactor import redact_secret_text
+
+        _say(console, "Open, for the owner to answer:")
+        for question in questions:
+            # Redacted whole, then cut, as the agent's report is.
+            _say(console, f"- {redact_secret_text(question)[:_OPEN_QUESTION_MAX_CHARS]}")
     _self._scaffold_ci(request, args, console)
     return 0
 
@@ -1119,6 +1176,7 @@ def drive_headless(
         usd=float(usd) if isinstance(usd, (int, float)) else None,
         args=args,
         original=original,
+        message=report.get("result"),
     )
 
 
@@ -1142,6 +1200,7 @@ def _finish_agent_run(
     usd: Optional[float] = None,
     args: Any = None,
     original: Optional[bytes] = None,
+    message: Any = None,
 ) -> int:
     """Forge's own gate after an agent run: the contract exists and validates.
 
@@ -1177,6 +1236,18 @@ def _finish_agent_run(
         )
     _self._write_receipt(request, config, started, tokens=tokens, usd=usd)
     _say(console, f"{request.shown_path()} passes `fluid validate`.")
+    # A headless agent's final message: nobody saw the session, and it holds its questions.
+    if isinstance(message, str) and message.strip():
+        from fluid_build.observability.secret_redactor import redact_secret_text
+
+        # It may quote a file of the workspace. Redacted whole, then cut: a cut first could
+        # leave half a secret that no rule knows. The end is kept: the questions are there.
+        report = redact_secret_text(message)
+        _say(console, "The agent reports:")
+        left_out = len(report) - _AGENT_REPORT_MAX_CHARS
+        if left_out > 0:
+            _say(console, f"(the first {left_out} characters are left out)")
+        _say(console, report[-_AGENT_REPORT_MAX_CHARS:])
     _self._scaffold_ci(request, args, console)
     return 0
 
