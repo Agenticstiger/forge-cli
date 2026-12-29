@@ -225,8 +225,8 @@ def glue(monkeypatch):
     """A real boto3 Glue client under Stubber, handed to the Glue inspector.
 
     Skips without boto3, as the Athena verify tests do: botocore's Stubber is
-    the point, and CI's Python 3.10 leg has no boto3 (it arrives there only
-    through another package's dependencies).
+    the point, and a dev and local install has boto3 only through another
+    package's dependencies.
     """
     boto3 = pytest.importorskip("boto3", reason="botocore's Stubber comes with the aws extra")
     Stubber = pytest.importorskip("botocore.stub").Stubber

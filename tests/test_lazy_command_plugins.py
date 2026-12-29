@@ -538,10 +538,10 @@ def _help_names(sp: Any) -> List[str]:
     return [action.dest for action in sp._choices_actions]
 
 
-def _add_parser_py310(self: Any, name: str, **kwargs: Any) -> argparse.ArgumentParser:
-    """``_SubParsersAction.add_parser`` as Python 3.10 has it: no check for a name that is
-    already taken, so the second ``add_parser`` of a name replaces the first without a word.
-    (3.11 and later raise ``ArgumentError: conflicting subparser``, bpo-39716.)"""
+def _add_parser_unchecked(self: Any, name: str, **kwargs: Any) -> argparse.ArgumentParser:
+    """``_SubParsersAction.add_parser`` with no check for a name that is already taken, so the
+    second ``add_parser`` of a name replaces the first without a word. (argparse itself raises
+    "conflicting subparser", bpo-39716.)"""
     if kwargs.get("prog") is None:
         kwargs["prog"] = f"{self._prog_prefix} {name}"
     aliases = kwargs.pop("aliases", ())
@@ -804,11 +804,9 @@ class TestAPluginAddsNewNamesOnly:
         assert _cmd_choices(parser)["apply"] is core_apply
         assert len(_shadow_messages(messages)) == 1
 
-    def test_python_310_silent_replacement_is_refused_too(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(argparse._SubParsersAction, "add_parser", _add_parser_py310)
-        # The stand-in for 3.10 really replaces a taken name without a word ...
+    def test_a_silent_replacement_is_refused_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(argparse._SubParsersAction, "add_parser", _add_parser_unchecked)
+        # The stand-in really replaces a taken name without a word ...
         _p, plain, original = _core_parser()
         assert plain.add_parser("apply") is not original
         assert plain.choices["apply"] is not original

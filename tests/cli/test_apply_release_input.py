@@ -423,7 +423,7 @@ def test_a_python_without_the_tar_filter_is_refused_and_nothing_is_written(
     monkeypatch.delattr(tarfile, "data_filter")
     refused = _refused(rel)
     assert refused.event == "apply_release_python_too_old"
-    for version in ("3.10.12", "3.11.4", "3.12"):
+    for version in ("3.11.4", "3.12"):
         assert version in str(refused.context)
     _nothing_applied(work)
 

@@ -125,8 +125,6 @@ class IoSpy(NamedTuple):
     opened: List[str]
     parsed: List[str]
     finder_calls: List[Any]
-    #: Whether patching ``io.open`` sees ``Path.read_text`` on this Python (3.10 binds it early).
-    opens_visible: bool
 
     def files_under(self, root: Path) -> List[str]:
         prefix = str(root)
@@ -142,7 +140,7 @@ class IoSpy(NamedTuple):
 
 
 @pytest.fixture
-def io_spy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> IoSpy:
+def io_spy(monkeypatch: pytest.MonkeyPatch) -> IoSpy:
     import fluid_build.util.workspace_root as workspace_root
 
     opened: List[str] = []
@@ -169,12 +167,7 @@ def io_spy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> IoSpy:
     monkeypatch.setattr(builtins, "open", open_spy)
     monkeypatch.setattr(loader, "_parse_file", parse_spy)
     monkeypatch.setattr(workspace_root, "find_workspace_root", find_spy)
-    canary = tmp_path / "io-spy-canary.txt"
-    canary.write_text("x", encoding="utf-8")
-    canary.read_text(encoding="utf-8")
-    visible = any(Path(p).name == canary.name for p in opened)
-    opened.clear()
-    return IoSpy(opened, parsed, finder_calls, visible)
+    return IoSpy(opened, parsed, finder_calls)
 
 
 # ── builders ────────────────────────────────────────────────────────────
@@ -1042,10 +1035,9 @@ def test_l16_a_contract_with_no_external_refs_never_touches_the_workspace(
     assert (
         sorted(io_spy.parsed_names()) == expected
     ), "each file is parsed once, none is the workspace"
-    if io_spy.opens_visible:
-        read = [Path(p).name for p in io_spy.files_under(ws.root)]
-        assert "fluid.workspace.yaml" not in read
-        assert sorted(read) == expected
+    read = [Path(p).name for p in io_spy.files_under(ws.root)]
+    assert "fluid.workspace.yaml" not in read
+    assert sorted(read) == expected
 
 
 def test_l16_control_a_file_ref_makes_the_loader_look_for_the_workspace(

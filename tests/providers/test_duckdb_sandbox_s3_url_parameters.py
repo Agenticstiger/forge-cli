@@ -157,9 +157,9 @@ class TestAGlobIsRefusedOnDuckDB15:
         with pytest.raises(policy.ObjectStoreNotAllowedError) as caught:
             policy.check_object_store_location(url)
         text = f"{caught.value.what} {caught.value.why} {caught.value.fix}"
-        assert "S3 globs need DuckDB 2.x (Python 3.11 or newer)" in text
-        assert "On Python 3.11 or newer, upgrade DuckDB to 2.x." in text
-        assert "On Python 3.10, which stays on DuckDB 1.5.x, name each object" in text
+        assert "S3 globs need DuckDB 2.x" in text
+        assert "Upgrade DuckDB to 2.x." in text
+        assert "To stay on DuckDB 1.5.x, name each object" in text
 
     @pytest.mark.parametrize("url", GLOBS)
     def test_a_url_literal_in_contract_sql(self, url: str) -> None:

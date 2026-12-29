@@ -14,6 +14,7 @@ DuckDB version, and every profiler test that holds its records in DuckDB.
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -24,11 +25,6 @@ from packaging.version import Version
 
 from ._ci_workflow import REPO_ROOT, files_matching, job
 from ._ci_workflow import files_run_by as _files_run_by
-
-try:  # Python 3.11+
-    import tomllib
-except ImportError:  # pragma: no cover - the 3.10 leg; ``tomli`` is in the [dev] extra there
-    import tomli as tomllib  # type: ignore[no-redef]
 
 pytestmark = pytest.mark.unit
 
@@ -219,3 +215,17 @@ def test_the_floor_job_keeps_the_check_name_of_its_floor_leg():
 
 def test_the_floor_job_runs_the_sandbox_link_suite():
     assert "tests/providers/test_duckdb_sandbox_links.py" in _files_run_by("duckdb-floor")
+
+
+class TestTheWholeSuiteKeepsDuckDB15:
+    def test_one_python_version_of_the_test_job_holds_it(self) -> None:
+        test = job("test")
+        steps = test["steps"]
+        held = [i for i, s in enumerate(steps) if "duckdb==1.5." in str(s.get("run", ""))]
+        assert len(held) == 1
+        step = steps[held[0]]
+        version = step["if"].split("==")[1].strip().strip("'")
+        assert version in test["strategy"]["matrix"]["python-version"]
+        # after every other install of the job, which may move DuckDB again
+        later = [s for s in steps[held[0] + 1 :] if "pip install" in str(s.get("run", ""))]
+        assert later == []

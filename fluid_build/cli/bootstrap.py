@@ -337,9 +337,9 @@ class PluginCommandShadowError(CLIError):
 
     The name is a core command's (or one of its aliases), another plugin's, or the plugin's
     own earlier one. :func:`_guard_subparsers` raises this from ``add_parser`` so the outcome
-    is the same on every Python: 3.10 lets a second ``add_parser`` of a name replace the first
-    without a word, and 3.11 and later raise ``ArgumentError: conflicting subparser``
-    (bpo-39716). It carries the plugin's name and the command's, and nothing else.
+    does not depend on what argparse itself does with a taken name (it raises a bare
+    "conflicting subparser" error, bpo-39716, that names no plugin). It carries the plugin's
+    name and the command's, and nothing else.
     """
 
     def __init__(self, plugin: str, command: str) -> None:

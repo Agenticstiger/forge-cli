@@ -164,7 +164,7 @@ Complete test results in JSON format:
     "project": "my-test-project",
     "region": "us-central1",
     "dry_run": false,
-    "python_version": "3.10.14"
+    "python_version": "3.12.8"
   },
   "statistics": {
     "total_tests": 25,
@@ -460,7 +460,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v4
         with:
-          python-version: '3.10'
+          python-version: '3.12'
       
       - name: Install dependencies
         run: pip install -e ".[dev]"

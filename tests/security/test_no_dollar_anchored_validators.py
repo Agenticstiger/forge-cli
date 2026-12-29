@@ -81,12 +81,9 @@ from typing import (
 
 import pytest
 
-try:  # Python 3.11+: the parser ``re`` itself uses
-    _sre = re._constants
-    _sre_parse = re._parser
-except AttributeError:  # Python 3.10, where ``re`` is one module
-    import sre_constants as _sre  # type: ignore[no-redef]
-    import sre_parse as _sre_parse  # type: ignore[no-redef]
+# The parser ``re`` itself uses.
+_sre = re._constants
+_sre_parse = re._parser
 
 pytestmark = [pytest.mark.unit]
 

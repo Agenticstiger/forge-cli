@@ -328,7 +328,7 @@ def test_a_python_without_the_filter_is_refused_with_the_versions_that_have_it(
     monkeypatch.delattr(tarfile, "data_filter")
     with pytest.raises(arc.PythonTooOld) as err:
         arc.require_data_filter()
-    for version in ("3.10.12", "3.11.4", "3.12"):
+    for version in ("3.11.4", "3.12"):
         assert version in str(err.value)
 
 

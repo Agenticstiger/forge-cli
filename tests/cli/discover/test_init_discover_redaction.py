@@ -1354,10 +1354,9 @@ class TestDriverErrorKeepsItsReasons:
         assert "Connection refused by https://***REDACTED***@broker" in logged
         assert SENTINEL not in _chain_text(exc)
 
-    @pytest.mark.skipif(sys.version_info < (3, 11), reason="exception groups are Python 3.11+")
     def test_sub_errors_of_an_exception_group(self, monkeypatch, tmp_path):
         uri = f"postgres://alice:{SENTINEL}@127.0.0.1:1/shop"
-        group = ExceptionGroup(  # noqa: F821 - a builtin from Python 3.11
+        group = ExceptionGroup(
             "unhandled errors in a TaskGroup",
             [
                 ConnectionRefusedError(111, "Connection refused by replica-2.example.test"),
@@ -1376,9 +1375,8 @@ class TestDriverErrorKeepsItsReasons:
         assert str(exc.__cause__) == f"ExceptionGroup: {exc.why}"
         assert SENTINEL not in _chain_text(exc)
 
-    @pytest.mark.skipif(sys.version_info < (3, 11), reason="exception groups are Python 3.11+")
     def test_a_wide_group_names_as_many_sub_errors_as_a_traceback_does(self, monkeypatch, tmp_path):
-        group = ExceptionGroup(  # noqa: F821 - a builtin from Python 3.11
+        group = ExceptionGroup(
             "unhandled errors in a TaskGroup", [OSError(f"replica {i} refused") for i in range(20)]
         )
         uri = "postgres://alice@127.0.0.1:1/shop"

@@ -89,7 +89,7 @@ def _get_litellm() -> Any:
             suggestions=[f"pip install 'data-product-forge[{exc.extra}]'"],
         ) from exc
     except ImportError as exc:
-        # Present but broken (e.g. litellm >= 1.98 on Python 3.10): same typed
+        # Present but broken (a release this Python cannot import): same typed
         # error as "missing", so every existing caller degrades the same way.
         # ``require`` already wrote "... installed but failed to import: <why>".
         raise CopilotGenerationError(
