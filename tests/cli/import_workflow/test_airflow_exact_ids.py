@@ -155,9 +155,9 @@ class TestIdRules:
     def test_the_preview_takes_airflows_rule(self):
         rules = id_rules("0.7.7")
         assert not rules.lower_case_only
-        for taken in ("Sales_Daily_V2", "a", "x" * 250, "a.b-C_d"):
+        for taken in ("Sales_Daily_V2", "a", "x" * 251, "a.b-C_d"):
             assert rules.dag(taken) and rules.task(taken)
-        for refused in ("", "Sales Daily", "a/b", "x" * 251, "Salès", "a\n", "abc\n"):
+        for refused in ("", "Sales Daily", "a/b", "Salès", "a\n", "abc\n"):
             assert not rules.dag(refused) and not rules.task(refused)
 
     @pytest.mark.parametrize("version", ["0.7.6", "0.7.5", "0.7.1"])

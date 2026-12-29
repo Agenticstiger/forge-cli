@@ -64,10 +64,9 @@ def test_a_256_character_semver_is_accepted() -> None:
     assert result.is_valid, result.errors
 
 
-def test_a_257_character_semver_is_refused_naming_the_field() -> None:
-    result = _validate(_contract(_version_of(257)))
-    assert not result.is_valid
-    assert any("exposes[0].version" in e or "version" in e for e in result.errors), result.errors
+def test_a_longer_semver_is_accepted_as_0_7_6_accepts_it() -> None:
+    # ``fluid validate`` warns there: tests/test_schema_077_old_forms.py
+    assert _validate(_contract(_version_of(257))).is_valid
 
 
 def test_an_ordinary_version_still_passes() -> None:

@@ -88,9 +88,15 @@ def _without_the_flag(pattern: str) -> str:
     return "".join(out)
 
 
-#: The column type pattern of the bundled 0.7.7 preview: the same values, written so that a
-#: JavaScript validator loads it too.
+#: The 0.7.7 preview's column type pattern as first written for a JavaScript validator: the
+#: same values as ``PREVIEW_COLUMN_TYPE``.
 PORTABLE_COLUMN_TYPE = _without_the_flag(PREVIEW_COLUMN_TYPE)
+
+#: The lookahead that kept an ``enum(...)`` out of the general form.
+_NOT_AN_ENUM = r"(?![eE][nN][uU][mM]\s*\()"
+#: The column type pattern of the bundled 0.7.7: without the lookahead, so the general form
+#: takes an ``enum`` list as 0.7.6 took it.
+BUNDLED_077_COLUMN_TYPE = PORTABLE_COLUMN_TYPE.replace(_NOT_AN_ENUM, "")
 
 #: Each pattern that was rewritten, and what stands for it now: the validator's stand-ins,
 #: and the schema text written without ``(?i)``.
@@ -100,13 +106,14 @@ _SAME_VALUES = {**LINEAR_EQUIVALENTS, PREVIEW_COLUMN_TYPE: PORTABLE_COLUMN_TYPE}
 _SHIPPED = {
     **{f"fluid-schema-0.7.{minor}.json": RELEASED_COLUMN_TYPE for minor in range(1, 7)},
     "fluid-authoring-schema-0.7.6.json": RELEASED_COLUMN_TYPE,
-    "fluid-schema-0.7.7.json": PORTABLE_COLUMN_TYPE,
+    "fluid-schema-0.7.7.json": BUNDLED_077_COLUMN_TYPE,
 }
 
 #: Every column type pattern a validator may be handed: the bundled ones, and the 0.7.7
 #: preview's earlier texts, which a cached or vendored copy of that schema still holds.
 _PATTERNS = {
     "0.7.1 to 0.7.6": RELEASED_COLUMN_TYPE,
+    "0.7.7": BUNDLED_077_COLUMN_TYPE,
     "0.7.7 preview": PORTABLE_COLUMN_TYPE,
     "0.7.7 preview with (?i)": PREVIEW_COLUMN_TYPE,
     "earlier 0.7.7 preview": PREVIEW_COLUMN_TYPE_BACKTRACKING,
@@ -133,9 +140,11 @@ def test_each_schema_file_holds_the_pattern_the_module_names() -> None:
 
 def test_every_column_type_pattern_runs_a_linear_one() -> None:
     linear = set(LINEAR_EQUIVALENTS.values())
-    # The portable text is linear as written, so it runs as it is.
-    assert linear_equivalent(PORTABLE_COLUMN_TYPE) == PORTABLE_COLUMN_TYPE
-    assert {linear_equivalent(p) for p in _PATTERNS.values()} <= linear | {PORTABLE_COLUMN_TYPE}
+    # The portable texts are linear as written, so they run as they are.
+    written = {PORTABLE_COLUMN_TYPE, BUNDLED_077_COLUMN_TYPE}
+    assert PORTABLE_COLUMN_TYPE.count(_NOT_AN_ENUM) == 1
+    assert {linear_equivalent(p) for p in written} == written
+    assert {linear_equivalent(p) for p in _PATTERNS.values()} <= linear | written
     assert linear == {RELEASED_COLUMN_TYPE_LINEAR, PREVIEW_COLUMN_TYPE}
     # Only those exact strings are swapped; any other pattern runs as written.
     for pattern in ("^[a-z]+$", RELEASED_COLUMN_TYPE_LINEAR, RELEASED_COLUMN_TYPE + " "):
