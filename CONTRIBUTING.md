@@ -258,6 +258,17 @@ When you add a **new** user-facing error, complete this checklist:
    suggestions by `tests/cli/test_error_catalog.py`; add a focused pin if the
    error has special enrichment behaviour.
 
+## Changing the contract schema
+
+The rules of FLUID 0.7.7 (`fluid_build/schemas/fluid-schema-0.7.7.json`) are closed.
+`tests/test_schema_077_closed.py` pins the SHA-256 of the schema without its texts, so a new
+field, or a changed name, rule, default or example, fails there. A change of `description`,
+`title` or `$comment` passes.
+
+A new field goes into 0.8, in the spec repository
+([open-data-protocol/fluid](https://github.com/open-data-protocol/fluid)). A contract that
+needs a setting of its own today puts it under the existing `extensions` key.
+
 ## Testing Best Practices
 
 ### Coverage Gates
