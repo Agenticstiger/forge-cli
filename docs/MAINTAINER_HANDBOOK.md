@@ -116,8 +116,8 @@ forge-cli's `release.yml` is already wired with:
 
 - Trusted Publisher OIDC for both TestPyPI and PyPI (no long-lived tokens)
 - TestPyPI auto-publish on every tag, then `verify-testpypi` smoke test
-- Real PyPI publish gated by the TestPyPI install check, through `environment: pypi`
-  (the environment has no required reviewers today, so nothing waits for an approval)
+- Real PyPI publish gated by the TestPyPI install check and by an approval: the
+  environment `pypi` has a required reviewer
 - Sigstore attestations + SLSA build provenance on every artifact
 - Pre-release tags (containing `a/b/rc/dev`) promote to PyPI too, as PEP 440 pre-releases
   that `pip install` skips unless asked for one
@@ -144,7 +144,7 @@ git push origin v0.7.8a1
 # Once the pre-release checks out, cut the stable
 git tag v0.7.8
 git push origin v0.7.8
-# → TestPyPI, its install check, then PyPI; nothing waits for an approval
+# → TestPyPI, its install check, then PyPI once the run is approved
 # → then the GHCR image (0.7.8, 0.7, stable-latest, latest) and the GitHub Release
 ```
 
@@ -182,6 +182,24 @@ says so in a warning. The gate refuses a start ref that does not contain the tag
 commit, such as `main` for a tag on another branch, or a ref older than the tag. It also
 refuses, and names the tag, when the tag does not exist or GitHub cannot compare the two
 commits.
+
+### When Sigstore answers with errors
+
+Every step that signs gets three tries, one and then five minutes apart: the provenance of
+the wheel, the sdist and the image, and both uploads, which sign their files too. Trying
+again is safe. One more attestation of the same bytes does no harm, and an index answers
+200 to bytes it already has and refuses others under the same name. No file reaches an index
+without its attestations. The image is public before it is signed, and has none until then.
+
+An outage that outlasts the three tries fails the job, and the jobs after it do not run.
+Once the [Sigstore status page](https://status.sigstore.dev/) is green, re-run the failed
+jobs of the same run (`gh run rerun <run id> --failed`). That goes on at the job that
+failed, with the files the first attempt built. Expect to approve `publish-pypi` again.
+Do not start a second run for the tag: it would build new files, and an index that already
+holds the first ones refuses them. Look at the status page before you push a tag, too.
+
+`pypi-publish` does not promise that it can run twice in one job. If its second try fails
+for that reason, the job is as red as it was, and re-running it is the way.
 
 ## Provisioning a new cloud test account
 

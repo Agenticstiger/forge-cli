@@ -485,14 +485,67 @@ jobs:
       # own that can ride along with it as a release asset. Each is an in-toto
       # attestation proving the file was built by this workflow / this commit,
       # verifiable via `gh attestation verify`.
+      #
+      # Sigstore's transparency log can answer 500 on and off for hours, so every step
+      # of this workflow that signs gets three tries, one and then five minutes apart.
+      # Only the third can fail the job. A try that failed after it had signed leaves
+      # one more attestation of the same bytes, which does no harm.
       - name: Attest build provenance of the wheel (SLSA)
         id: attest-wheel
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: "dist/*.whl"
+
+      - name: Wait before the second try (wheel)
+        if: steps.attest-wheel.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest build provenance of the wheel, second try
+        id: attest-wheel-2
+        if: steps.attest-wheel.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: "dist/*.whl"
+
+      - name: Wait before the third try (wheel)
+        if: steps.attest-wheel-2.outcome == 'failure'
+        run: sleep 300
+
+      - name: Attest build provenance of the wheel, third try
+        id: attest-wheel-3
+        if: steps.attest-wheel-2.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: "dist/*.whl"
 
       - name: Attest build provenance of the sdist (SLSA)
         id: attest-sdist
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: "dist/*.tar.gz"
+
+      - name: Wait before the second try (sdist)
+        if: steps.attest-sdist.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest build provenance of the sdist, second try
+        id: attest-sdist-2
+        if: steps.attest-sdist.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: "dist/*.tar.gz"
+
+      - name: Wait before the third try (sdist)
+        if: steps.attest-sdist-2.outcome == 'failure'
+        run: sleep 300
+
+      - name: Attest build provenance of the sdist, third try
+        id: attest-sdist-3
+        if: steps.attest-sdist-2.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: "dist/*.tar.gz"
@@ -504,8 +557,16 @@ jobs:
       # pypa/virtualenv's release workflow.
       - name: Collect the provenance bundles
         env:
-          WHEEL_BUNDLE: ${{ steps.attest-wheel.outputs.bundle-path }}
-          SDIST_BUNDLE: ${{ steps.attest-sdist.outputs.bundle-path }}
+          # The action names its bundle before it signs, so a try that failed names a
+          # file that was never written.
+          WHEEL_BUNDLE: >-
+            ${{ steps.attest-wheel.outcome == 'success' && steps.attest-wheel.outputs.bundle-path
+            || steps.attest-wheel-2.outcome == 'success' && steps.attest-wheel-2.outputs.bundle-path
+            || steps.attest-wheel-3.outputs.bundle-path }}
+          SDIST_BUNDLE: >-
+            ${{ steps.attest-sdist.outcome == 'success' && steps.attest-sdist.outputs.bundle-path
+            || steps.attest-sdist-2.outcome == 'success' && steps.attest-sdist-2.outputs.bundle-path
+            || steps.attest-sdist-3.outputs.bundle-path }}
         run: |
           set -euo pipefail
           wheels=(dist/*.whl)
@@ -564,7 +625,38 @@ jobs:
             exit 1
           fi
 
+      # Three tries, as in the attest job: this step signs too. Sending a file again is
+      # safe. The index answers 200 to bytes it already has and refuses others under the
+      # same name, which `skip-existing` would hide. The action does not run over the
+      # attestation files its last try wrote.
       - name: Publish to TestPyPI (with Sigstore attestations)
+        id: publish
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          attestations: true
+
+      - name: Wait before the second try
+        if: steps.publish.outcome == 'failure'
+        run: rm -f dist/*.publish.attestation && sleep 60
+
+      - name: Publish to TestPyPI, second try
+        id: publish-2
+        if: steps.publish.outcome == 'failure'
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          attestations: true
+
+      - name: Wait before the third try
+        if: steps.publish-2.outcome == 'failure'
+        run: rm -f dist/*.publish.attestation && sleep 300
+
+      - name: Publish to TestPyPI, third try
+        id: publish-3
+        if: steps.publish-2.outcome == 'failure'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
@@ -708,7 +800,33 @@ jobs:
             exit 1
           fi
 
+      # Three tries, as in publish-testpypi.
       - name: Publish to PyPI (with Sigstore attestations)
+        id: publish
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          attestations: true
+
+      - name: Wait before the second try
+        if: steps.publish.outcome == 'failure'
+        run: rm -f dist/*.publish.attestation && sleep 60
+
+      - name: Publish to PyPI, second try
+        id: publish-2
+        if: steps.publish.outcome == 'failure'
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          attestations: true
+
+      - name: Wait before the third try
+        if: steps.publish-2.outcome == 'failure'
+        run: rm -f dist/*.publish.attestation && sleep 300
+
+      - name: Publish to PyPI, third try
+        id: publish-3
+        if: steps.publish-2.outcome == 'failure'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           attestations: true
@@ -1208,7 +1326,39 @@ jobs:
       # passes for every tag the push moved (they all name this digest).
       # create-storage-record is off: it needs `artifact-metadata: write` and
       # is not read by `gh attestation verify`.
+      # Three tries, as in the attest job.
       - name: Attest image build provenance (SLSA)
+        id: attest-image
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ needs.docker.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Wait before the second try
+        if: steps.attest-image.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest image build provenance, second try
+        id: attest-image-2
+        if: steps.attest-image.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ needs.docker.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Wait before the third try
+        if: steps.attest-image-2.outcome == 'failure'
+        run: sleep 300
+
+      - name: Attest image build provenance, third try
+        id: attest-image-3
+        if: steps.attest-image-2.outcome == 'failure'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-name: ${{ steps.image.outputs.name }}
