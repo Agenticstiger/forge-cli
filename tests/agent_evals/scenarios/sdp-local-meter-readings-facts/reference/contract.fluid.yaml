@@ -1,0 +1,36 @@
+fluidVersion: 0.7.6
+kind: DataProduct
+id: water.meter_readings_raw
+name: meter_readings_raw
+description: Readings of water meters, as the source delivers them.
+domain: water
+metadata:
+  layer: Bronze
+  productType: SDP
+  owner: {team: network-data}
+builds:
+  - id: ingest_readings
+    pattern: embedded-logic
+    engine: sql
+    properties:
+      sql: SELECT * FROM read_csv_auto('data/readings.csv', header=true)
+    outputs: [meter_readings_raw]
+    execution:
+      trigger: {type: schedule, cron: 0 4 * * *}
+      runtime: {platform: local}
+exposes:
+  - exposeId: meter_readings_raw
+    kind: table
+    description: One row per meter and time of reading.
+    binding:
+      platform: local
+      format: parquet
+      location: {path: runtime/out/meter_readings_raw.parquet}
+    contract:
+      schema:
+        - {name: meter_id, type: string, required: true, description: Identifier of the meter. It repeats for each reading.}
+        - {name: read_at, type: timestamp, required: true, description: When the meter was read.}
+        - {name: volume, type: "decimal(12,3)", required: true, description: "In the unit of the column volume_unit. Never sum it across units. The source does not say whether it is a running total."}
+        - {name: volume_unit, type: string, required: true, description: Unit of the volume in the same row.}
+        - {name: pressure, type: "decimal(6,1)", required: true, description: "Pressure at the meter. 999 means that the meter has no pressure sensor."}
+        - {name: closed_on, type: date, required: false, description: Day on which the meter was closed. Empty while it is still in use.}

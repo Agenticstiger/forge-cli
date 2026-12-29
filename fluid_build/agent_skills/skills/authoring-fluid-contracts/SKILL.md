@@ -23,7 +23,8 @@ Copy this checklist and tick it off as you go:
       `Valid FLUID contract` with no warnings (`--strict` fails on any). Many are a
       placeholder or a starter value left in the contract; `--format json` lists each
       finding in `issues` with its `pointer` and its `fix`.
-- [ ] Report what you built, each assumption you made, and the final validate line.
+- [ ] Report what you built, each assumption you made, and the final validate line. Ask in
+      the same message for the [four facts](#four-facts-a-reader-needs) that are still open.
 
 ```bash
 fluid forge --template starter --non-interactive --yes --target-dir . --no-memory
@@ -112,6 +113,29 @@ Columns live in `exposes[].contract.schema[]`. Mark personal data with `sensitiv
   type: decimal(12,2)
   required: true
 ```
+
+## Four facts a reader needs
+
+A person or an agent that reads the data without these gets wrong totals. Look for each of
+them in the request and in the data, and scan every column for special values, not only the
+first lines:
+
+| Fact | Write it into |
+|---|---|
+| What one row is | `exposes[].description`: "One row per ride, also when it was cancelled." |
+| What an empty value, `-1`, `9999-12-31` or a code means | the column's `description`: "Empty while the ride is going on." |
+| The unit or currency of each number, or the column that holds it | the column's `description`: "In the currency of the column currency." |
+| What must not be added up, and over what | the column's `description`: "Never sum it across days: it is a balance." |
+
+Write what the request states and what the data shows. A column `currency` with EUR and CHF
+shows that each price is in the currency of its row, and that prices in different currencies
+must not be added up. What neither of them says is open, and a guess never goes into a
+description. Do not wait for an answer: finish the contract, then ask for all open facts
+together in your report, with what you found as the suggestion: "`battery` is -1 in 3 of 120
+rows. Does that mean no reading?"
+
+On an existing product, write facts only for what the request adds or changes, and ask for
+the others in the report.
 
 ## Quality rules
 

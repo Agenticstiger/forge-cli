@@ -48,6 +48,7 @@ exposes:
     - name: amount
       type: decimal(12,2)
       required: true
+      description: In the currency of the column currency. Never sum it across currencies.
     - name: currency
       type: string
       required: true
