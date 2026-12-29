@@ -2622,7 +2622,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_build_id": "id: sales.orders_raw\n",
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
-    "contract_old_form": _COLUMN,
+    "contract_old_form": _VERBOSE,
     "contract_data_rules": _VERBOSE,
     "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,

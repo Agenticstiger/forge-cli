@@ -1,11 +1,11 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``$defs/semver`` is bounded to 256 characters, as the npm semver package bounds a version.
+"""``$defs/semver`` has no length limit, as in 0.7.6.
 
-The pattern allowed a version of any length, so a pre-release or build part could be
-megabytes long; every field that refers to the definition (an expose's ``version``, a
-dependency's) now refuses it.
+The 0.7.7 schema had a ``maxLength`` of 256 for a while, the bound of the npm semver package.
+It protected no secret and no access rule, so a longer version is accepted again and
+``fluid validate`` warns (``tests/test_schema_077_old_forms.py``).
 """
 
 from __future__ import annotations

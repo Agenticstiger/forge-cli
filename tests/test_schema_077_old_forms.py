@@ -23,6 +23,8 @@ import yaml
 import fluid_build
 from fluid_build.cli import main
 from fluid_build.cli._validate_old_forms import old_forms
+from fluid_build.data_rules import _model as data_rules_model
+from fluid_build.distortion._apply import declared_levels
 from fluid_build.engines.dbt.models import _sql_type as _dbt_model_type
 from fluid_build.fluid_sql._types import column_type
 from fluid_build.iac.providers.aws import _hive_type
@@ -323,3 +325,49 @@ def test_every_enum_0_7_6_takes_0_7_7_takes_too():
             taken += 1
             assert new.search(value), value
     assert taken > 4_000, taken
+
+
+def test_every_place_that_holds_a_version_or_a_stream_column_is_read():
+    version = "1.0.0-" + "a" * 251
+    column = {"name": "stage", "type": "enum(a,,b)"}
+    contract = {
+        "machineLearning": {"models": [{"version": version}]},
+        "build": {
+            "id": "one",
+            "properties": {"stream": {"schema": [column], "key": {"schema": [column]}}},
+            "execution": {"orchestration": {"airflow": {"dagId": "a" * 251}}},
+        },
+    }
+    assert [pointer for _, pointer, _ in old_forms(contract)] == [
+        "/build/execution/orchestration/airflow/dagId",
+        "/machineLearning/models/0/version",
+        "/build/properties/stream/schema/0/type",
+        "/build/properties/stream/key/schema/0/type",
+    ]
+
+
+def test_a_long_name_is_cut_in_the_message():
+    name = "n" * 100_000
+    schema = [{"name": name, "type": "enum(a,,b)"}]
+    contract = {"exposes": [{"exposeId": name, "contract": {"schema": schema}}]}
+    ((message, _, _),) = old_forms(contract)
+    assert len(message) < 1_000
+
+
+@pytest.mark.parametrize(
+    "declared, levels",
+    [
+        ("enum('a', 'b', 'c')", ("a", "b", "c")),
+        ("enum(a,,b)", ("a", "b")),
+        ("enum('it's', 'x', 'y')", ()),
+        ("enum(a' b', c, d)", ()),
+    ],
+)
+def test_a_relabelling_reads_no_level_that_kept_its_quotes(declared, levels):
+    contract = {
+        "exposes": [
+            {"exposeId": "e", "contract": {"schema": [{"name": "stage", "type": declared}]}}
+        ]
+    }
+    (model,) = data_rules_model.build(contract)
+    assert declared_levels(model, "stage") == levels

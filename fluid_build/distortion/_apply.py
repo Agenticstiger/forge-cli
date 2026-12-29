@@ -1038,15 +1038,23 @@ def _check_declared(expose: Any, req: Request) -> None:
 
 def declared_levels(expose: Any, column_name: str) -> Tuple[str, ...]:
     """The declared levels of a column: an ``enum(...)`` type's, else those of a
-    ``validationRules`` enum; ``()`` when it declares none. ``expose`` is a
-    :class:`fluid_build.data_rules._model.Expose`."""
-    from fluid_build.util.column_type import read_enum_list, split_type_params
+    ``validationRules`` enum; ``()`` when it declares none, or when its type quotes levels
+    that cannot be told apart (``enum('it's', 'x')``, which the schema takes as 0.7.6
+    did). ``expose`` is a :class:`fluid_build.data_rules._model.Expose`."""
+    from fluid_build.util.column_type import (
+        read_enum_list,
+        read_type_enum_levels,
+        split_type_params,
+    )
 
     entry = expose.columns.get(fs_nfc(column_name))
     if entry is None:
         return ()
     base, params = split_type_params(" ".join(str(entry[1].get("type") or "").strip().split()))
     if base.lower() == "enum" and params is not None:
+        quoted = "'" in params or '"' in params
+        if quoted and not read_type_enum_levels(entry[1].get("type")):
+            return ()  # a level read with its quotes would be written into the data
         levels = [fs_nfc(v) for v in read_enum_list(params)]
     else:
         levels = _rule_levels(entry[1])

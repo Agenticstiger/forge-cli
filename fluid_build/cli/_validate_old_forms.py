@@ -9,7 +9,7 @@ semver package read a version of at most 256, and the levels of an ``enum`` colu
 read only in the form :func:`~fluid_build.util.column_type.read_type_enum_levels` reads.
 
 A contract the schema refuses reaches this too, so every shape is checked before it is read.
-No message holds a value: an id or a version may be as long as the file.
+No message holds a value, and a name is cut short: each may be as long as the file.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import re
 from typing import Any, Iterator, List, Mapping, Tuple
 
 from fluid_build.util.column_type import read_type_enum_levels, split_type_params
+from fluid_build.util.excerpt import excerpt
 
 _MAX_AIRFLOW_ID = 250
 _MAX_VERSION = 256
@@ -104,10 +105,10 @@ def _versions(contract: Mapping[str, Any]) -> Iterator[Finding]:
 def _enum_levels(contract: Mapping[str, Any]) -> Iterator[Finding]:
     schemas: List[Tuple[str, str, Any]] = []
     for pointer, expose in _mappings(contract.get("exposes"), "/exposes"):
-        where = f"expose '{expose.get('exposeId') or pointer[1:]}'"
+        where = f"expose '{excerpt(str(expose.get('exposeId') or pointer[1:]))}'"
         schemas.append((where, f"{pointer}/contract/schema", _member(expose, "contract", "schema")))
     for pointer, build in _builds(contract):
-        where = f"the stream of build '{build.get('id') or pointer[1:]}'"
+        where = f"the stream of build '{excerpt(str(build.get('id') or pointer[1:]))}'"
         stream = _member(build, "properties", "stream")
         for suffix, part in (("", stream), ("/key", _member(stream, "key"))):
             schemas.append(
@@ -127,7 +128,7 @@ def _unread_enums(where: str, pointer: str, columns: Any) -> Iterator[Finding]:
         name = str(node.get("name") or outer)
         if _levels_unread(node.get("type")):
             yield (
-                f"{where}, column '{name}': the levels of its enum type cannot be read, so "
+                f"{where}, column '{excerpt(name)}': the levels of its enum type cannot be read, so "
                 "rules on them are not checked.",
                 f"{node_pointer}/type",
                 "Write each level as words, or as a quoted string with its own quote doubled, "
