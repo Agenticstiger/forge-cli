@@ -60,6 +60,14 @@ odcs-schema-v3.2.0.json is schema/odcs-json-schema-v3.2.0.json of tag v3.2.0
 (commit f0bdad95346905d500be5ef4b2c2d9b1d95223b7), unchanged.
 https://github.com/bitol-io/open-data-contract-standard
 
+The JSON Schema of Apache Ossie (incubating) vendored as
+fluid_build/schemas/ossie-osi-schema.json is core-spec/osi-schema.json at commit
+cbb696055620ceb8da50216632540024ecb4ba86, unchanged, under the Apache License 2.0.
+Apache Ossie (incubating), Copyright 2026 The Apache Software Foundation.
+This product includes software developed at The Apache Software Foundation
+(http://www.apache.org/).
+https://github.com/apache/ossie
+
 OPDS export functionality references the Open Data Product Standard (ODPS)
 v4.1 schema, developed by the Open Data Product Initiative under the
 Creative Commons Attribution 4.0 International License.
