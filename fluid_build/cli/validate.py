@@ -2510,11 +2510,11 @@ def _old_form_check(
     target_version: Optional[SchemaVersion],
 ) -> None:
     """The warnings of :mod:`fluid_build.cli._validate_old_forms`. Nothing below 0.7.7."""
-    import fluid_build.cli.validate as _self
-
-    if target_version is None or target_version < _self.SchemaVersion.parse("0.7.7"):
-        return
     from fluid_build.cli._validate_old_forms import old_forms
+    from fluid_build.schema_manager import SchemaVersion as Version
+
+    if target_version is None or target_version < Version.parse("0.7.7"):
+        return
 
     for message, pointer, fix in old_forms(contract):
         validation_result.add_warning(message, event="contract_old_form", pointer=pointer, fix=fix)
