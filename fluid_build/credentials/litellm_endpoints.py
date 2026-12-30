@@ -15,8 +15,8 @@ name-shape rule.
 
 Vendored because importing litellm takes seconds and dotenv hydration runs on
 every command. Generated from the litellm 1.83.14, 1.97.0, 1.105.0, 1.106.0,
-1.108.0, 1.109.0, 1.110.0, 1.112.0, 1.113.0, 1.114.0 and 1.115.0 wheels (FLUID's floor,
-the newest, and releases between them), as the union of:
+1.108.0, 1.109.0, 1.110.0, 1.112.0, 1.113.0, 1.114.0, 1.115.0 and 1.116.0 wheels (FLUID's
+floor, the newest, and releases between them), as the union of:
 
 * ``<PROVIDER>_API_BASE`` for every ``litellm.provider_list`` entry (``-``
   read as ``_``);
@@ -63,6 +63,8 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "ANTHROPIC_API_BASE",
         "ANTHROPIC_AWS_API_BASE",
         "ANTHROPIC_AWS_BASE_URL",
+        "ANTHROPIC_GOOGLE_CLOUD_API_BASE",
+        "ANTHROPIC_GOOGLE_CLOUD_BASE_URL",
         "ANTHROPIC_TEXT_API_BASE",
         "ANYSCALE_API_BASE",
         "APERTIS_API_BASE",
@@ -83,6 +85,7 @@ LITELLM_ENDPOINT_NAMES: FrozenSet[str] = frozenset(
         "BESPOKE_API_BASE",
         "BFL_API_BASE",
         "BIGMODEL_API_BASE",
+        "BIVIA_API_BASE",
         "BLACK_FOREST_LABS_API_BASE",
         "BRAVE_API_BASE",
         "BYTEZ_API_BASE",
