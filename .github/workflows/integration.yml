@@ -282,7 +282,7 @@ jobs:
           POSTGRES_PASSWORD: forge_mcp_test_pwd
           POSTGRES_DB: forge_mcp_demo
         ports:
-          - 55432:5432
+          - 15432:5432
         options: >-
           --health-cmd "pg_isready -U forge_mcp_test -d forge_mcp_demo"
           --health-interval 1s
@@ -341,7 +341,7 @@ jobs:
           # GitHub Actions services don't auto-mount initdb hooks the way
           # docker-compose does — apply the seed via psql instead.
           sudo apt-get update -y && sudo apt-get install -y postgresql-client
-          psql -h 127.0.0.1 -p 55432 -U forge_mcp_test -d forge_mcp_demo \
+          psql -h 127.0.0.1 -p 15432 -U forge_mcp_test -d forge_mcp_demo \
             -f examples/mcp-output-port-docker/seed.sql
 
       - name: Run docker e2e against the live Postgres + LLM
@@ -351,7 +351,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "55432"
+          POSTGRES_PORT: "15432"
           POSTGRES_USER: forge_mcp_test
           POSTGRES_PASSWORD: forge_mcp_test_pwd
           FLUID_COST_LIMIT_USD_PER_RUN: "0.20"
@@ -460,7 +460,7 @@ jobs:
           --health-timeout 3s
           --health-retries 5
         ports:
-          - 55432:5432
+          - 15432:5432
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -476,12 +476,12 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
-          if ! pg_isready -h 127.0.0.1 -p 55432 -U forge_mcp_test 2>/dev/null; then
+          if ! pg_isready -h 127.0.0.1 -p 15432 -U forge_mcp_test 2>/dev/null; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Postgres not reachable at 127.0.0.1:55432 — skipping multi-lang MCP conformance."
+            echo "::notice::Postgres not reachable at 127.0.0.1:15432 — skipping multi-lang MCP conformance."
             exit 0
           fi
-          if ! psql -h 127.0.0.1 -p 55432 -U forge_mcp_test -d forge_mcp_demo -c "SELECT 1" > /dev/null 2>&1; then
+          if ! psql -h 127.0.0.1 -p 15432 -U forge_mcp_test -d forge_mcp_demo -c "SELECT 1" > /dev/null 2>&1; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Postgres not seeded (forge_mcp_demo DB not accessible) — skipping multi-lang MCP conformance."
             exit 0
@@ -502,7 +502,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "55432"
+          POSTGRES_PORT: "15432"
           POSTGRES_USER: forge_mcp_test
           POSTGRES_PASSWORD: forge_mcp_test_pwd
           # psql reads PGPASSWORD, NOT POSTGRES_PASSWORD. Only the gate step
@@ -522,7 +522,7 @@ jobs:
           # an unexplained `UndefinedTable` from the gateway. The seed is
           # idempotent (CREATE ... IF NOT EXISTS + ON CONFLICT DO NOTHING),
           # so there is nothing here that needs forgiving.
-          psql -h 127.0.0.1 -p 55432 -U forge_mcp_test -d forge_mcp_demo \
+          psql -h 127.0.0.1 -p 15432 -U forge_mcp_test -d forge_mcp_demo \
             -v ON_ERROR_STOP=1 -f examples/mcp-output-port-docker/seed.sql
 
       # 2. TypeScript SDK
@@ -543,7 +543,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "55432"
+          POSTGRES_PORT: "15432"
           POSTGRES_USER: forge_mcp_test
           POSTGRES_PASSWORD: forge_mcp_test_pwd
         run: |
@@ -578,7 +578,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "55432"
+          POSTGRES_PORT: "15432"
           POSTGRES_USER: forge_mcp_test
           POSTGRES_PASSWORD: forge_mcp_test_pwd
         run: |
@@ -599,7 +599,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           POSTGRES_HOST: 127.0.0.1
-          POSTGRES_PORT: "55432"
+          POSTGRES_PORT: "15432"
           POSTGRES_USER: forge_mcp_test
           POSTGRES_PASSWORD: forge_mcp_test_pwd
         run: |

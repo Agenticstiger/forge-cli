@@ -1190,7 +1190,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
         ports:
-          - 55433:5432
+          - 15433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 2s
@@ -1210,7 +1210,7 @@ jobs:
           python -m pip install -e ".[dev,postgres]"
       - name: Run the live tests of the output port and the literal read-back against Postgres 17
         env:
-          FLUID_TEST_POSTGRES_DSN: postgresql://postgres:fluid-ci-only@127.0.0.1:55433/postgres  # pragma: allowlist secret
+          FLUID_TEST_POSTGRES_DSN: postgresql://postgres:fluid-ci-only@127.0.0.1:15433/postgres  # pragma: allowlist secret
           # A live module fails instead of skipping here (tests/output_ports/_live_postgres.py).
           FLUID_TEST_POSTGRES_REQUIRED: "1"
         run: >-
@@ -1244,7 +1244,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
         ports:
-          - 55433:5432
+          - 15433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 2s
@@ -1256,7 +1256,7 @@ jobs:
           MYSQL_ROOT_PASSWORD: fluid-ci-only  # pragma: allowlist secret
           MYSQL_DATABASE: test
         ports:
-          - 33306:3306
+          - 13306:3306
         options: >-
           --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pfluid-ci-only"
           --health-interval 3s
@@ -1290,12 +1290,12 @@ jobs:
           FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
           FLUID_TEST_LIVE_DATABASES_REQUIRED: "1"
           FLUID_TEST_POSTGRES_HOST: 127.0.0.1
-          FLUID_TEST_POSTGRES_PORT: "55433"
+          FLUID_TEST_POSTGRES_PORT: "15433"
           FLUID_TEST_POSTGRES_USER: postgres
           FLUID_TEST_POSTGRES_PASSWORD: fluid-ci-only  # pragma: allowlist secret
           FLUID_TEST_POSTGRES_DB: postgres
           FLUID_TEST_MYSQL_HOST: 127.0.0.1
-          FLUID_TEST_MYSQL_PORT: "33306"
+          FLUID_TEST_MYSQL_PORT: "13306"
           FLUID_TEST_MYSQL_USER: root
           FLUID_TEST_MYSQL_PASSWORD: fluid-ci-only  # pragma: allowlist secret
           FLUID_TEST_MYSQL_DB: test
