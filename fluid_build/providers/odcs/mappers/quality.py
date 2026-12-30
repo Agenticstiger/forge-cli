@@ -66,6 +66,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fluid_build.util.column_type import read_enum_list, write_enum_list
 from fluid_build.util.dq_rule_kind import is_condition
+from fluid_build.util.quality_rule_readers import valid_values_share
 
 from .base import (
     ExportCtx,
@@ -570,8 +571,9 @@ def _dq_threshold(rule: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], st
     * no threshold, or ``1.0`` with ``>=``/``==``: ``mustBe: 0``, no bad rows;
     * completeness: the comparison is mirrored onto the null share of all rows, as a
       percentage (``>= 0.95`` -> ``mustBeLessOrEqualTo: 5`` with ``unit: percent``);
-    * valid_values: ``mustBe: 0`` whatever the threshold, because ``fluid test`` checks every
-      value of a valid_values rule (its share is over non-null values, ODCS's over all rows);
+    * valid_values: ``mustBe: 0``, except that a rule ``fluid test`` reads as a share
+      (``valid_values_share``) is not exported: its share is over non-null values, ODCS's
+      percent over all rows;
     * uniqueness with a partial share: not exported. FLUID's share is distinct over non-null
       values, which no ODCS ``duplicateValues`` percent equals;
     * a threshold that is not a number from 0 to 1, or an operator FLUID does not have: not
@@ -595,6 +597,11 @@ def _dq_threshold(rule: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], st
         return None, (
             f"its threshold {threshold!r} is not a share of rows from 0 to 1 "
             "(write 0.99, not 99), so there is no bad share to compare"
+        )
+    if rule_type == "valid_values" and valid_values_share(rule) is not None:
+        return None, (
+            f"its threshold {op} {threshold} is a share of the rows with a value, and ODCS "
+            "invalidValues counts over all rows"
         )
     if (share == 1.0 and op in (">=", "==")) or rule_type == "valid_values":
         return {"mustBe": 0}, ""

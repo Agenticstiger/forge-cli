@@ -88,7 +88,8 @@ def register_subcommand(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Macro folder the test macros are written to: fluid/fluid_rule.sql when the "
             "contract declares invariants, fluid/fluid_unique_combination.sql for a uniqueness "
-            "rule or a primary key over several columns. Default: the first macro-paths entry of the nearest "
+            "rule or a primary key over several columns, fluid/fluid_accepted_share.sql for a "
+            "valid_values rule with a threshold. Default: the first macro-paths entry of the nearest "
             "dbt_project.yml above --out (macros/ when it names none)."
         ),
     )
@@ -179,11 +180,15 @@ def run(args, logger: logging.Logger) -> int:
     # behind without their macros.
     check_output_folders(args.out, getattr(args, "coverage_out", None))
     _check_coverage(contract, args, logger)
-    from ..engines.dbt._test_mapping import UNIQUE_COMBINATION_MACRO_FILE
+    from ..engines.dbt._test_mapping import (
+        ACCEPTED_SHARE_MACRO_FILE,
+        UNIQUE_COMBINATION_MACRO_FILE,
+    )
 
     out_path = Path(args.out)
     combo_path = None
-    no_folder = ""
+    no_folder = no_share_folder = ""
+    share_path = None
     options = {
         "tests_key": _resolve_dbt_tests_key(args, logger),
         "capabilities": _test_argument_capabilities(args, logger),
@@ -201,6 +206,16 @@ def run(args, logger: logging.Logger) -> int:
                 rendered = render_project_tests(contract, key_combinations=False, **options)
                 if rendered.uses_unique_combination:
                     raise
+        if rendered.uses_accepted_share:
+            macros_dir = getattr(args, "macros_dir", None)
+            try:
+                share_path = _macro_path(out_path, macros_dir, ACCEPTED_SHARE_MACRO_FILE)
+            except CLIError as refused:
+                # A share alone never stops the command: the rule keeps accepted_values.
+                no_share_folder = str(refused.context.get("detail") or refused)
+                rendered = render_project_tests(
+                    contract, key_combinations=not no_folder, share_tests=False, **options
+                )
     except UnsafeDbtName as unsafe:
         raise CLIError(1, "dbt_tests_unsafe_name", {"detail": str(unsafe)}) from None
     yaml_text = rendered.yaml
@@ -214,6 +229,8 @@ def run(args, logger: logging.Logger) -> int:
         _check_macro_target(macro_path)
     if combo_path is not None:
         _check_macro_target(combo_path)
+    if share_path is not None:
+        _check_macro_target(share_path)
     # Refuse to clobber a non-managed file — prevents accidental overwrite
     # of a hand-curated schema.yml. The user can explicitly delete the
     # file (or pass a different --out) to re-emit.
@@ -233,7 +250,8 @@ def run(args, logger: logging.Logger) -> int:
                 },
             )
 
-    check_output_folders(*(str(path) for path in (macro_path, combo_path) if path is not None))
+    macro_paths = (macro_path, combo_path, share_path)
+    check_output_folders(*(str(path) for path in macro_paths if path is not None))
     write_report(str(out_path), yaml_text)
     info(logger, "dbt_tests_written", out=str(out_path), bytes=len(yaml_text))
     if macro_path is not None:
@@ -246,12 +264,25 @@ def run(args, logger: logging.Logger) -> int:
 
         write_report(str(combo_path), UNIQUE_COMBINATION_MACRO)
         info(logger, "dbt_tests_macro_written", out=str(combo_path))
+    if share_path is not None:
+        from ..engines.dbt._test_mapping import ACCEPTED_SHARE_MACRO
+
+        write_report(str(share_path), ACCEPTED_SHARE_MACRO)
+        info(logger, "dbt_tests_macro_written", out=str(share_path))
     for key in rendered.untested_keys:
         logger.warning(
             "the primary key of several columns of %s is not tested: its test, that no combination "
             "repeats, needs a macro in the dbt project, and it was not written: %s",
             key,
             no_folder,
+        )
+    if rendered.unshared_rules:
+        logger.warning(
+            "dbt checks every value of these rules, although each allows a share of other "
+            "values: %s. The fluid_accepted_share test that reads the share needs a macro in the "
+            "dbt project, and it was not written; pass --macros-dir to get it: %s",
+            ", ".join(rendered.unshared_rules),
+            no_share_folder,
         )
     for skipped in rendered.skipped:
         if skipped.adapters:
@@ -418,12 +449,18 @@ def _macro_path(out_path: Path, macros_dir: str | None, file: str | None = None)
     from ..data_rules._dbt import MACRO_FILE
 
     target = file or MACRO_FILE
-    why = (
-        "the contract declares a uniqueness rule or a primary key over several columns, which "
-        "runs as the fluid_unique_combination dbt test"
-        if target != MACRO_FILE
-        else "the contract declares invariants, which run as the fluid_rule dbt test"
-    )
+    if target == MACRO_FILE:
+        why = "the contract declares invariants, which run as the fluid_rule dbt test"
+    elif "accepted_share" in target:
+        why = (
+            "the contract declares a valid_values rule with a threshold, which runs as the "
+            "fluid_accepted_share dbt test"
+        )
+    else:
+        why = (
+            "the contract declares a uniqueness rule or a primary key over several columns, "
+            "which runs as the fluid_unique_combination dbt test"
+        )
     if macros_dir:
         return Path(macros_dir) / target
     # absolute(), not resolve(): --out inside the project through a symlinked folder still

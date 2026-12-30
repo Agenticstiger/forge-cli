@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
 from fluid_build.util.column_reference import split_reference
-from fluid_build.util.column_type import read_enum_list, split_type_params
+from fluid_build.util.column_type import read_enum_list, read_type_enum_levels, split_type_params
 from fluid_build.util.dq_rule_kind import is_condition
 
 # Re-exported (``as`` names them for the type checker): the engine's own callers, the exporters
@@ -36,6 +36,7 @@ from fluid_build.util.quality_rule_readers import column_constraint as column_co
 from fluid_build.util.quality_rule_readers import extract_valid_values as extract_valid_values
 from fluid_build.util.quality_rule_readers import parse_range as parse_range
 from fluid_build.util.quality_rule_readers import parse_range_exact as parse_range_exact
+from fluid_build.util.quality_rule_readers import valid_values_share as valid_values_share
 
 LOG = logging.getLogger("fluid.providers.quality_engine")
 
@@ -362,7 +363,10 @@ def extract_reference(rule: Dict[str, Any], columns: Any = None) -> Optional[Tup
 class ValueDomain:
     """What a valid value of one column is: the rule's own value list, or else
     every declaration the column makes (its ``enum``, ``regex`` and ``range``
-    validationRules and its ``labels.references``), all of which must hold."""
+    validationRules and its ``labels.references``), all of which must hold. A
+    column that declares none of these lists the values in its ``enum(...)``
+    type; beside another declaration the type is left alone, because a rule
+    that passes on that declaration today would otherwise start to fail."""
 
     values: Tuple[str, ...] = ()
     pattern: Optional[str] = None
@@ -376,14 +380,29 @@ def value_domain(rule: Dict[str, Any], columns: Any = None, column: Optional[str
     listed = extract_valid_values(sub)
     if listed:
         return ValueDomain(values=tuple(listed))
-    name = sub.get("selector") or ""
+    name = str(sub.get("selector") or "")
     enum = column_constraint(columns, name, "enum")
+    pattern = extract_value_pattern(sub, columns)
+    bounds = column_constraint(columns, name, "range")
+    values: Tuple[str, ...] = tuple(read_enum_list(enum, "|,")) if enum else ()
+    if not (enum or pattern or bounds or _labels_a_reference(columns, name)):
+        values = read_type_enum_levels(_declared_type(columns, name))
     return ValueDomain(
-        values=tuple(read_enum_list(enum, "|,")) if enum else (),
-        pattern=extract_value_pattern(sub, columns),
-        bounds=tuple(parse_range(column_constraint(columns, name, "range"))),
+        values=values,
+        pattern=pattern,
+        bounds=tuple(parse_range(bounds)),
         reference=extract_reference(sub, columns),
     )
+
+
+def _labels_a_reference(columns: Any, name: str) -> bool:
+    """Whether the column called ``name`` has a ``labels.references``, readable or not."""
+    for col in columns if isinstance(columns, (list, tuple)) else []:
+        if isinstance(col, dict) and str(col.get("name", "")).lower() == name.lower():
+            labels = col.get("labels")
+            if isinstance(labels, dict) and labels.get("references"):
+                return True
+    return False
 
 
 def rule_references(rules: List[Dict[str, Any]], columns: Any = None) -> List[Tuple[str, str]]:
@@ -992,6 +1011,7 @@ def execute_quality_checks(
                     threshold=threshold,
                     operator=operator,
                     domain=value_domain(rule, columns),
+                    share=valid_values_share(rule),
                     resolve_reference=resolve_reference,
                     schema_columns=columns,
                     window=rule.get("window", rule.get("freshness")),
@@ -1086,6 +1106,7 @@ def _execute_single_rule(
     dialect: str,
     resolve_reference: Optional[ReferenceResolver] = None,
     schema_columns: Any = None,
+    share: Optional[Tuple[str, float]] = None,
 ) -> QualityCheckResult:
 
     # First, so a rule with a window and a bound that cannot be one reads as ``fluid validate``
@@ -1188,6 +1209,7 @@ def _execute_single_rule(
             dialect,
             rule_type=rule_type,
             resolve_reference=resolve_reference,
+            share=share,
         )
     elif rule_type == "freshness":
         return _check_freshness(
@@ -1698,6 +1720,7 @@ def _check_validity(
     *,
     rule_type: str = "validity",
     resolve_reference: Optional[ReferenceResolver] = None,
+    share: Optional[Tuple[str, float]] = None,
 ) -> QualityCheckResult:
     col = _qi(selector, dialect)
     violations: List[str] = []
@@ -1715,6 +1738,21 @@ def _check_validity(
     if domain.bounds:
         violations.append(_range_violation(col, domain.bounds))
         kinds.append("values outside " + " and ".join(f"{op} {n:g}" for op, n in domain.bounds))
+    if share is not None and (violations or domain.reference is not None):
+        return _check_validity_share(
+            rule_id,
+            selector,
+            severity,
+            description,
+            share,
+            violations,
+            domain.reference,
+            resolve_reference,
+            table_ref,
+            execute_fn,
+            dialect,
+            rule_type,
+        )
     if not violations and domain.reference is not None:
         return _check_reference(
             rule_id,
@@ -1804,6 +1842,85 @@ def _check_validity(
     )
 
 
+def _share_label(description, rule_id) -> str:
+    """What a share's message starts with: the description without its full stop, else the id."""
+    return str(description or rule_id).rstrip(". ")
+
+
+def _percent(part: int, whole: int) -> str:
+    """``part`` of ``whole`` in percent, cut (never rounded up) after two decimals."""
+    return f"{part * 10000 // whole / 100:g}%"
+
+
+def _check_validity_share(
+    rule_id,
+    selector,
+    severity,
+    description,
+    share: Tuple[str, float],
+    violations: List[str],
+    reference: Optional[Tuple[str, str]],
+    resolve_reference: Optional[ReferenceResolver],
+    table_ref,
+    execute_fn,
+    dialect: str,
+    rule_type: str,
+) -> QualityCheckResult:
+    """The share of the rows with a value whose value is allowed (:func:`valid_values_share`).
+
+    One statement gives the rows that are not allowed and the rows with a value. A value that
+    must also exist in another product's column is looked up with a join, which every dialect
+    takes beside an aggregate, so every declaration counts towards the one share.
+    """
+    col = _qi(selector, dialect)
+    conditions = list(violations)
+    source = table_ref
+    if reference is not None:
+        product, column = reference
+        target = f"{product}.{column}"
+        why = "this platform cannot look up another product's table"
+        parent = None
+        if resolve_reference is not None:
+            try:
+                parent = resolve_reference(product, column)
+            except LookupError as exc:
+                why = str(exc)
+        if parent is None:
+            return _reference_not_run(rule_id, rule_type, selector, severity, target, why)
+        source = (
+            f"{table_ref} LEFT JOIN (SELECT DISTINCT {_qi(column, dialect)} AS fluid_known_value "
+            f"FROM {parent}) AS fluid_known ON fluid_known.fluid_known_value = {col}"
+        )
+        # Names no table has: a column of the same name would make the join ambiguous.
+        conditions.append("fluid_known.fluid_known_value IS NULL")
+    invalid = " OR ".join(conditions)
+    sql = (
+        f"SELECT SUM(CASE WHEN {col} IS NOT NULL AND ({invalid}) THEN 1 ELSE 0 END) "
+        f"AS invalid_count, COUNT({col}) AS value_count FROM {source}"
+    )
+    counts = [int(v) if v is not None else 0 for v in _row_values(execute_fn(sql), 2)]
+    invalid_count, total = counts
+    operator, threshold = share
+    passed = total == 0 or _compare((total - invalid_count) / total, threshold, operator)
+    asked = f"{'at least' if operator == '>=' else 'more than'} {threshold * 100:.10g}%"
+    return QualityCheckResult(
+        rule_id=rule_id,
+        rule_type=rule_type,
+        selector=selector,
+        passed=passed,
+        severity=severity,
+        message=(
+            f"Validity OK for '{selector}'"
+            if passed
+            else f"{_share_label(description, rule_id)}: {invalid_count} of {total} values in "
+            f"'{selector}' "
+            f"are not allowed ({_percent(total - invalid_count, total)} allowed, {asked} asked)"
+        ),
+        expected=f"share of allowed values {operator} {threshold}",
+        actual=f"{invalid_count} invalid value(s) of {total}",
+    )
+
+
 _NOT_RUN = ("not executed", "no allowed values declared")
 
 
@@ -1823,6 +1940,7 @@ def _check_validity_columns(
     selector = rule.get("selector", "")
     severity = rule.get("severity", "warning")
     names = rule_columns(selector)
+    share = valid_values_share(rule)
     parts = [
         _check_validity(
             rule_id,
@@ -1835,6 +1953,7 @@ def _check_validity_columns(
             dialect,
             rule_type=rule_type,
             resolve_reference=resolve_reference,
+            share=share,
         )
         for name in names
     ]
@@ -1853,19 +1972,45 @@ def _check_validity_columns(
     for result in parts:
         head = str(result.actual or "").split(" ", 1)[0]
         total += int(head) if head.isdigit() else 0
+    message = f"{rule.get('description') or rule_id} — " + "; ".join(problems)
+    if share is not None:
+        # Each column's own message names its two numbers; the rule is named once.
+        label = _share_label(rule.get("description"), rule_id)
+        shortfalls = [
+            r.message.removeprefix(f"{label}: ")
+            for n, r in zip(names, parts, strict=True)
+            if not r.passed and n not in skipped
+        ]
+        message = f"{label}: " + "; ".join(shortfalls + problems[bool(failing) :])
     return QualityCheckResult(
         rule_id=rule_id,
         rule_type=rule_type,
         selector=selector,
         passed=not problems,
         severity=severity,
-        message=(
-            f"{rule.get('description') or rule_id} — " + "; ".join(problems)
-            if problems
-            else f"Validity OK for all {len(names)} columns"
+        message=message if problems else f"Validity OK for all {len(names)} columns",
+        expected=(
+            "0 invalid values in every column"
+            if share is None
+            else f"share of allowed values {share[0]} {share[1]} in every column"
         ),
-        expected="0 invalid values in every column",
         actual="not executed" if skipped else f"{total} invalid value(s)",
+    )
+
+
+def _reference_not_run(
+    rule_id, rule_type: str, selector, severity, target: str, why: str
+) -> QualityCheckResult:
+    return QualityCheckResult(
+        rule_id=rule_id,
+        rule_type=rule_type,
+        selector=selector,
+        passed=False,
+        severity=severity,
+        message=f"Rule '{rule_id}' checks '{selector}' against {target}, but {why}, "
+        "so nothing was checked",
+        expected=f"every value in {target}",
+        actual="not executed",
     )
 
 
@@ -1887,17 +2032,7 @@ def _check_reference(
     expected = f"every value in {target}"
 
     def not_run(why: str) -> QualityCheckResult:
-        return QualityCheckResult(
-            rule_id=rule_id,
-            rule_type=rule_type,
-            selector=selector,
-            passed=False,
-            severity=severity,
-            message=f"Rule '{rule_id}' checks '{selector}' against {target}, but {why}, "
-            "so nothing was checked",
-            expected=expected,
-            actual="not executed",
-        )
+        return _reference_not_run(rule_id, rule_type, selector, severity, target, why)
 
     if resolve_reference is None:
         return not_run("this platform cannot look up another product's table")

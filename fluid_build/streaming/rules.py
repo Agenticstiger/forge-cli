@@ -499,6 +499,8 @@ def _validation_predicate(column: str, item: Mapping[str, Any], model: Any) -> "
 
 
 def _dq_predicate(item: Mapping[str, Any], model: Any, schema: Any) -> "n.Node":
+    """The row check of a ``valid_values`` rule. A stream judges each record by itself and a
+    share is about a table, so a rule's ``threshold`` is not read here."""
     from fluid_build.streaming import flink_sql
 
     kind = str(item.get("type") or "").strip().lower()

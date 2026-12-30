@@ -445,11 +445,13 @@ def _uniqueness(
 def _valid_values(
     table: TableQuality, rule: Mapping[str, Any], columns: Sequence[Mapping[str, Any]]
 ) -> List[str]:
-    from fluid_build.providers.quality_engine import value_domain
+    from fluid_build.providers.quality_engine import valid_values_share, value_domain
 
     names = _named(rule.get("selector"))
     if not names:
         return ["it names no column"]
+    if valid_values_share(rule) is not None:
+        return ["its threshold allows a share of other values, and ACCEPTED_VALUES = 0 does not"]
     reasons: List[str] = []
     for name in names:
         column = _column(columns, name)
@@ -457,7 +459,11 @@ def _valid_values(
         if refused:
             reasons.append(refused)
             continue
-        domain = value_domain(dict(rule), [dict(c) for c in columns], name)
+        # Without the types: a list read from an ``enum(...)`` type would attach a metric that
+        # ``fluid verify`` misses on a table applied before, and could take the column's one
+        # place from a rule that lists its values.
+        untyped = [{k: v for k, v in c.items() if k != "type"} for c in columns]
+        domain = value_domain(dict(rule), untyped, name)
         if not domain.values:
             reasons.append("it lists no values")
         elif domain.pattern or domain.bounds or domain.reference is not None:

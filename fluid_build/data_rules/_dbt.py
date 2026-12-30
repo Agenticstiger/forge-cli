@@ -249,7 +249,11 @@ def placeholder_where(column: str, values: List[str], prefixes: List[str]) -> Op
 #: The tests a column's own ``validationRules``, enum and dq value rules produce, from which a
 #: placeholder is exempt (RFC 4): dbt's ``accepted_values`` and dbt_expectations' range test.
 PLACEHOLDER_EXEMPT_TESTS = frozenset(
-    {"accepted_values", "dbt_expectations.expect_column_values_to_be_between"}
+    {
+        "accepted_values",
+        "fluid_accepted_share",
+        "dbt_expectations.expect_column_values_to_be_between",
+    }
 )
 
 

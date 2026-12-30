@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import re
 from fractions import Fraction
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from fluid_build.util.column_type import read_enum_list
 
@@ -86,6 +86,24 @@ def parse_range_exact(constraint: Any) -> List[Tuple[str, Fraction]]:
     if any(len(text) > _MOST_RANGE_DIGITS for _, text in parts):
         return []
     return [(operator, Fraction(text)) for operator, text in parts]
+
+
+def valid_values_share(rule: Mapping[str, Any]) -> Optional[Tuple[str, float]]:
+    """``(operator, threshold)`` of a ``valid_values`` rule that allows other values, else ``None``.
+
+    The rule then holds when, of the rows in which the column has a value, the share whose value
+    is allowed meets the threshold; a column without any value passes. Only ``>=`` (also when the
+    rule names no operator) and ``>`` with a number from 0 to below 1 read as a share. With
+    anything else (no threshold, 1.0, another operator, a number outside that range, text, a
+    boolean) every value has to be allowed. Every reader of the rule asks here.
+    """
+    operator = rule.get("operator", ">=")
+    threshold = rule.get("threshold")
+    if operator not in (">=", ">") or isinstance(threshold, bool):
+        return None
+    if not isinstance(threshold, (int, float)) or not 0 <= threshold < 1:
+        return None
+    return operator, threshold
 
 
 def extract_valid_values(rule: Dict[str, Any], columns: Any = None) -> List[str]:

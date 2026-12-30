@@ -25,7 +25,8 @@ How each rule type reads:
   and ``range`` (``">= 0"``, ``">= 0 and <= 100"`` or ``"between 0 and 100"``)
   validationRule, and its ``labels.references: <product id>.<column>``, the foreign-key
   convention the Unity Catalog keys read too; ``consumes[]`` says which of that product's
-  exposes holds the column. Each is a check. With none, the rule is refused.
+  exposes holds the column. Each is a check. A column that declares none of these gives the
+  values of its ``enum(...)`` type. With none, the rule is refused.
 * ``accuracy``: every value of each selected column meets ``<operator> <threshold>``, the bound
   ``fluid test`` checks (``providers/quality_engine.py::_check_accuracy``). A column the schema
   declares with a text, date, time, timestamp, boolean or binary type is refused, as ``fluid test``
@@ -49,7 +50,8 @@ How each rule type reads:
 ``threshold`` is the share of rows that pass, from 0 to 1: the non-null share for
 completeness and the distinct share of non-null values for uniqueness, as ``fluid test``
 computes them, and for valid_values the share of non-null values that are allowed (``fluid
-test`` checks every value of a valid_values rule, whatever its threshold). ``1.0`` with ``>=``
+test`` reads a share for ``>=`` and ``>`` below 1, ``util/quality_rule_readers.py::
+valid_values_share``, and checks every value otherwise). ``1.0`` with ``>=``
 or ``==`` (or no threshold at all) means every row, a per-row check; anything else is a
 :attr:`DqCheck.share`. Accuracy's threshold is its bound, not a share; freshness and schema
 rules take none.

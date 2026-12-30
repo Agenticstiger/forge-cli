@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build.util.quality_rule_readers import valid_values_share
 from fluid_build.util.source_names import holds_placeholder, usable_table, without_env_reference
 
 from .registry import Importer, ImportReport
@@ -1020,6 +1021,7 @@ def _collect_generic_tests(
             "max_value": kwargs.get("max_value"),
             "at_least": kwargs.get("at_least"),
             "at_most": kwargs.get("at_most"),
+            "strictly": kwargs.get("strictly"),
             "group_by_columns": kwargs.get("group_by_columns"),
             "to": _parse_ref(kwargs.get("to")),
         }
@@ -1136,6 +1138,15 @@ def _build_dq_rules(
                 # "<col> valid values: a, b, c." back out of the description.
                 joined = ", ".join(str(v) for v in values)
                 rule["description"] = f"{column or model_name} valid values: {joined}."
+            if test["name"] == _tm.ACCEPTED_SHARE_TEST_NAME:
+                rule["threshold"] = test.get("at_least")
+                rule["operator"] = ">" if test.get("strictly") else ">="
+                if not values or valid_values_share(rule) is None:
+                    report.unsupported.append(
+                        f"dbt test {test['name']} on {model_name}.{column} has no values or "
+                        "no share from 0 to below 1; re-author it as a dq rule"
+                    )
+                    continue
         elif rule_type == "accuracy":
             if test.get("expression"):
                 rule["description"] = f"expression_is_true: {test['expression']}"
