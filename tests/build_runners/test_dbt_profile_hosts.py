@@ -491,3 +491,69 @@ class TestWhatARunDoesAsReleased:
         monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "org-gym")
         _write(tmp_path, CHOSEN[name])
         assert resolve_dbt_profiles_dir(BUILD, tmp_path, PROJECT)[0] == tmp_path
+
+
+class TestEveryWayOutForTheTenantHost:
+    """What the message about ``dbt-cloud.tenant_hostname`` says to do is followed word for
+    word, and the run goes on."""
+
+    VARIABLE = "{{ env_var('SHELF_TENANT') }}"
+
+    @pytest.fixture(autouse=True)
+    def _an_upload(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(hosts._UPLOAD_SWITCHES[0], "true")
+        monkeypatch.setenv("DBT_CLOUD_TOKEN", "open-sesame-123")  # pragma: allowlist secret
+        monkeypatch.delenv("SHELF_TENANT", raising=False)
+
+    @staticmethod
+    def _run(tenant: str) -> None:
+        hosts.check_artifact_upload(BUILD, {"dbt-cloud": {"tenant_hostname": tenant}})
+
+    def _fix(self, tenant: str) -> str:
+        with pytest.raises(hosts.DbtProfileHostError) as refused:
+            self._run(tenant)
+        return refused.value.fix
+
+    @pytest.mark.parametrize("tenant", [VARIABLE, "{{- env_var('SHELF_TENANT', 'x.invalid') -}}"])
+    def test_a_variable_the_operator_set_runs(
+        self, monkeypatch: pytest.MonkeyPatch, tenant: str
+    ) -> None:
+        monkeypatch.setenv("SHELF_TENANT", "library.invalid")
+        self._run(tenant)
+
+    def test_a_variable_that_is_not_set_is_judged_as_in_a_profile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without a default dbt stops by itself; a default is the project's own host."""
+        self._run(self.VARIABLE)
+        written = "{{ env_var('SHELF_TENANT', 'library.invalid') }}"
+        assert f'{LIST}="library.invalid"' in self._fix(written)
+        monkeypatch.setenv(LIST, "library.invalid")
+        self._run(written)
+
+    @pytest.mark.parametrize(
+        "tenant", ["{{ var('tenant') }}", "{{ env_var('SHELF_TENANT') }}.invalid"]
+    )
+    def test_the_two_ways_of_a_value_that_is_no_host(
+        self, monkeypatch: pytest.MonkeyPatch, tenant: str
+    ) -> None:
+        fix = self._fix(tenant)
+        assert "Write one plain host in dbt_project.yml" in fix and f"list it in {LIST}" in fix
+        assert "{{ env_var('NAME') }} for the whole value and set NAME" in fix
+        monkeypatch.setenv(LIST, "library.invalid")
+        self._run("library.invalid")
+        monkeypatch.delenv(LIST)
+        monkeypatch.setenv("SHELF_TENANT", "library.invalid")
+        self._run(self.VARIABLE)
+
+    def test_a_value_of_the_project_s_dotenv_file_is_judged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SHELF_TENANT", "library.invalid")
+        monkeypatch.setitem(dotenv_store._PROJECT_EXPORTS, "SHELF_TENANT", "library.invalid")
+        fix = self._fix(self.VARIABLE)
+        entry = f'{LIST}="library.invalid"'
+        assert entry in fix
+        name, _, value = entry.partition("=")
+        monkeypatch.setenv(name, value.strip('"'))
+        self._run(self.VARIABLE)

@@ -21,6 +21,8 @@
     file of the project), or
   - add the server to `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST`; the message gives the entry
     where it can read the server's name.
+
+  `dbt-cloud.tenant_hostname` in `dbt_project.yml` can be written as one variable in the same way.
 - `fluid init --template` and the bundled blueprints write contracts of the default FLUID version
   (0.7.6) instead of 0.7.5 and 0.7.4. Nothing to do.
 

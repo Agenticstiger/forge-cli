@@ -27,10 +27,10 @@
 
 - **A Meltano build in `incremental_append`, `incremental_dedup` or `cdc` reads the whole source
   into a local DuckDB file.** Each run takes as long as a full refresh and warns: rows that the
-  source no longer has are not in the table. (A source that sends nothing at all leaves the
-  table as it is.) `fluid validate` says the same as a note. Set
-  `full_refresh` to say so, or load into a platform that a Singer target writes for real
-  increments. Nothing changes with a Singer target.
+  source no longer has are not in the table. `fluid validate` says the same as a note. Set
+  `full_refresh` when that is what you want, or load into a platform that a Singer target
+  writes for real increments. In every mode, a source that sends nothing at all leaves the
+  table as it is. Nothing changes with a Singer target.
 - **Breaking: such a build fails where a full refresh of its source fails**, such as a column
   that holds a number in one record and text in another.
 - **Breaking: a Meltano build into a local DuckDB file fails on a key of a later record that
@@ -42,15 +42,16 @@
 - **Breaking: a DuckDB build fails when the rows its quality gates reject cannot be read.**
   Nothing of the stream is written and its position does not move. The message names the stream
   and the type of the error, not its text. What is wrong with the query itself, such as a
-  `regex` gate on a number column, is still reported in DuckDB's words. A value that fails
-  while the rows are read, such as a `range` bound that is no number, is not.
+  `regex` gate on a number column, is still reported in DuckDB's words. An error about a value,
+  found while the rows are read, is not, because its text would show the value.
 - **Breaking: `fluid apply` stops before dbt builds a model that an earlier version wrote and
   nobody has filled in**, on every warehouse. `fluid validate` fails where the project's files
   show that the build runs such a model, and says it as a note where they do not. dbt replaced
   the table of such a model with rows of NULLs, one row, none, or the rows of another model.
-  Write the model's SQL and delete its TODO lines, or generate the project again into an empty
-  folder. A model in which you wrote SQL or a comment is left alone. For a dbt build that runs
-  as a Databricks job, `fluid apply` stops where the files show it and warns otherwise.
+  Write the model's SQL and delete its TODO lines. A project that you generate again holds new
+  placeholders only, and they stop too where the table has rows. A model in which you wrote SQL
+  or a comment is left alone. For a dbt build that runs as a Databricks job, `fluid apply` stops
+  where the files show it and warns otherwise.
 
 ### Upgrade notes
 

@@ -691,8 +691,8 @@ def unwritten_refusal(project: Path, models: List[Path]) -> str:
         f"{shown} {'is a placeholder' if one else 'each is a placeholder'} that an earlier "
         "forge-cli wrote, and nobody has written its SQL. dbt would replace the table with what "
         "the placeholder selects (rows of NULLs, one row, none, or those of another model). "
-        "Write the model's SQL and delete its TODO lines, or generate the project again into an "
-        "empty folder."
+        "Write the model's SQL and delete its TODO lines. A project that you generate again holds "
+        "new placeholders only, and they stop too where the table has rows."
     )
 
 
