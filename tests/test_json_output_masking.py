@@ -199,7 +199,7 @@ def test_datamesh_status_json_masks_detail_and_keeps_the_id(held, monkeypatch, t
         def list_products(self):
             return []
 
-    def refuse(label, overlay, log):
+    def refuse(label, overlay, log, **kwargs):
         raise ValueError(TEXT)
 
     monkeypatch.setattr(dmm, "_make_provider", lambda args: Provider())

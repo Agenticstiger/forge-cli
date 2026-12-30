@@ -55,6 +55,8 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_VALIDATE_SHOW_SCHEMA_SCOPE` | Name one contract: fluid validate <contract.fluid.yaml> --show-schema. | cli/validate.html |
 | `ERR_DIAGNOSTICS_SCOPE_UNSUPPORTED` | Validate one contract at a time: fluid validate <product>/contract.fluid.yaml --format sarif. Or drop --diagnostics / --format sarif to validate the workspace or bundle as a whole. Run --list-versions or --show-schema without --format sarif. | cli/validate.html |
 | `ERR_SCHEMA_NOT_AVAILABLE` | Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
+| `ERR_CONTRACT_VERSION_UNKNOWN` | Upgrade data-product-forge to a version that knows the contract's fluidVersion. Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
+| `ERR_CONTRACT_REQUIRED_EXTENSION_UNKNOWN` | Upgrade data-product-forge to a version that knows the extension. Ask whoever wrote the contract before you take a requiredExtensions entry out. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_VERSION_UNSUPPORTED` | Migrate the contract to the current 0.7.x schema. Pre-0.7 contracts (0.4.0 / 0.5.x) are no longer supported. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_INVALID_MIN_VERSION` | Give --min-version a version constraint, for example --min-version '>=0.7.0'. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_INVALID_MAX_VERSION` | Give --max-version a version constraint, for example --max-version '<0.8.0'. | advanced/typed-cli-errors.html#validation-schema |
@@ -276,6 +278,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_GCP_BINDING` | Fix the GCP binding field the message names; its remediation is part of the message. | cli/validate.html |
 | `ERR_CONTRACT_STORAGE_LAYOUT` | Fix the binding.location.partitionBy or binding.properties.cluster_by field the message names; for a note, register the table's partitions or declare the key values Athena projects. | cli/validate.html |
 | `ERR_CONTRACT_GOVERNANCE` | Change the governance or access-policy field the message names, or bind the expose to a platform that enforces it. | cli/validate.html |
+| `ERR_CONTRACT_NOT_ACTED_ON` | Upgrade data-product-forge to a version that knows what the message names. Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_SEMANTIC_VIEW` | Change the semantics field the message names, so that the table gets its Snowflake semantic view, or leave it: the table is built without one. | cli/validate.html |
 | `ERR_CONTRACT_COMPUTE_CLASS` | Name a compute class that fluid.compute.yaml (at the workspace root) defines and maps to a warehouse in each environment, or remove computeClass. | cli/validate.html |
 | `ERR_CONTRACT_SHARED_TABLE_RESTRICTIONS` | Restrict the column in every expose of the table, or bind the expose that stays open to a view without it. | cli/validate.html |

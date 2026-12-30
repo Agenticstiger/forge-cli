@@ -24,6 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
+from .._schema_versions import older_than, why_not_act
 from .changelog_expose_rules import diff_expose_fields, version_beside_a_break
 from .changelog_policy_rules import diff_agent_policy, diff_sovereignty
 from .changelog_rules import (
@@ -229,12 +230,15 @@ def _schema_errors(
     manager: Any, contract: Mapping[str, Any], *, tolerated: Sequence[str] = ()
 ) -> List[str]:
     version = manager.detect_version(dict(contract))
-    if version is not None and (version.major, version.minor) < (0, 7):
+    if version is not None and older_than(version, "0.7.0"):
         return [
             f"fluidVersion {str(contract.get('fluidVersion'))!r} is no longer supported: "
             "pre-0.7 schemas have been removed; upgrade the contract to fluidVersion 0.7.x "
             "or later"
         ]
+    unknown = why_not_act(contract)
+    if unknown is not None:  # a download can have left a schema for it: no verdict all the same
+        return [unknown[1]]
     result = manager.validate_contract(dict(contract), offline_only=True)
     if result.is_valid:
         return []

@@ -19,26 +19,16 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping
 
+from .._schema_versions import at_least
 from ._lint import Finding, lint
 
 #: The first schema that carries these fields (a preview: ``PREVIEW_VERSIONS``).
-FIRST_VERSION = (0, 7, 7)
-
-
-def _version(contract: Mapping[str, Any]) -> tuple:
-    text = str(contract.get("fluidVersion") or "").strip()
-    parts = text.split(".")
-    if len(parts) != 3 or not all(part.isdigit() for part in parts):
-        return ()
-    return tuple(int(part) for part in parts)
+FIRST_VERSION = "0.7.7"
 
 
 def rules_apply(contract: Any) -> bool:
     """Whether ``contract`` declares a schema (0.7.7 or later) that carries these fields."""
-    if not isinstance(contract, Mapping):
-        return False
-    version = _version(contract)
-    return bool(version) and version >= FIRST_VERSION
+    return isinstance(contract, Mapping) and at_least(contract.get("fluidVersion"), FIRST_VERSION)
 
 
 def lint_contract(contract: Mapping[str, Any]) -> List[Finding]:

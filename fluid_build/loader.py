@@ -25,6 +25,7 @@ from typing import (
     Union,
 )
 
+from fluid_build._schema_versions import at_least
 from fluid_build.contract_refs import (
     MAX_REF_DEPTH,
     ComposeTrace,
@@ -253,7 +254,7 @@ _OVERLAY_IDENTITY_KEYS: Dict[str, Tuple[str, ...]] = {
     "exposes": ("exposeId",),
     "consumes": ("productId", "exposeId"),
 }
-_KEYED_OVERLAY_MERGE_SINCE = (0, 7, 6)
+_KEYED_OVERLAY_MERGE_SINCE = "0.7.6"
 
 
 class OverlayMergeError(ValueError):
@@ -403,10 +404,7 @@ def _merge_over_pointer(pointer: Dict[str, Any], at: _Place, what: str) -> RefRe
 def _keyed_overlay_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> bool:
     """True when the merged contract's fluidVersion is 0.7.6 or later."""
     version = overlay.get("fluidVersion", base.get("fluidVersion"))
-    parts = str(version or "").strip().split(".")
-    if not all(part.isascii() and part.isdigit() and len(part) < 10 for part in parts):
-        return False
-    return tuple(int(part) for part in parts) >= _KEYED_OVERLAY_MERGE_SINCE
+    return at_least(version, _KEYED_OVERLAY_MERGE_SINCE)
 
 
 def _merge_dict_list(

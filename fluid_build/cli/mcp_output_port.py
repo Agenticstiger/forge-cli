@@ -425,7 +425,9 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.write(mask_printed(refusal))
         sys.stderr.flush()
         return 2
-    contract = load_contract_with_overlay(str(contract_path), args.env, logger)
+    # The gate below refuses a contract Forge does not know, in this command's words and on
+    # stderr: standard output belongs to the MCP client.
+    contract = load_contract_with_overlay(str(contract_path), args.env, logger, acts=False)
     contract_refusal = _contract_refusal(contract, logger, command="mcp output-port serve")
     if contract_refusal is not None:
         sys.stderr.write(

@@ -417,9 +417,9 @@ def test_json_is_the_only_thing_on_stdout_even_when_the_loader_prints(
     contract = _contract(tmp_path, "acme.orders")
     real = dmm.load_contract_with_overlay
 
-    def noisy(label, overlay, log):
+    def noisy(label, overlay, log, **kwargs):
         print("loader noise on stdout")
-        return real(label, overlay, log)
+        return real(label, overlay, log, **kwargs)
 
     monkeypatch.setattr(dmm, "load_contract_with_overlay", noisy)
 

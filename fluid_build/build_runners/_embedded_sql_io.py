@@ -983,14 +983,14 @@ def _load_upstream(
     by_hand: bool = True,
 ) -> Mapping[str, Any]:
     """The upstream contract at ``upstream_path``, as this run's ``env`` overlay leaves it."""
-    from fluid_build._contract_loader import load_contract_with_overlay
+    from fluid_build._contract_loader import read_upstream_contract
     from fluid_build.contract_refs import quiet_ref_warnings
 
     try:
         # Another product's contract, read for one expose: its ref warnings are for its own
         # author, so they are DEBUG lines here and leave the warn-once registry alone.
         with quiet_ref_warnings("this build read the upstream contract only for its expose"):
-            return load_contract_with_overlay(str(upstream_path), env, log)
+            return read_upstream_contract(str(upstream_path), env, log)
     except Exception as exc:  # noqa: BLE001 - reported as the typed error below
         raise ConsumesResolutionError(
             what=f"{where}: could not load {upstream_path}",

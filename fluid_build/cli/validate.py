@@ -25,6 +25,7 @@ from typing import (
     Tuple,
 )
 
+from fluid_build._schema_versions import at_least, of_a_removed_line, older_than, why_not_act
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.cli.console import error as console_error
 from fluid_build.observability.tracing import traced_stage as _traced_stage
@@ -344,7 +345,7 @@ def run(args, logger: logging.Logger) -> int:
         # Load contract with overlay
         try:
             contract, overlay_warnings, locate, origins = _load_with_overlay_warnings(
-                args.contract, getattr(args, "env", None), logger
+                args.contract, getattr(args, "env", None), logger, acts=False
             )
         except Exception as e:
             raise CLIError(1, "contract_load_failed", {"error": str(e)})
@@ -533,7 +534,7 @@ def _checked_report_path(path: str, contract: Any = None) -> str:
 
 
 def _load_with_overlay_warnings(
-    contract_path: str, env: Optional[str], logger: logging.Logger
+    contract_path: str, env: Optional[str], logger: logging.Logger, *, acts: bool = True
 ) -> tuple[dict, list[str], Optional[Callable[..., Optional[str]]], Any]:
     """Load a contract with its ``--env`` overlay, the overlay warnings to report,
     and where each part of it was written.
@@ -551,7 +552,7 @@ def _load_with_overlay_warnings(
     from fluid_build.loader import collect_origins, collect_overlay_warnings
 
     with collect_overlay_warnings() as overlay_warnings, collect_origins() as origins:
-        contract = load_contract_with_overlay(contract_path, env, logger)
+        contract = load_contract_with_overlay(contract_path, env, logger, acts=acts)
     last = origins[-1] if origins else None
     locate = last.describe if last is not None else None
     return contract, [warning.message for warning in overlay_warnings], locate, last
@@ -887,12 +888,6 @@ def _determine_target_version(
     return default_version, True
 
 
-# Pre-0.7 FLUID schema majors are end-of-life. The validator (and every
-# downstream stage) only supports 0.7.x and later. Any contract that
-# declares one of these as its ``fluidVersion`` is rejected up front.
-_UNSUPPORTED_FLUID_MAJORS = ("0.4", "0.5", "0.6")
-
-
 def _reject_pre_07_contract(contract: Mapping[str, Any]) -> None:
     """Reject contracts declaring a pre-0.7 ``fluidVersion``.
 
@@ -910,24 +905,20 @@ def _reject_pre_07_contract(contract: Mapping[str, Any]) -> None:
     raw_version = str(contract.get("fluidVersion", "")).strip()
     if not raw_version:
         return
-    for major in _UNSUPPORTED_FLUID_MAJORS:
-        # Match ``0.5`` and ``0.5.x`` but not ``0.50`` — anchor on the
-        # major.minor boundary (exact, or followed by a dot / pre-release
-        # marker).
-        if raw_version == major or raw_version.startswith(major + "."):
-            raise CLIError(
-                1,
-                "contract_version_unsupported",
-                {
-                    "version": raw_version,
-                    "message": (
-                        f"FLUID contract schema version {raw_version!r} is no "
-                        "longer supported. Pre-0.7 schemas (0.4.x / 0.5.x / "
-                        "0.6.x) have been removed; upgrade the contract to "
-                        "fluidVersion 0.7.x or later."
-                    ),
-                },
-            )
+    if of_a_removed_line(raw_version):
+        raise CLIError(
+            1,
+            "contract_version_unsupported",
+            {
+                "version": raw_version,
+                "message": (
+                    f"FLUID contract schema version {raw_version!r} is no "
+                    "longer supported. Pre-0.7 schemas (0.4.x / 0.5.x / "
+                    "0.6.x) have been removed; upgrade the contract to "
+                    "fluidVersion 0.7.x or later."
+                ),
+            },
+        )
 
 
 def _available_schema_versions(schema_manager: FluidSchemaManager, args) -> list[SchemaVersion]:
@@ -1225,6 +1216,8 @@ def _run_contract_rules(
     """
     import fluid_build.cli.validate as _self
 
+    _note_that_no_command_acts(validation_result, contract)
+
     # FLUID 0.7.1+ governance validation
     if target_version and target_version >= _self.SchemaVersion.parse("0.7.1"):
         if not args.quiet and args.verbose:
@@ -1272,14 +1265,14 @@ def _run_contract_rules(
     # Composition rules and the authoring lint run last
     # (:func:`_composition_check`, :func:`_authoring_lint_check`).
     #
-    # Gate by major.minor (0.7.x). The rule's output enum
+    # Gate by major version 0, from 0.7 on. The rule's output enum
     # (SDP/ADP/CDP) was formalised on ``metadata.productType`` in
     # v0.7.3, but the rule itself works on every 0.7.x contract via
     # the ``metadata.layer`` fallback in ``product_types.py``. Future
     # schema majors must opt in here explicitly so we don't silently
     # apply the rule to contract surfaces that don't model it.
-    contract_fluid_version = str(contract.get("fluidVersion", "")).strip()
-    if contract_fluid_version.startswith("0.7."):
+    declared = contract.get("fluidVersion")
+    if at_least(declared, "0.7.0") and older_than(declared, "1.0.0"):
         # --- Metadata self-consistency (layer ↔ productType) -------------
         # ``normalize_metadata_in_place`` raises ``ProductTypeError`` when
         # ``metadata.layer`` and ``metadata.productType`` disagree with the
@@ -2502,6 +2495,21 @@ def _reference_refused(
     except LookupError as exc:
         return None, str(exc)
     return scope.refusal(chosen.product_id), None
+
+
+def _note_that_no_command_acts(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """A note, never a warning, for a contract this report reads and no command acts on: one of
+    a version whose schema was downloaded, say."""
+    unknown = why_not_act(contract)
+    if unknown is not None:
+        validation_result.add_note(
+            f"{unknown[1]} This is a report on it: no command of this data-product-forge will "
+            "act on it.",
+            event="contract_not_acted_on",
+            pointer="/fluidVersion",
+        )
 
 
 def _old_form_check(
@@ -4825,7 +4833,7 @@ def _check_workspace_product(
     product_args.contract = str(product.contract_path)
     try:
         contract, overlay_warnings, locate, _ = _load_with_overlay_warnings(
-            product_args.contract, getattr(args, "env", None), logger
+            product_args.contract, getattr(args, "env", None), logger, acts=False
         )
         return _check_contract(
             contract, overlay_warnings, locate, product_args, schema_manager, logger

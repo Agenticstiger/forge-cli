@@ -471,11 +471,12 @@ def _run_from_generate(args, logger: logging.Logger) -> int:
 def _refuse_unresolved_refs(contract_path: str) -> None:
     """Raise for a ``$ref`` that does not resolve, in the contract or with any overlay that
     ``available_overlay_envs`` lists: the pipeline would be written without what the contract
-    decides (its extras, its build).
+    decides (its extras, its build). Raise too for a contract Forge does not know.
 
     Only ``fluid generate ci`` asks. The readers below, which ``fluid ship`` uses too, fall back to
     their defaults, and so does this command for a file that cannot be read for another reason.
     """
+    from fluid_build._contract_loader import refuse_unknown_contract
     from fluid_build.loader import (
         RefResolutionError,
         available_overlay_envs,
@@ -489,11 +490,12 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
         except Exception:  # noqa: BLE001 - the overlay file itself: the default, as below
             continue
         try:
-            load_with_overlay(contract_path, env, _SCAN_LOG)
+            document = load_with_overlay(contract_path, env, _SCAN_LOG)
         except RefResolutionError:
             raise
         except Exception:  # noqa: BLE001 - unreadable: the default, as below
             continue
+        refuse_unknown_contract(document)
 
 
 def _composed_contract(contract_path: str) -> Dict[str, Any]:

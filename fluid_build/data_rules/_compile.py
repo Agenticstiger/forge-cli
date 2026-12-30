@@ -203,12 +203,9 @@ def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) ->
     rule is rendered in its expose's platform dialect (:func:`platform_dialect`).
     Nothing below ``fluidVersion`` 0.7.7, where the fields do not exist.
     """
-    from . import FIRST_VERSION, _version
+    from . import rules_apply
 
-    if not isinstance(contract, Mapping):
-        return []
-    version = _version(contract)
-    if not version or version < FIRST_VERSION:
+    if not rules_apply(contract):
         return []
     if dialect is not None and dialect not in fs.DIALECTS:
         raise ValueError(f"FLUID SQL/1 renders no SQL for dialect {dialect!r}")

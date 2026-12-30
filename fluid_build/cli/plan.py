@@ -23,7 +23,9 @@ from fluid_build._errors import spell
 from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
+from .._contract_loader import refuse_unknown_contract
 from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
+from .._schema_versions import at_least
 
 # 11-stage pipeline: stage-6 → stage-7 plan-binding. ``plan.json`` carries
 # ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches an accidental
@@ -52,14 +54,6 @@ from ._logging import error, info, warn
 # engines (airflow/prefect/dagster) go through ``fluid generate schedule``
 # + ``fluid schedule-sync`` and do not need plan-time action emission.
 _PATH_B_ENGINES = {"eventbridge", "snowflake_tasks", "mwaa", "step-functions"}
-
-
-def _parse_semver(v: str) -> tuple:
-    """Parse a semver string into a comparable tuple of ints."""
-    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", v)
-    if m:
-        return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-    return (0, 0, 0)
 
 
 # Try to import 0.7.1 provider action support
@@ -1321,6 +1315,8 @@ def _gate_contract_for_plan_or_apply(
     from fluid_build.cli.validate import _reject_pre_07_contract
 
     _reject_pre_07_contract(contract)
+    # Before the schema, which a download can have left for a version Forge does not know.
+    refuse_unknown_contract(contract)
 
     # Gate 2 — JSON-schema validation. Auto-detects the contract's own
     # ``fluidVersion`` (offline, bundled schemas) — identical to the
@@ -2278,7 +2274,7 @@ def _should_use_provider_actions(contract: Dict[str, Any], logger: logging.Logge
 
     # Check version and parser availability
     version = contract.get("fluidVersion", _default_fluid_version())
-    if _parse_semver(version) >= (0, 7, 0) and PROVIDER_ACTIONS_AVAILABLE:
+    if at_least(version, "0.7.0") and PROVIDER_ACTIONS_AVAILABLE:
         return True
 
     return False

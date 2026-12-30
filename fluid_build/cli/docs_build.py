@@ -479,7 +479,7 @@ def _load_contract_quiet(path: str, logger: logging.Logger) -> tuple[Any, Any]:
     the password of any URL it holds, and the error is masked as a log record is.
     """
     try:
-        return mask_url_passwords(load_contract_with_overlay(path, None, logger)), None
+        return mask_url_passwords(load_contract_with_overlay(path, None, logger, acts=False)), None
     except Exception as exc:  # noqa: BLE001 - one bad contract, not the catalog
         logger.debug("docs_contract_skipped: %s: %s", path, exc)
         return None, mask_stored(f"not loaded: {exc}")

@@ -44,6 +44,7 @@ from typing import (
     Tuple,
 )
 
+from fluid_build._schema_versions import at_least
 from fluid_build.forge_datamodel import time_grains as _time_grains
 
 # Single top-level aggregate call, e.g. ``SUM(amount)`` / ``count( * )``.
@@ -1466,12 +1467,6 @@ def _element_type_warnings(exposes: Sequence[Any]) -> List[str]:
 RELATIONSHIPS_VERSION = "0.7.7"
 
 
-def _version_key(version: Any) -> Tuple[int, ...]:
-    """``"0.7.6"`` as ``(0, 7, 6)``; ``()`` for a value that is not a dotted version."""
-    parts = str(version or "").split(".")
-    return tuple(int(part) for part in parts) if all(p.isdigit() for p in parts) else ()
-
-
 def carries_relationship_keys(contract: Mapping[str, Any]) -> bool:
     """True when an expose of ``contract`` declares a relationship or a validity window bound."""
     for expose in contract.get("exposes") or []:
@@ -1493,7 +1488,7 @@ def version_for_relationship_keys(contract: Mapping[str, Any]) -> Optional[str]:
     """
     if not carries_relationship_keys(contract):
         return None
-    if _version_key(contract.get("fluidVersion")) >= _version_key(RELATIONSHIPS_VERSION):
+    if at_least(contract.get("fluidVersion"), RELATIONSHIPS_VERSION):
         return None
     return RELATIONSHIPS_VERSION
 

@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, List, Optional
 
+from fluid_build._schema_versions import at_least
+
 _DOC_BASE = "https://agenticstiger.github.io/forge_docs/cli/doctor.html"
 
 
@@ -163,7 +165,7 @@ def _check_schema_latest() -> DoctorCheckResult:
     from fluid_build.schema_manager import FluidSchemaManager
 
     latest = FluidSchemaManager.latest_bundled_version()
-    if latest >= "0.7.3":
+    if at_least(latest, "0.7.3"):
         return DoctorCheckResult(
             name="schema:latest_version",
             severity=Severity.OK,

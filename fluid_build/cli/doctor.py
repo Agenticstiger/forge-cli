@@ -1067,10 +1067,11 @@ def _check_fluid_features() -> Tuple[bool, List[Dict[str, any]]]:
 
     # Core checks (v0.7.x baseline)
     try:
+        from fluid_build._schema_versions import is_known
         from fluid_build.schema_manager import FluidSchemaManager
 
         versions = FluidSchemaManager.BUNDLED_VERSIONS
-        has_071 = "0.7.1" in versions
+        has_071 = is_known("0.7.1")
 
         checks.append(
             {

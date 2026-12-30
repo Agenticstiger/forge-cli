@@ -290,6 +290,7 @@ def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolic
     contract that cannot be read are never settled by guessing: the first two leave that
     product unswept, the last leaves the declarations unknown and nothing is swept.
     """
+    from fluid_build._schema_versions import why_not_act
     from fluid_build.loader import load_contract_fields
 
     out = ProductPolicies(
@@ -305,7 +306,9 @@ def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolic
         try:
             # The one loader: it refuses a key given twice, follows a `$ref` the fields sit
             # behind and reads nothing else of the contract.
-            contract = load_contract_fields(path, "id", "retention")
+            contract = load_contract_fields(
+                path, "id", "retention", "fluidVersion", "requiredExtensions"
+            )
         except Exception as exc:  # noqa: BLE001 - unreadable, over its caps, not YAML, a key twice
             out.problems[str(path)] = f"{path} cannot be read ({type(exc).__name__})"
             out.blocked = True
@@ -322,6 +325,15 @@ def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolic
             )
             continue
         seen[product] = path
+        unknown = why_not_act(contract)
+        if unknown is not None:  # its retention block may not mean what it reads as
+            _refuse(
+                out,
+                product,
+                f"{path}: {unknown[1]} Nothing of this product was deleted. "
+                "Upgrade data-product-forge.",
+            )
+            continue
         if product in out.problems:
             continue  # its policy file could not be read: the contract does not settle that
         block = contract.get("retention")

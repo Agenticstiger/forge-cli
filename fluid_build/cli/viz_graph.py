@@ -1075,7 +1075,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
                 warn(logger, "graphviz_not_available", note="Will output DOT format instead")
 
         # Load contract and plan
-        contract = load_contract_with_overlay(config.contract_path, config.environment, logger)
+        contract = load_contract_with_overlay(
+            config.contract_path, config.environment, logger, acts=False
+        )
         metrics.input_size = _get_file_size(config.contract_path)
         metrics.mark_load_complete()
 
@@ -1518,7 +1520,8 @@ def _run_provider_actions_viz(args: argparse.Namespace, logger: logging.Logger) 
             formats=", ".join(_PROVIDER_ACTIONS_FORMATS),
         )
         return 1
-    contract = load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
+    env = getattr(args, "env", None)
+    contract = load_contract_with_overlay(args.contract, env, logger, acts=False)
     found = add_provider_actions_to_viz(contract, logger)
     if found is None:
         warn(logger, "viz_graph_no_provider_actions", contract=str(args.contract))
