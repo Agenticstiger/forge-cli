@@ -47,7 +47,8 @@ completeness      ``not_null`` (column), the canonical "no NULLs" check;
                   ``dbt_utils.not_null_proportion`` when ``threshold``
                   allows a share of NULLs
 uniqueness        ``unique`` (column)
-valid_values      ``accepted_values`` with the rule's value list
+valid_values      ``accepted_values`` with the rule's value list;
+                  ``fluid_accepted_share`` when ``threshold`` allows a share of other values
 accuracy          ``dbt_utils.expression_is_true`` placeholder when a
                   threshold is given, else a ``fluid_accuracy_*``
                   sentinel test name
@@ -98,6 +99,7 @@ from ..engines.dbt.schema_yml import TESTS_KEY_LEGACY, normalize_tests_key
 
 # Contract text reaches dbt as text, never as Jinja it would run (one helper, every path).
 from ..util.dbt_jinja import GeneratedJinja, dbt_name, inert
+from ..util.quality_rule_readers import valid_values_share
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..engines.dbt._capabilities import DbtCapabilities
@@ -119,6 +121,12 @@ class DbtTests:
     #: Whether it calls ``fluid_unique_combination`` (a uniqueness rule over several columns),
     #: the forge-owned test whose macro the project must carry.
     uses_unique_combination: bool = False
+    #: Whether it calls ``fluid_accepted_share`` (a valid_values rule with a share), the other
+    #: forge-owned test whose macro the project must carry.
+    uses_accepted_share: bool = False
+    #: The rules with a share that got ``accepted_values`` instead, as ``<model>: <rule id>``:
+    #: written with ``share_tests=False``.
+    unshared_rules: List[str] = field(default_factory=list)
     #: The primary keys of several columns that have no test here, as ``<model>: a, b``:
     #: written with ``key_combinations=False``.
     untested_keys: List[str] = field(default_factory=list)
@@ -141,6 +149,7 @@ def render_project_tests(
     tests_key: str | None = None,
     capabilities: DbtCapabilities | None = None,
     key_combinations: bool = True,
+    share_tests: bool = True,
 ) -> DbtTests:
     """Render a parsed FLUID contract as a dbt schema.yml string.
 
@@ -163,6 +172,10 @@ def render_project_tests(
     key_combinations:
         Whether a primary key of several columns gets its test, that no combination repeats. It
         needs a macro in the project. ``False`` leaves the test out and names the key.
+    share_tests:
+        Whether a valid_values rule with a share gets ``fluid_accepted_share``, which needs a
+        macro too. ``False`` writes ``accepted_values``, which allows no other value, and names
+        the rule.
 
     Returns
     -------
@@ -186,6 +199,7 @@ def render_project_tests(
 
     models: list[dict[str, Any]] = []
     untested_keys: list[str] = []
+    unshared: list[str] = []
     for expose in contract.get("exposes") or []:
         if not isinstance(expose, Mapping):
             continue
@@ -193,6 +207,7 @@ def render_project_tests(
             expose,
             tests_key=resolved_tests_key,
             untested_keys=None if key_combinations else untested_keys,
+            unshared=None if share_tests else unshared,
         )
         if model_block is not None:
             models.append(model_block)
@@ -223,7 +238,22 @@ def render_project_tests(
         for test in model.get(resolved_tests_key) or []
         if isinstance(test, Mapping)
     )
-    return DbtTests(text, any(rule_tests.values()), skipped, combo, untested_keys)
+    shares = any(
+        _tm.ACCEPTED_SHARE_TEST_NAME in test
+        for model in models
+        for column in model.get("columns") or []
+        for test in column.get(resolved_tests_key) or []
+        if isinstance(test, Mapping)
+    )
+    return DbtTests(
+        text,
+        any(rule_tests.values()),
+        skipped,
+        uses_unique_combination=combo,
+        uses_accepted_share=shares,
+        untested_keys=untested_keys,
+        unshared_rules=unshared,
+    )
 
 
 def _nest_arguments(
@@ -261,6 +291,7 @@ def _expose_to_model(
     *,
     tests_key: str = TESTS_KEY_LEGACY,
     untested_keys: list[str] | None = None,
+    unshared: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Convert one ``exposes[i]`` entry to a dbt model dict. The test of a primary key of several
     columns is written, or with ``untested_keys`` added to that list instead."""
@@ -269,6 +300,8 @@ def _expose_to_model(
         return None
 
     rules = _dq_rules(expose)
+    if unshared is not None:
+        rules = _without_shares(rules, name, unshared)
     tests_by_column, model_tests = _group_rules(rules, _schema_cols(expose))
 
     key = _tm.primary_key_columns(_schema_cols(expose))
@@ -354,6 +387,24 @@ def _dq_rules(expose: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     if not isinstance(rules, Sequence) or isinstance(rules, (str, bytes)):
         return []
     return [r for r in rules if isinstance(r, Mapping)]
+
+
+def _without_shares(
+    rules: Sequence[Mapping[str, Any]], model: str, unshared: list[str]
+) -> list[Mapping[str, Any]]:
+    """``rules`` with no share, so each gets ``accepted_values``; the ones that had one are
+    added to ``unshared``."""
+    out: list[Mapping[str, Any]] = []
+    for rule in rules:
+        if (
+            _tm.rule_type(rule) == "valid_values"
+            and _tm.valid_values(rule)
+            and valid_values_share(rule) is not None
+        ):
+            unshared.append(f"{model}: {rule.get('id')}")
+            rule = {key: value for key, value in rule.items() if key != "threshold"}
+        out.append(rule)
+    return out
 
 
 def _group_rules(

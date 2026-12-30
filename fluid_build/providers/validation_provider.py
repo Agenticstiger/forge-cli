@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
 
+from fluid_build.util.column_type import split_type_params
 from fluid_build.util.type_table import TypeShape, type_shape
 
 
@@ -95,6 +96,11 @@ class ValidationResult:
         return any(issue.severity == "warning" for issue in self.issues)
 
 
+def _as_held(type_text: str) -> str:
+    """``type_text`` as a column holds it: an ``enum``, with or without its levels, is a string."""
+    return "STRING" if split_type_params(type_text)[0].lower() == "enum" else type_text
+
+
 class TypeComparison:
     """How a type a contract declares is compared with the type an engine reports.
 
@@ -156,17 +162,18 @@ class TypeComparison:
         engine states none. ``inferred_from`` names the kind of file the engine read the
         types from when that format stores none (``csv``): a number then stands in for a
         declared decimal, with a note naming what cannot be checked. Any other pair compares
-        as the provider's :meth:`normalize_type` names them. An issue of severity ``warning``
-        or ``info`` is a type accepted with a note; ``error`` is a mismatch.
+        as the provider's :meth:`normalize_type` names them. An ``enum``, declared or
+        reported, is compared as a string: every platform holds a declared one in a string
+        column. An issue of severity ``warning`` or ``info`` is a type accepted with a note;
+        ``error`` is a mismatch.
         """
+        declared, reported = _as_held(expected.type), _as_held(actual.type)
         wanted, found = (
-            (type_shape(expected.type), type_shape(actual.type))
-            if self.compares_by_shape
-            else (None, None)
+            (type_shape(declared), type_shape(reported)) if self.compares_by_shape else (None, None)
         )
         if wanted is not None and found is not None and wanted.family == found.family:
             return self._compare_shapes(expected, actual, wanted, found)
-        if self.normalize_type(expected.type) == self.normalize_reported_type(actual.type):
+        if self.normalize_type(declared) == self.normalize_reported_type(reported):
             return None
         if (
             inferred_from

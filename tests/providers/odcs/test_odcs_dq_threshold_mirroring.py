@@ -5,8 +5,9 @@
 
 ODCS ``nullValues`` / ``duplicateValues`` / ``invalidValues`` count the BAD rows. A full share
 is ``mustBe: 0``; a partial completeness share is mirrored onto the null share
-(``unit: percent``); valid_values is every value, as ``fluid test`` checks it; a partial
-uniqueness share has no ODCS equivalent and is not exported. The SodaCL exporter does the same.
+(``unit: percent``); valid_values is every value; a valid_values share and a partial
+uniqueness share have no ODCS equivalent and are not exported. The SodaCL exporter does the
+same.
 Copying ``threshold: 1.0, operator: '>='`` straight across used to export "at least one
 null", the opposite of the rule.
 """
@@ -67,14 +68,21 @@ def test_a_partial_uniqueness_share_is_not_exported() -> None:
     assert "partial uniqueness" in reason
 
 
-def test_valid_values_is_every_value_whatever_the_threshold() -> None:
-    # ``fluid test`` checks every value of a valid_values rule, and its share is over non-null
-    # values while ODCS's percent is over all rows: the export says what fluid test checks.
-    for kw in ({"threshold": 0.9, "operator": ">"}, {"threshold": 0.5}):
+def test_valid_values_without_a_share_is_every_value() -> None:
+    # A threshold fluid test does not read as a share leaves every value to be allowed.
+    for kw in ({"threshold": 0.9, "operator": "<="}, {"threshold": 0.5, "operator": "=="}):
         check = _export("valid_values", **kw)
         assert check["metric"] == "invalidValues"
         assert _cmp(check) == {"mustBe": 0}
         assert "unit" not in check
+
+
+def test_a_valid_values_share_is_not_exported() -> None:
+    # fluid test's share is over non-null values, ODCS's invalidValues percent over all rows.
+    for kw in ({"threshold": 0.9, "operator": ">"}, {"threshold": 0.5}):
+        check, reason = _dq_rule_to_quality({"type": "valid_values", "selector": "c", **kw})
+        assert check is None
+        assert "all rows" in reason
 
 
 @pytest.mark.parametrize(

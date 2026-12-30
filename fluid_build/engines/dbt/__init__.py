@@ -237,6 +237,9 @@ class DbtEngine(TransformationEngine):
             # A uniqueness rule over several columns is a forge-owned generic test: the
             # project carries its macro (dbt loads a generic test only from a macro path).
             from ._test_mapping import (
+                ACCEPTED_SHARE_MACRO,
+                ACCEPTED_SHARE_MACRO_FILE,
+                ACCEPTED_SHARE_TEST_NAME,
                 UNIQUE_COMBINATION_MACRO,
                 UNIQUE_COMBINATION_MACRO_FILE,
                 UNIQUE_COMBINATION_TEST_NAME,
@@ -244,6 +247,9 @@ class DbtEngine(TransformationEngine):
 
             if any(UNIQUE_COMBINATION_TEST_NAME in text for text in schema_files.values()):
                 files[f"macros/{UNIQUE_COMBINATION_MACRO_FILE}"] = UNIQUE_COMBINATION_MACRO
+            # So is a valid_values rule that allows a share of other values.
+            if any(ACCEPTED_SHARE_TEST_NAME in text for text in schema_files.values()):
+                files[f"macros/{ACCEPTED_SHARE_MACRO_FILE}"] = ACCEPTED_SHARE_MACRO
         else:
             # DV2 / dimensional techniques own schema.yml themselves: a governed BigQuery
             # table cannot be aliased there, so it must be built by a model named after it.

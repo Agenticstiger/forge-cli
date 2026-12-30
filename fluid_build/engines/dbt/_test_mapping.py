@@ -78,6 +78,7 @@ from ...util.contract import (  # noqa: F401
     is_truthy,
 )
 from ...util.dq_rule_kind import is_condition
+from ...util.quality_rule_readers import valid_values_share
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,43 @@ group by
 having count(*) > 1
 {% endtest %}
 """
+
+
+#: The forge-owned generic test for a ``valid_values`` rule that allows a share of other values:
+#: dbt's ``accepted_values`` allows none, and ``dbt_utils`` has no test of this share.
+ACCEPTED_SHARE_TEST_NAME = "fluid_accepted_share"
+ACCEPTED_SHARE_MACRO_FILE = "fluid/fluid_accepted_share.sql"
+ACCEPTED_SHARE_MACRO = UNIQUE_COMBINATION_MACRO_SENTINEL + """
+-- Written by fluid from a contract's valid_values rule with a threshold: of the rows with a
+-- value, the share whose value is allowed meets the threshold, as fluid test counts it. A
+-- column without any value passes. A row returned is a failure: the two numbers counted.
+-- Values are written as dbt's own accepted_values test writes them.
+{% test fluid_accepted_share(model, column_name, values, at_least, strictly=false, quote=true) %}
+select allowed_count, value_count
+from (
+  select
+    sum(case when {{ column_name }} in (
+      {%- for value in values %}
+      {% if quote %}'{{ value }}'{% else %}{{ value }}{% endif %}{% if not loop.last %},{% endif %}
+      {%- endfor %}
+    ) then 1 else 0 end) as allowed_count,
+    count({{ column_name }}) as value_count
+  from {{ model }}
+) as counted
+where not (1e0 * allowed_count / nullif(value_count, 0)
+  {% if strictly %}>{% else %}>={% endif %} {{ at_least }})
+{% endtest %}
+"""
+
+
+def accepted_share_test(accepted: Mapping[str, Any], share: tuple[str, float]) -> dict[str, Any]:
+    """:data:`ACCEPTED_SHARE_MACRO` with the values of ``accepted``
+    (:func:`accepted_values_test`) and a rule's ``(operator, threshold)``."""
+    operator, threshold = share
+    body = {**accepted["accepted_values"], "at_least": threshold}
+    if operator == ">":
+        body["strictly"] = True
+    return {ACCEPTED_SHARE_TEST_NAME: body}
 
 
 def unique_combination_test(columns: Sequence[str]) -> dict[str, Any]:
@@ -787,9 +825,11 @@ def forward_column_rule(rule: Mapping[str, Any], column: str) -> Any | None:
 
     if kind == "valid_values":
         values = valid_values(rule)
-        if values:
-            return accepted_values_test(values, field=column)
-        return sentinel_test("valid_values", column)
+        if not values:
+            return sentinel_test("valid_values", column)
+        accepted = accepted_values_test(values, field=column)
+        share = valid_values_share(rule)
+        return accepted if share is None else accepted_share_test(accepted, share)
 
     if kind == "accuracy":
         threshold = rule.get("threshold")
@@ -1058,7 +1098,10 @@ def test_identity(test: Any) -> Any:
     if isinstance(test, str):
         return test
     if isinstance(test, Mapping) and len(test) == 1:
-        return next(iter(test))
+        name = next(iter(test))
+        # A rule's share test stands where its accepted_values would: the column's own list
+        # must not come back beside it, stricter than the rule.
+        return "accepted_values" if name == ACCEPTED_SHARE_TEST_NAME else name
     return repr(test)
 
 
@@ -1135,7 +1178,10 @@ REVERSE_TEST_TO_RULE: dict[str, str] = {
 }
 
 #: A second dbt test of a rule type the table above already pairs: only the way back needs it.
-_ALSO_REVERSES_TO: dict[str, str] = {NOT_NULL_SHARE_TEST_NAME: "completeness"}
+_ALSO_REVERSES_TO: dict[str, str] = {
+    NOT_NULL_SHARE_TEST_NAME: "completeness",
+    ACCEPTED_SHARE_TEST_NAME: "valid_values",
+}
 
 
 def test_name(test: Any) -> str | None:

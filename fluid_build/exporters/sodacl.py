@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Mapping, Sequence
 
 # Same identifier rule the native engine enforces before building SQL
@@ -536,8 +537,15 @@ def _valid_values_checks(
     (``quality_engine.value_domain``): the rule's list, else every declaration
     the column makes. One SodaCL cannot express (a strict bound, a reference to
     another product's table) leaves the rule unmapped rather than half-checked.
+
+    A rule that allows a share of other values (``valid_values_share``) is a
+    bound on ``invalid_percent``. Soda counts over all rows and rounds the
+    percentage to two decimals, so the check is never stricter than the rule;
+    it is looser when values are missing, and otherwise by less than 0.01
+    percentage points. The operator is ``<=`` also for ``>``: a rounded value
+    may meet the bound it passed.
     """
-    from fluid_build.providers.quality_engine import value_domain
+    from fluid_build.providers.quality_engine import valid_values_share, value_domain
 
     domain = value_domain(dict(rule), columns, selector)
     config: dict[str, Any] = {}
@@ -564,7 +572,17 @@ def _valid_values_checks(
             'the description ("COLUMN valid values: A, B, C."), as an enum, regex or '
             "range validationRule on the column, or as a 'validValues' list"
         )
-    return [{f"invalid_count({selector}) = 0": config}], ""
+    share = valid_values_share(rule)
+    if share is None:
+        return [{f"invalid_count({selector}) = 0": config}], ""
+    bound = _num(_invalid_bound(share[1]))
+    return [{f"invalid_percent({selector}) <= {bound}": config}], ""
+
+
+def _invalid_bound(threshold: float) -> float:
+    """The percent of other values a share of ``threshold`` allows, to the two decimals
+    Soda rounds ``invalid_percent`` to before it compares."""
+    return round(float((1 - Fraction(repr(threshold))) * 100), 2)
 
 
 def _freshness_checks(selector: str, rule: Mapping[str, Any]) -> tuple[list[Any], str]:
