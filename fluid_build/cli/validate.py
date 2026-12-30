@@ -1629,16 +1629,17 @@ def _run_contract_rules(
 
         # --- policy.privacy.masking that the build of an output would drop ------
         try:
-            from fluid_build.iac.masking_gate import MASKING_ERROR_FIX, masking_errors
+            from fluid_build.iac.masking_gate import masking_error_findings
 
-            _add_findings(
-                validation_result,
-                contract,
-                "contract_privacy",
-                masking_errors(contract),
-                anchor="builds",
-                fix=MASKING_ERROR_FIX,
-            )
+            for message, fix in masking_error_findings(contract, validating=True):
+                _add_findings(
+                    validation_result,
+                    contract,
+                    "contract_privacy",
+                    [message],
+                    anchor="builds",
+                    fix=fix,
+                )
         except Exception as exc:  # pragma: no cover - defensive
             _add_findings(
                 validation_result,
@@ -1811,10 +1812,11 @@ def _run_contract_rules(
                     fix="Report it as a forge-cli bug, with the contract if you can share it.",
                 )
 
-        # --- Masking no build applies: a note, never a warning ---------------
-        # AWS, GCP and Snowflake accept `policy.privacy.masking`; only a DuckDB acquisition
-        # build applies it. The contract is right as written, so a note: `--strict`, which
-        # `fluid ship` passes, does not fail on it.
+        # --- Masking a build may apply: a note, never a warning ---------------
+        # Only a DuckDB acquisition build is known to apply `policy.privacy.masking`. A dbt
+        # or SQL build, or a connector's own setting, may: the contract can be right as
+        # written, so a note, and `--strict`, which `fluid ship` passes, does not fail on it.
+        # A build that surely applies nothing is refused above.
         try:
             from fluid_build._validation_issues import anchor as _anchor
             from fluid_build._validation_issues import message_pointer

@@ -1690,8 +1690,8 @@ def _warn_unusable_build_ids(contract: Dict[str, Any]) -> None:
 
 
 def _warn_unapplied_masking(contract: Dict[str, Any]) -> None:
-    """Say, for an AWS, GCP or Snowflake expose that declares ``policy.privacy.masking`` which
-    no build applies, what ``fluid validate`` notes (``iac/masking_gate.py``).
+    """Say, for an expose whose declared ``policy.privacy.masking`` a build may or may not
+    apply, what ``fluid validate`` notes (``iac/masking_gate.py``).
 
     Plan writes the plan as it would without it: the text is printed, never recorded in
     ``plan.json``, so no digest moves. Printed with the ``Note: `` prefix.
