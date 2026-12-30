@@ -1691,17 +1691,24 @@ def _refuse_old_project(
 ) -> None:
     """Stop, before dbt runs, a project whose model of a table with grants or policies on
     Snowflake, or with a row filter or a column mask on Databricks, builds another table
-    (``refuse_old_project``)."""
-    # The one that apply runs has its environment overlay; the file beside the project has not.
-    contract = contract if contract is not None else _contract_of_build(contract_dir, build)
-    if contract is None:
-        return
-    from fluid_build.engines.dbt._old_project import UntiedModelError, refuse_old_project
+    (``refuse_old_project``). Also one that would build a model an earlier forge wrote and
+    nobody has filled in (``refuse_unwritten_models``), on every warehouse."""
+    from fluid_build.engines.dbt._old_project import (
+        UntiedModelError,
+        refuse_old_project,
+        refuse_unwritten_models,
+    )
 
     def models_of_run() -> List[Mapping[str, Any]]:
         return _list_models(
             build, project_dir, contract_dir, profiles_dir, project_config, compute=compute
         )
+
+    refuse_unwritten_models(project_dir, build_selectors(build), None if dry_run else models_of_run)
+    # The one that apply runs has its environment overlay; the file beside the project has not.
+    contract = contract if contract is not None else _contract_of_build(contract_dir, build)
+    if contract is None:
+        return
 
     props = build.get("properties") or {}
     try:

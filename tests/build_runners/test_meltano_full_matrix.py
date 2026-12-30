@@ -265,7 +265,7 @@ class TestMeltanoDispatcher:
         assert rc == 0
         assert not out.exists()
 
-    def test_incremental_append_writes_state(self, fake_singer_tap, tmp_path: Path):
+    def test_a_run_into_the_local_file_leaves_no_position(self, fake_singer_tap, tmp_path: Path):
         out = tmp_path / "out.duckdb"
         contract = _base_contract(
             source={
@@ -291,7 +291,9 @@ class TestMeltanoDispatcher:
         )
         assert cursor_file.exists()
         cur = json.loads(cursor_file.read_text())
-        assert cur["value"]["bookmarks"]["orders"]["last_id"] == 3
+        # The table is replaced from the whole source each time. A Singer target that the build is
+        # given later must not start behind the rows the local file holds.
+        assert cur["value"] == {}
 
     def test_sample_rows_truncates(self, fake_singer_tap, tmp_path: Path):
         out = tmp_path / "out.duckdb"

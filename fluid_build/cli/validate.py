@@ -1858,6 +1858,8 @@ def _run_contract_rules(
         _dbt_warehouse_check(validation_result, contract)
         _dbt_runtime_platform_check(validation_result, contract)
         _dbt_table_notes(validation_result, contract)
+        _write_mode_check(validation_result, contract)
+        _unwritten_model_check(validation_result, contract, getattr(args, "contract", None))
 
         # --- An id the build phase refuses (WARNING) -----------------------
         _build_id_check(validation_result, contract)
@@ -3722,6 +3724,119 @@ def _dbt_runtime_platform_check(
         check="dbt runtime-platform",
         unchecked="a dbt build with no runtime platform",
     )
+
+
+def _write_mode_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """An acquisition build whose mode would lose rows it has landed, as an error: its runner
+    refuses it (``_acquisition_common.refused_mode``). Where Meltano's built-in DuckDB writer
+    reads the whole source although the mode asks for an increment, a note."""
+    try:
+        from fluid_build.build_runners._acquisition_common import refused_mode
+        from fluid_build.util.contract import build_output_exposes, get_builds
+
+        errors: List[str] = []
+        notes: List[str] = []
+        for index, build in enumerate(get_builds(contract)):
+            if not isinstance(build, Mapping) or build.get("pattern") != "acquisition":
+                continue
+            engine = str(build.get("engine") or "").strip().lower()
+            mode = str(((build.get("properties") or {}).get("source") or {}).get("mode") or "")
+            where = f"builds[{index}] ({build.get('id')}): "
+            reason = refused_mode(engine, mode)
+            if reason:
+                errors.append(where + reason)
+            if engine == "meltano":
+                from fluid_build.build_runners.meltano.runner import _place_of, whole_source_note
+
+                said = whole_source_note(mode)
+                exposes = build_output_exposes(contract, build) if said else []
+                if exposes and not _place_of(exposes[0].get("binding") or {}):
+                    notes.append(where + said)
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_write_mode",
+            errors,
+            anchor="builds",
+            fix="Set builds[].properties.source.mode to incremental_append or full_refresh.",
+        )
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_write_mode",
+            notes=notes,
+            anchor="builds",
+            fix="Set mode full_refresh, or bind the expose to a platform a Singer target writes.",
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, never skipped
+        _add_stopped_check(
+            validation_result,
+            contract,
+            exc,
+            "write mode check",
+            "whether a build's mode would lose rows",
+            anchor="builds",
+        )
+
+
+def _unwritten_model_check(
+    validation_result: ValidationResult, contract: Mapping[str, Any], contract_file: Any
+) -> None:
+    """A model an earlier forge wrote and nobody has filled in, in the dbt project of a build:
+    an error where the build certainly builds it, else a note, as only dbt knows its selection
+    (``fluid apply`` asks it)."""
+    try:
+        from fluid_build.build_runners.base import is_dbt_build, is_embedded_sql_build
+        from fluid_build.iac.source import checked_alone, source_contract_file
+        from fluid_build.util.contract import get_builds
+
+        contract_file = None if checked_alone() else source_contract_file(contract_file)
+        if contract_file is None:
+            return
+        errors: Dict[str, None] = {}
+        notes: Dict[str, None] = {}
+        for build in get_builds(contract):
+            if not isinstance(build, dict) or not is_dbt_build(build):
+                continue
+            if is_embedded_sql_build(build):
+                continue  # forge runs its SQL itself
+            from fluid_build.build_runners.dbt.runner import (
+                build_selectors,
+                resolve_dbt_project_path,
+            )
+            from fluid_build.engines.dbt._old_project import (
+                surely_built,
+                unwritten_models,
+                unwritten_refusal,
+            )
+
+            project = resolve_dbt_project_path(contract_file, build)
+            found = unwritten_models(project) if project else []
+            if not found:
+                continue
+            built = surely_built(project, found, build_selectors(build))
+            if built:
+                errors[unwritten_refusal(project, built)] = None
+            else:
+                notes[unwritten_refusal(project, found)] = None
+        _add_findings(
+            validation_result,
+            contract,
+            "contract_dbt_unwritten_model",
+            list(errors),
+            notes=list(notes),
+            anchor="builds",
+            fix="Write the SQL of the model, or generate the project again into an empty folder.",
+        )
+    except Exception as exc:  # noqa: BLE001 - reported, never skipped
+        _add_stopped_check(
+            validation_result,
+            contract,
+            exc,
+            "unwritten dbt model check",
+            "whether dbt would build a model nobody has written",
+            anchor="builds",
+        )
 
 
 def _dbt_table_notes(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:

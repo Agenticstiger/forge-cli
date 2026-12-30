@@ -95,6 +95,7 @@ from .._acquisition_common import (
     emit_start_lineage_event,
     emit_terminal_lineage_event,
     finalize_run_result,
+    refused_mode,
     resolve_connection_secrets,
     utc_now_iso,
     write_run_record,
@@ -107,6 +108,7 @@ if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
     from fluid_build.iac.providers.aws_layout import GlueLayout
 
+    from .._dlq import DLQWriter
     from .._masking import LandingMasker
 
 LOG = logging.getLogger("fluid.acquire.duckdb")
@@ -2305,30 +2307,56 @@ def _enforce_late_arrival_split(
     return results
 
 
+def _dead_letter(
+    writer: "DLQWriter",
+    stream: str,
+    rows: List[Any],
+    columns: List[str],
+    gate_reasons: Dict[str, str],
+) -> None:
+    """Write the rows the gates rejected to the stream's dead-letter file."""
+    for row in rows:
+        record = dict(zip(columns, row, strict=False))
+        # Pick the most-specific reason: first gate whose column is non-conformant in this row.
+        reason = "quality gate failed"
+        for col_name, msg in gate_reasons.items():
+            val = record.get(col_name)
+            if val is None or val == "":
+                reason = msg
+                break
+        writer.append(stream=stream, record=_jsonable(record), reason=reason)
+
+
 def _jsonable(record: Dict[str, Any]) -> Dict[str, Any]:
-    """Coerce DuckDB row values into JSON-serialisable forms.
-
-    The DLQ writer emits NDJSON; values like ``datetime``, ``Decimal``,
-    and ``bytes`` need a string fallback. ``json.dumps`` would otherwise
-    raise on the first DLQ append, leaving the whole batch's audit
-    trail empty.
+    """Coerce DuckDB row values into JSON-serialisable forms, also those inside a list or a
+    struct: ``json.dumps`` raises on a date there as it does on its own.
     """
-    import datetime as _dt
-    import decimal as _dec
+    # A fixed-size array comes as a tuple: as a column of its own it stays the text it was.
+    return {k: str(v) if isinstance(v, tuple) else _json_value(v) for k, v in record.items()}
 
-    out: Dict[str, Any] = {}
-    for k, v in record.items():
-        if v is None or isinstance(v, (str, int, float, bool, list, dict)):
-            out[k] = v
-        elif isinstance(v, (_dt.datetime, _dt.date, _dt.time)):
-            out[k] = v.isoformat()
-        elif isinstance(v, _dec.Decimal):
-            out[k] = str(v)
-        elif isinstance(v, (bytes, bytearray)):
-            out[k] = v.hex()
-        else:
-            out[k] = str(v)
-    return out
+
+def _json_value(value: Any) -> Any:
+    """``value`` as ``json.dumps`` takes it, what it holds included."""
+    import datetime as _dt
+
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {_json_key(k): _json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(v) for v in value]
+    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
+        return value.isoformat()
+    if isinstance(value, (bytes, bytearray)):
+        return value.hex()
+    return str(value)  # a decimal, an interval, a UUID
+
+
+def _json_key(key: Any) -> Any:
+    """A MAP's key, which may be of any type, as a JSON object takes one."""
+    if key is None or isinstance(key, (str, int, float)):
+        return key
+    return str(_json_value(key))
 
 
 def _build_quality_predicates(
@@ -2340,7 +2368,8 @@ def _build_quality_predicates(
 
     * ``good_where`` — SQL fragment combined with AND; rows matching this
       pass every gate. Empty string when no gates are declared.
-    * ``bad_where`` — negation of ``good_where`` (NOT (...) effectively).
+    * ``bad_where`` — every other row (``(good_where) IS NOT TRUE``), so that a row is
+      in the table or in the dead-letter file, also when a comparison is unknown.
     * ``per_row_reason`` — column-name → human-readable reason map; the
       DLQ envelope's ``reason`` field is set per-record from this map
       based on which gate failed.
@@ -2350,8 +2379,11 @@ def _build_quality_predicates(
     * ``rule: not_null`` — ``columns: [c1, c2, ...]`` — every listed
       column must be non-null.
     * ``rule: unique`` — single column; emits a window-count predicate.
-    * ``rule: range`` — ``column: c, min: a, max: b``.
-    * ``rule: regex`` — ``column: c, pattern: '...'``.
+    * ``rule: range`` — ``column: c, min: a, max: b``. A NULL passes.
+    * ``rule: regex`` — ``column: c, pattern: '...'``. A NULL passes.
+
+    A NULL passes ``range`` and ``regex`` as it does in ``hooks/quality_gate.py``,
+    which the other engines read: ``not_null`` is the gate for a missing value.
 
     Other gate shapes are silently skipped; the runner logs a debug
     breadcrumb so the operator can see they were ignored.
@@ -2377,14 +2409,16 @@ def _build_quality_predicates(
             if mx is not None:
                 parts.append(f"{c_safe} <= {quote_ansi_string_literal(str(mx))}")
             if parts:
-                good_clauses.append("(" + " AND ".join(parts) + ")")
-                reasons[c_safe] = f"range gate failed on column '{c_safe}' (min={mn} max={mx})"
+                good_clauses.append(f"({c_safe} IS NULL OR ({' AND '.join(parts)}))")
+                reasons.setdefault(
+                    c_safe, f"range gate failed on column '{c_safe}' (min={mn} max={mx})"
+                )
         elif rule == "regex" and col is not None and gate.get("pattern"):
             c_safe = validate_ident(str(col))
             pat = quote_ansi_string_literal(str(gate["pattern"]))
-            good_clauses.append(f"regexp_matches({c_safe}, {pat})")
-            reasons[c_safe] = (
-                f"regex gate failed on column '{c_safe}' (pattern={gate['pattern']!r})"
+            good_clauses.append(f"({c_safe} IS NULL OR regexp_matches({c_safe}, {pat}))")
+            reasons.setdefault(
+                c_safe, f"regex gate failed on column '{c_safe}' (pattern={gate['pattern']!r})"
             )
         # Other rule shapes (unique, custom expression) need additional
         # treatment (window functions / arbitrary SQL) and are deferred.
@@ -2392,7 +2426,7 @@ def _build_quality_predicates(
     if not good_clauses:
         return "", "", {}
     good_where = " AND ".join(good_clauses)
-    bad_where = f"NOT ({good_where})"
+    bad_where = f"({good_where}) IS NOT TRUE"
     return good_where, bad_where, reasons
 
 
@@ -2714,6 +2748,28 @@ def _check_dlq_rows_distort(
     )
 
 
+class _RejectedRowsUnread(RuntimeError):
+    """The rows a stream's quality gates rejected could not be read."""
+
+
+def _rejected_rows(con: Any, bad_sel: str, stream: str) -> Tuple[List[Any], List[str]]:
+    """The rows of ``bad_sel``, those the gates reject, and their column names."""
+    # The query first: what is wrong with it, such as a gate that does not fit its column, is
+    # said in DuckDB's own words, as the write of the table says it. Only the fetch hides them.
+    con.execute(f"DESCRIBE SELECT * FROM ({bad_sel})")  # nosec B608
+    try:
+        rows = con.execute(bad_sel).fetchall()
+        return rows, [d[0] for d in con.description]
+    except Exception as exc:  # noqa: BLE001
+        # Only the class: a DuckDB error message can echo SQL with credentials from a DSN.
+        kind = type(exc).__name__
+        LOG.warning("duckdb.dlq.fetch_failed stream=%s err=%s", stream, kind)
+        raise _RejectedRowsUnread(
+            f"the rows that the quality gates rejected could not be read ({kind}). Nothing of "
+            f"stream '{stream}' was written and its position did not move."
+        ) from None
+
+
 def _landing_masker(ctx: RunContext) -> Optional["LandingMasker"]:
     """The build's ``policy.privacy.masking`` as a :class:`LandingMasker`, or None.
 
@@ -2813,6 +2869,13 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
             return _refused_run(
                 ctx, streams_to_run, started_at, time.time(), f"bigquery load: {reason}"
             )
+
+    # Refused for every destination before anything is read. A partitioned Glue table and a
+    # BigQuery load have said so above, in their own words.
+    refused_write = refused_mode("duckdb", ctx.source.mode.value)
+    if refused_write:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_write)
 
     # Shared run-opening chokepoint: timestamp + schema-evolution gate +
     # duration clock + the OpenLineage START event. duckdb previously
@@ -2974,6 +3037,32 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # path follows it and may hold braces (as ``LocalProvider`` fills it).
                 copy_sql = copy_template.replace("{select}", landed_sel, 1)
                 LOG.info("duckdb.run stream=%s sql_chars=%d", stream, len(copy_sql))
+                # The rows the gates reject are read before anything is written: when they
+                # cannot be, the stream stops with its table and its position as they were.
+                bad_rows: List[Any] = []
+                bad_cols: List[str] = []
+                if good_where:
+                    bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
+                    if masker is not None:
+                        # The DLQ is on disk too: it gets treated rows, never
+                        # the cleartext the landed file was spared.
+                        bad_sel = masker.projection(bad_sel, masked_columns, con)
+                    bad_rows, bad_cols = _rejected_rows(con, bad_sel, stream)
+                # What the dead-letter file cannot take is found before the table is written:
+                # found afterwards, an append would add the same rows again in the next run.
+                if bad_rows:
+                    if dlq_writer is None:
+                        dlq_writer = DLQWriter(
+                            config=DLQConfig.from_dict(quality_config.get("dlq")),
+                            run_id=ctx.run_id,
+                            default_root=Path(ctx.workdir) / ".fluid",
+                            product_id=ctx.product_id,
+                            build_id=ctx.build_id,
+                        )
+                    dlq_writer.open(stream)
+                    if dlq_writer.overflows(len(bad_rows)):
+                        # Writes up to the limit and raises.
+                        _dead_letter(dlq_writer, stream, bad_rows, bad_cols, gate_reasons)
                 # ``COPY ... TO`` answers with the rows it wrote (its ``Count``
                 # column). That is what landed. A second ``COUNT(*)`` over the
                 # select re-reads the source, which a live database may have
@@ -3024,55 +3113,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # Route bad rows to DLQ — only when gates declared AND
                 # the run actually rejected something.
                 bad_records_for_stream = 0
-                if good_where:
-                    bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
-                    if masker is not None:
-                        # The DLQ is on disk too: it gets treated rows, never
-                        # the cleartext the landed file was spared.
-                        bad_sel = masker.projection(bad_sel, masked_columns, con)
-                    try:
-                        bad_rows = con.execute(bad_sel).fetchall()
-                        bad_cols = [d[0] for d in con.description]
-                    except Exception as exc:  # noqa: BLE001
-                        # Avoid logging `exc` content — DuckDB error messages
-                        # can echo SQL containing DSN-embedded credentials.
-                        LOG.warning(
-                            "duckdb.dlq.fetch_failed stream=%s err=%s",
-                            stream,
-                            type(exc).__name__,
-                        )
-                        if masker is not None and masker.has_distortion:
-                            # A row that failed a gate and cannot be distorted is neither
-                            # landed nor kept: the run fails instead of dropping it.
-                            raise
-                        bad_rows = []
-                        bad_cols = []
-                    if bad_rows:
-                        if dlq_writer is None:
-                            dlq_writer = DLQWriter(
-                                config=DLQConfig.from_dict(quality_config.get("dlq")),
-                                run_id=ctx.run_id,
-                                default_root=Path(ctx.workdir) / ".fluid",
-                                product_id=ctx.product_id,
-                                build_id=ctx.build_id,
-                            )
-                        for r in bad_rows:
-                            record = dict(zip(bad_cols, r, strict=False))
-                            # Pick the most-specific reason: first gate
-                            # whose column is non-conformant in this row.
-                            reason = "quality gate failed"
-                            for col_name, msg in gate_reasons.items():
-                                val = record.get(col_name)
-                                if val is None or val == "":
-                                    reason = msg
-                                    break
-                            dlq_writer.append(
-                                stream=stream,
-                                record=_jsonable(record),
-                                reason=reason,
-                            )
-                        bad_records_for_stream = len(bad_rows)
-                        dlq_total_records += bad_records_for_stream
+                if bad_rows:
+                    _dead_letter(dlq_writer, stream, bad_rows, bad_cols, gate_reasons)
+                    bad_records_for_stream = len(bad_rows)
+                    dlq_total_records += bad_records_for_stream
 
                 # Persist cursor for next run (none for full refresh).
                 cursor = _cursor_after_run(
@@ -3134,7 +3178,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # Masked output is on disk when a stream's COPY wrote or a DLQ row was written, whatever
     # a later step (the cursor write, a load) or the onError mode makes of the stream or the run.
     # A stream's state is no guide: one whose COPY wrote and whose next step failed is FAILED.
-    masked_output_written = dlq_total_records > 0 or copy_written
+    dead_letters = dlq_writer is not None and dlq_writer.count > 0  # also of a stopped stream
+    masked_output_written = dead_letters or copy_written
 
     # Post-land PII scan — when the contract declares
     # ``preLand: [dlp_scan]`` AND we successfully landed rows, sample

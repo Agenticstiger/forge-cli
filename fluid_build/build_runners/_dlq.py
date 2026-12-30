@@ -200,6 +200,15 @@ class DLQWriter:
             self._handles[stream] = h
         return h
 
+    def open(self, stream: str) -> None:
+        """Open ``stream``'s file now, so that one that cannot be written raises here."""
+        if self.config.enabled:
+            self._handle_for(stream)
+
+    def overflows(self, more: int) -> bool:
+        """Whether ``more`` records would pass ``maxRecordsBeforeAbort``."""
+        return self.config.enabled and self.count + more > self.config.max_records_before_abort
+
     def append(
         self,
         stream: str,

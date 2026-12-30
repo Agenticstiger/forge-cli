@@ -484,6 +484,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Run 'fluid validate <contract>' first to rule out a contract problem"],
         None,
     ),
+    "apply_dbt_unwritten_model": (
+        [
+            "Write the SQL of the model the message names and delete its TODO lines",
+            "Or generate the project again into an empty folder, then apply again",
+        ],
+        "apply",
+    ),
     "apply_build_identifier_invalid": (
         [
             "Rename the id to fit, for example orders_v1 instead of 1orders, and apply again",
@@ -2133,6 +2140,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_write_mode": (
+        ["Set builds[].properties.source.mode to incremental_append or full_refresh"],
+        "validate",
+    ),
+    "contract_dbt_unwritten_model": (
+        ["Write the SQL of the model, or generate the project again into an empty folder"],
+        "validate",
+    ),
     "contract_dbt_table": (
         [
             "Name in builds[].outputs everything that each build writes. If a dbt model would replace "
@@ -2588,6 +2603,8 @@ _EXAMPLES: Dict[str, str] = {
         "  database: main\n  schema: sales\n  table: orders\n"
     ),
     "contract_dbt_column_type": _COLUMN,
+    "contract_write_mode": _BUILD,
+    "contract_dbt_unwritten_model": _BUILD,
     "contract_dbt_table": (
         "# builds[]\n- id: load_orders\n  engine: python\n  outputs: [raw_orders]\n"
         "- id: orders\n  engine: dbt-snowflake\n  pattern: embedded-logic\n  outputs: [orders]\n"
