@@ -2285,6 +2285,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_old_form": (
+        [
+            "Write the value in the current form: an Airflow id of at most 250 characters, a "
+            + "version of at most 256, an enum level as words or as a quoted string with its "
+            + "own quote doubled",
+        ],
+        "validate",
+    ),
     "contract_data_rules": (
         [
             "Fix the rule the message names: invariants, identifier formats, placeholders and "
@@ -2614,6 +2622,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_build_id": "id: sales.orders_raw\n",
     "contract_packaging": _VERBOSE,
     "contract_semantics": _VERBOSE,
+    "contract_old_form": _VERBOSE,
     "contract_data_rules": _VERBOSE,
     "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,

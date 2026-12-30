@@ -31,9 +31,11 @@ in S or C (the tests check every code point), so:
 
 Nothing else in the pattern changes, and the parts that do change hold no anchor and
 no lookaround, so a value matches the stand-in exactly when it matches the original.
-The 0.7.7 preview holds the linear form written without ``(?i)``, each letter in both
-cases, so that an ECMA-262 (JavaScript) validator loads it; it runs as written. The tests
-prove that it matches what ``PREVIEW_COLUMN_TYPE`` matches.
+0.7.7 holds the linear form written without ``(?i)``, each letter in both cases, so that
+an ECMA-262 (JavaScript) validator loads it; it runs as written. It leaves out the enum
+rule's lookahead, so the general form also takes an ``enum`` list as 0.7.6 took it. The
+tests prove that with the lookahead put back it matches what ``PREVIEW_COLUMN_TYPE``
+matches.
 
 A linear-time engine such as RE2 or Rust's ``regex`` was the other way out. RE2 has
 no lookahead, which the 0.7.7 enum rule uses, and its ``\s`` is ASCII only, which

@@ -109,7 +109,9 @@ def test_a_javascript_validator_judges_column_types_as_meant() -> None:
         'ENUM("x", in review)',
         "\u017ftring",
     ]
-    bad = ["", "strin", "enum(,a)", "enum('a' 'b')", "int;", "decimal(18"]
+    # as 0.7.6 took them
+    good += ["enum(,a)", "enum('a' 'b')"]
+    bad = ["", "strin", "enum(a.b)", "enum(('a'))", "int;", "decimal(18"]
     assert _node(_MATCH, [pattern, good + bad]) == [True] * len(good) + [False] * len(bad)
 
 

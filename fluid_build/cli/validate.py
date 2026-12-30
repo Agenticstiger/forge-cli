@@ -1938,6 +1938,9 @@ def _run_contract_rules(
         _distortion_rule_check(validation_result, contract)
         _perturbation_twin_check(validation_result, contract)
 
+        # --- Values 0.7.7 takes as 0.7.6 did, and warns about ------------------
+        _old_form_check(validation_result, contract, target_version)
+
         # --- Rules about valid data (RFC-data-rules.md, 0.7.7) ---------------
         _data_rules_check(validation_result, contract)
         _data_profile_check(validation_result, contract)
@@ -2499,6 +2502,22 @@ def _reference_refused(
     except LookupError as exc:
         return None, str(exc)
     return scope.refusal(chosen.product_id), None
+
+
+def _old_form_check(
+    validation_result: ValidationResult,
+    contract: Mapping[str, Any],
+    target_version: Optional[SchemaVersion],
+) -> None:
+    """The warnings of :mod:`fluid_build.cli._validate_old_forms`. Nothing below 0.7.7."""
+    from fluid_build.cli._validate_old_forms import old_forms
+    from fluid_build.schema_manager import SchemaVersion as Version
+
+    if target_version is None or target_version < Version.parse("0.7.7"):
+        return
+
+    for message, pointer, fix in old_forms(contract):
+        validation_result.add_warning(message, event="contract_old_form", pointer=pointer, fix=fix)
 
 
 def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:

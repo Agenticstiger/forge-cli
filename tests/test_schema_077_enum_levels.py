@@ -6,8 +6,10 @@
 A level is a quoted string with its own quote doubled, as SQL writes a string literal
 (``enum('Dr.', '>10000', 'O''Brien', 'a, b')``), or an unquoted word list as before
 (``enum(IE, United Kingdom)``). Each quoted level must be followed by a comma or the
-closing parenthesis, so a level with an unescaped quote is refused, and so the pattern
-never backtracks through the ways to read a run of quotes.
+closing parenthesis, so the pattern never backtracks through the ways to read a run of
+quotes. A list that does not read this way is still taken when 0.7.6 took it: any run of
+letters, digits, ``_``, ``-``, quotes, commas and white space. ``fluid validate`` warns
+there (``tests/test_schema_077_old_forms.py``).
 
 The wider text is for enum levels only: every other type keeps the argument characters
 it had, and no emitter writes an enum's levels into a SQL type. 0.7.6 is unchanged.
@@ -96,9 +98,7 @@ ACCEPTED = [
     "enum(-1, 0, 1)",
     "enum()",
     "enum",
-]
-
-REFUSED = [
+    # as 0.7.6 took them
     "enum('it's')",
     "enum('a)",
     "enum('a'b')",
@@ -107,12 +107,19 @@ REFUSED = [
     "enum(a,,b)",
     "enum('a',)",
     "enum(,a)",
-    "enum(a.b)",
-    "enum('a'))",
-    "enum(('a'))",
     "enum('a\tb')",
     "enum('a\nb')",
     "enum('\x85')",
+]
+
+#: Neither a level list nor what 0.7.6 took.
+REFUSED = [
+    "enum(a.b)",
+    "enum('a'))",
+    "enum(('a'))",
+    "enum('a.b' 'c')",
+    "enum('a;b',)",
+    "enum('\x00')",
 ]
 
 
@@ -163,8 +170,25 @@ def test_0_7_6_is_unchanged():
         ("enum(", "a ,", "x"),
         ("enum(", "a ", ",x"),
         ("enum(", " ", "x"),
+        # the list reads in neither form only at its end, so both are tried in full
+        ("enum(", "'a' ,", ";)"),
+        ("enum(", "a ", ".)"),
+        ("enum(", "'", ";)"),
+        ("enum(", " ", ".)"),
+        ("enum(", " ", ")x"),
     ],
-    ids=["quotes", "quoted levels", "words and commas", "words and spaces", "spaces"],
+    ids=[
+        "quotes",
+        "quoted levels",
+        "words and commas",
+        "words and spaces",
+        "spaces",
+        "quoted levels then neither",
+        "words then neither",
+        "quotes then neither",
+        "spaces then neither",
+        "spaces then text",
+    ],
 )
 def test_the_pattern_refuses_long_hostile_input_in_linear_time(head, unit, tail):
     # Each probe grows sixteen-fold and the cost of refusing it must stay near linear.

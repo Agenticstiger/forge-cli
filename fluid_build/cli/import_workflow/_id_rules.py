@@ -5,7 +5,7 @@
 declares.
 
 Airflow takes letters and digits (of any script), ``_``, ``.`` and ``-`` in a DAG id and a task id
-(250 characters at most). The preview schemas take the ASCII part of that rule (ASCII letters of
+(250 characters at most, which the preview schemas leave to ``fluid validate`` to warn about). The preview schemas take the ASCII part of that rule (ASCII letters of
 either case, digits, ``_``, ``.`` and ``-``); the released ones up to 0.7.6 take lower case only.
 The importer asks the schema of the ``fluidVersion`` it writes, through the validator every
 command uses, so an id is recorded exactly as Airflow spells it when that schema takes it, and
@@ -46,7 +46,7 @@ class IdRules:
         """The characters an id may hold, as the report says it."""
         if self.lower_case_only:
             return "lower case letters, digits, '_', '.' and '-'"
-        return "letters, digits, '_', '.' and '-' (at most 250 of them)"
+        return "letters, digits, '_', '.' and '-'"
 
 
 @lru_cache(maxsize=8)

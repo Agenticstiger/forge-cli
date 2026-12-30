@@ -4,7 +4,9 @@
 """A DAG id and a task id in the 0.7.7 preview follow the ASCII part of Airflow's rule for them.
 
 Airflow takes letters and digits (``\\w`` in Python is Unicode), underscore, dot and dash, at
-most 250 characters (``KEY_REGEX = ^[\\w.-]+$`` and ``validate_key``). The FLUID schema used to
+most 250 characters (``KEY_REGEX = ^[\\w.-]+$`` and ``validate_key``). The schema leaves the
+length to ``fluid validate``, which warns (``tests/test_schema_077_old_forms.py``), because
+0.7.6 has no length rule. The FLUID schema used to
 take lowercase only, so a DAG called ``Sales_Daily_V2`` could not be written down as it is
 spelled. The preview now takes the ASCII ids Airflow takes. Every id the lowercase rule took is
 still taken, and 0.7.6 (a released version) is unchanged.
@@ -97,6 +99,8 @@ ACCEPTED = [
     "A",
     "0",
     "x" * 250,
+    "x" * 251,
+    "x" * 1000,
 ]
 
 REFUSED = [
@@ -111,8 +115,6 @@ REFUSED = [
     "Sales_Daily\n",
     "sales$daily",
     "sales@daily",
-    "x" * 251,
-    "x" * 1000,
 ]
 
 
@@ -149,10 +151,10 @@ def test_the_class_is_ascii_not_unicode_word_characters(manager, non_ascii):
 
 
 @pytest.mark.parametrize("definition,field", _ID_FIELDS)
-def test_the_ids_carry_airflows_rule_and_length_limit(definition, field):
+def test_the_ids_carry_airflows_characters_and_no_length_limit(definition, field):
     declared = _id_schema("0.7.7", definition, field)
     assert declared["pattern"] == "^[A-Za-z0-9_.-]+(?![\\s\\S])"
-    assert declared["maxLength"] == 250
+    assert "maxLength" not in declared
     assert declared["minLength"] == 1
 
 
@@ -190,7 +192,6 @@ def test_stock_jsonschema_takes_and_refuses_the_ids_fluid_does(definition, field
     for value in REFUSED:
         assert not stock.is_valid(value), f"stock jsonschema took {value!r}"
     assert stock.is_valid("a.b-C_1") and not stock.is_valid("")
-    assert stock.is_valid("x" * 250) and not stock.is_valid("x" * 251)
 
 
 def test_everything_the_lowercase_rule_took_is_still_taken():
