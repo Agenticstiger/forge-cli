@@ -985,3 +985,241 @@ def test_init_with_nobody_to_describe_the_product_scaffolds_the_template(
     )
     assert init_mod._ai_mode(Namespace(name="demo", yes=True), logging.getLogger("t")) == 0
     assert scaffolded == ["customer-360"]
+
+
+# ---------------------------------------------------------------------------
+# The four facts that stay open
+# ---------------------------------------------------------------------------
+
+
+def test_open_questions_reads_only_the_leading_comment_lines() -> None:
+    text = (
+        "\n# Orders contract\n# Open: What is one row?\n\n#  note\n"
+        "# Open: Which currency is amount in?\n"
+        f"{VALID}# Open: too far down\n"
+    )
+    assert forge_ai.open_questions(text) == [
+        "What is one row?",
+        "Which currency is amount in?",
+    ]
+
+
+@pytest.mark.parametrize("start", ["---\n", "\ufeff", "\ufeff---\n", "\n---\n# a note\n"])
+def test_open_lines_after_a_document_start_are_read_and_mended(start: str) -> None:
+    text = start + "# Open: What is\u2028one: row?\n" + VALID
+    mended = forge_ai.mend_open_lines(text)
+    assert mended == start + "# Open: What is one: row?\n" + VALID
+    assert forge_ai.open_questions(mended) == ["What is one: row?"]
+
+
+def test_open_questions_is_bounded() -> None:
+    text = "".join(f"# Open: {n} {'x' * 400}\n" for n in range(12)) + VALID
+    found = forge_ai.open_questions(text)
+    assert len(found) == 8
+    assert [q.split()[0] for q in found] == [str(n) for n in range(8)]
+    assert all(len(q) > 400 for q in found)
+
+
+def test_open_questions_of_a_contract_without_any_is_empty() -> None:
+    assert forge_ai.open_questions(VALID) == []
+    assert forge_ai.open_questions("") == []
+
+
+def _one_call_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answer: str
+) -> str:
+    _stub_llm(monkeypatch, [f"```yaml\n{answer}```"])
+    monkeypatch.setattr(
+        forge_ai, "validate_contract", lambda path, workspace: forge_ai.ValidationOutcome(True)
+    )
+    assert forge_ai.one_call(forge_ai.build_request(_args()), _config(), args=_args()) == 0
+    return capsys.readouterr().out
+
+
+def test_one_call_shows_the_open_questions_and_keeps_them_in_the_file(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = "# Open: What is one row?\n# Open: Is [eur] net?\n" + VALID
+    out = _one_call_output(monkeypatch, capsys, answer)
+    assert out.index("Wrote ") < out.index("Open, for the owner to answer:")
+    assert out.index("What is one row?") < out.index("Is [eur] net?")
+    assert (workspace / "contract.fluid.yaml").read_text(encoding="utf-8") == answer
+
+
+def test_one_call_says_nothing_about_open_questions_when_there_are_none(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = _one_call_output(monkeypatch, capsys, VALID)
+    assert "Wrote " in out and "Open, for the owner" not in out
+
+
+def _headless_output(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], report: Dict[str, Any]
+) -> str:
+    _stub_agent(monkeypatch, stdout=json.dumps(report))
+    monkeypatch.setattr(
+        forge_ai, "validate_contract", lambda path, workspace: forge_ai.ValidationOutcome(True)
+    )
+    request = forge_ai.build_request(_args())
+    assert (
+        forge_ai.drive_headless("claude-code", request, _config("claude-code"), args=_args()) == 0
+    )
+    return capsys.readouterr().out
+
+
+def test_headless_shows_the_agents_final_message_without_escape_sequences(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = "Is [eur] net?\x1b]0;title\x07\r\n\x9b2JWhat is one row?"
+    out = _headless_output(monkeypatch, capsys, {"result": result})
+    assert out.index("passes `fluid validate`") < out.index("The agent reports:")
+    assert "Is [eur] net?" in out and "What is one row?" in out
+    assert not any(c in out for c in ("\x1b", "\x07", "\r", "\x9b"))
+
+
+def test_headless_masks_a_secret_that_the_cut_would_split(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = "ghp_" + "a1B2" * 9
+    # The last 4,000 characters would start 20 characters into the token: half of it
+    # matches no pattern.
+    out = _headless_output(monkeypatch, capsys, {"result": token + " " + "Q" * 3979})
+    assert out.count("Q") == 3979 and "ghp_" not in out and "a1B2" not in out
+
+
+def test_headless_masks_a_password_line_and_a_url_password(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret, in_url = "hunter" + "2-made-up", "s3cr" + "et-in-url"
+    message = f"pass{'word'}={secret}\npostgres://ana:{in_url}{'@'}db.example.com/orders"
+    out = _headless_output(monkeypatch, capsys, {"result": message})
+    assert "The agent reports:" in out and "db.example.com" in out
+    assert secret not in out and in_url not in out
+
+
+def test_headless_keeps_the_end_of_a_long_final_message(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    result = "BEGINNING " + "Q" * 5000 + " What is one row?"
+    out = _headless_output(monkeypatch, capsys, {"result": result})
+    assert f"(the first {len(result) - 4000} characters are left out)" in out
+    assert "What is one row?" in out and "BEGINNING" not in out
+    assert out.count("Q") == 4000 - len(" What is one row?")
+
+
+@pytest.mark.parametrize(
+    "report", [{}, {"result": ""}, {"result": "  \n"}, {"result": 7}, {"result": ["x"]}]
+)
+def test_headless_prints_no_report_without_a_text_result(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    report: Dict[str, Any],
+) -> None:
+    out = _headless_output(monkeypatch, capsys, report)
+    assert "passes `fluid validate`" in out and "The agent reports" not in out
+
+
+def test_the_prompts_name_the_four_facts(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    facts = ("what one row is", "special value means", "unit", "must not be added up")
+    asked: List[str] = []
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "x")
+    forge_ai._ask_intent(None)
+    shown = " ".join(capsys.readouterr().out.split())
+    request = forge_ai.build_request(_args(context=None))
+    interactive = forge_ai.agent_prompt(request, interactive=True)
+    one_call = forge_ai.user_prompt(request)
+    for text in (shown, interactive, one_call):
+        assert all(fact in text for fact in facts), text
+    assert "one ```yaml fenced block and nothing else" in one_call
+    assert "`# Open: <question>`" in one_call
+    headless = forge_ai.agent_prompt(request, interactive=False)
+    assert all(fact in headless for fact in facts), headless
+    assert "assume nothing" in headless and "ask in your final message" in headless
+
+
+def test_one_call_masks_a_secret_that_the_cut_of_a_question_would_split(
+    workspace: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = "ghp_" + "a1B2" * 9
+    answer = f"# Open: {'x' * 279} {token}\n{VALID}"
+    out = _one_call_output(monkeypatch, capsys, answer)
+    assert "Open, for the owner" in out and "ghp_" not in out and "a1B2" not in out
+
+
+@pytest.mark.parametrize("breaker", ["\r", "\x85", "\u2028", "\u2029"])
+def test_one_call_keeps_an_open_line_one_comment(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    breaker: str,
+) -> None:
+    import yaml
+
+    answer = f"# Open: What is one row?{breaker}id: something.else\n{VALID}"
+    out = _one_call_output(monkeypatch, capsys, answer)
+    written = (workspace / "contract.fluid.yaml").read_bytes().decode("utf-8")
+    assert written == f"# Open: What is one row? id: something.else\n{VALID}"
+    assert yaml.safe_load(written) == yaml.safe_load(VALID)
+    assert "- What is one row? id: something.else" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        VALID,
+        "# Orders\n" + VALID,
+        VALID.replace("\n", "\r\n"),
+        VALID + 'description: "a\u2028b"\n# Open: too\u2028far down\n',
+        "# Open: One row?\r\n" + VALID.replace("\n", "\r\n"),
+        "# Open:  " + "x" * 400 + "\n" + VALID,
+    ],
+)
+def test_mending_the_open_lines_leaves_the_rest_byte_for_byte(text: str) -> None:
+    assert forge_ai.mend_open_lines(text) == text
+
+
+@pytest.mark.parametrize("path", ["headless", "one_call"])
+def test_agent_run_keeps_stdout_json_and_puts_the_questions_on_stderr(
+    workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    path: str,
+) -> None:
+    import argparse
+    import logging
+
+    import fluid_build.cli.forge as forge_cli
+    import fluid_build.llm.coding_agent as ca
+    import fluid_build.llm.providers as providers
+
+    provider = "claude-code" if path == "headless" else "anthropic"
+    monkeypatch.setattr(providers, "preflight_llm_provider", lambda a: None)
+    monkeypatch.setattr(providers, "resolve_llm_config", lambda a: _config(provider))
+    monkeypatch.setattr(
+        forge_ai, "validate_contract", lambda path, workspace: forge_ai.ValidationOutcome(True)
+    )
+    monkeypatch.setattr(forge_cli, "_write_forge_receipt", lambda **k: None)
+    if path == "headless":
+        _stub_agent(monkeypatch)
+
+        def run_agent(argv: List[str], **_: Any):
+            (workspace / "product" / "contract.fluid.yaml").write_text(VALID, encoding="utf-8")
+            return 0, json.dumps({"result": "What is one row?"}), ""
+
+        monkeypatch.setattr(ca, "_run_agent", run_agent)
+    else:
+        _stub_llm(monkeypatch, [f"```yaml\n# Open: What is one row?\n{VALID}```"])
+    parser = argparse.ArgumentParser()
+    forge_cli.register(parser.add_subparsers())
+    args = parser.parse_args(
+        ["forge", "--agent", "--llm-provider", provider, "--context", "Orders.", "-d", "product"]
+    )
+    assert forge_cli.run(args, logging.getLogger("test")) == 0
+    captured = capsys.readouterr()
+    events = [json.loads(line) for line in captured.out.splitlines()]
+    assert events[0]["event"] == "forge.start" and events[-1]["event"] == "forge.done"
+    assert events[-1]["exit_code"] == 0
+    assert "What is one row?" in captured.err

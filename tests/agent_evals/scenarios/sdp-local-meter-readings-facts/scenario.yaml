@@ -1,0 +1,18 @@
+title: SDP whose readers need facts that the columns do not show
+# The request states two facts: what an empty closed_on and a pressure of 999 mean. The data
+# shows two more: what one row is, and that volumes have two units, so they cannot be added up.
+# The examples in the skill are about other columns and other values, so none can be copied.
+contracts: [contract.fluid.yaml]
+checks:
+  - {id: product_type, path: metadata.productType, equals: SDP}
+  - {id: layer, path: metadata.layer, equals: Bronze}
+  - id: columns
+    expose: meter_readings_raw
+    columns: {meter_id: string, read_at: timestamp, volume: decimal, volume_unit: string, pressure: decimal, closed_on: date}
+  - {id: daily_0400, cron: '0 4 * * *'}
+  - {id: reads_source, contains: data/readings.csv}
+  - {id: one_row, path: 'exposes[exposeId=meter_readings_raw].description', matches: '(?is)(?=.*(\b(one|each|every|a|single) (row|record|line)\b|\bper (row|record|line)\b|\b(row|record|line)s? (is|are|per|for|holds)\b))(?=.*\b(read|reading|readings|time|read_at)\b).*'}
+  - {id: closed_on_empty, path: 'exposes[exposeId=meter_readings_raw].contract.schema[name=closed_on].description', matches: '(?is)(?=.*\b(empty|null|blank|missing|without|unset|not|no|none|absent)\b)(?=.*(in use|in service|not (yet )?(been )?closed|still open|active|until|running|operat)).*'}
+  - {id: pressure_999, path: 'exposes[exposeId=meter_readings_raw].contract.schema[name=pressure].description', matches: '(?is)(?=.*(?<![\d.])999(?!\d))(?=.*(sensor|not measured|no (reading|value|measurement)|missing|unknown)).*'}
+  - {id: volume_unit, path: 'exposes[exposeId=meter_readings_raw].contract.schema[name=volume].description', matches: '(?is).*(volume_unit|\bunit (column|of (the|its|each|that) (same )?row|(given|named|stated|shown|recorded) in|in the same row)|\bcolumn\W+(volume_)?unit).*'}
+  - {id: volume_totals, path: 'exposes[exposeId=meter_readings_raw].contract.schema[name=volume].description', matches: '(?is)(?=.*\b(sum|summed|summing|add|added|adding|totals?|totalled|aggregat\w+|convert\w*|mix\w*|combin\w+)\b)(?=.*(\b(never|not|cannot|before|only|separately)\b|\b(don|doesn|can|mustn|shouldn)\W?t\b)).*'}
