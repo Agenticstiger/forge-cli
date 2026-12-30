@@ -11,9 +11,8 @@ the finished versions around it. Nothing else in the package compares versions b
 from __future__ import annotations
 
 import ast
-import copy
 import json
-import logging
+import operator
 import re
 from pathlib import Path
 from typing import Iterator, List, Tuple
@@ -47,9 +46,10 @@ class TestTheOrder:
         assert sorted(reversed(ordered), key=versions.order_key) == ordered
         parsed = [SchemaVersion.parse(v) for v in ordered]
         assert sorted(reversed(parsed)) == parsed
+        asked = (operator.lt, operator.le, operator.ne, operator.gt, operator.ge, operator.eq)
         for before, after in zip(parsed, parsed[1:], strict=False):
-            assert before < after and before <= after and after > before and after >= before
-            assert before != after
+            answers = [ask(before, after) for ask in asked]
+            assert answers == [True, True, True, False, False, False]
 
     def test_a_constraint_asks_the_same_order(self) -> None:
         assert not VersionConstraint.parse(">=0.8.0").matches(SchemaVersion.parse(PREVIEW))

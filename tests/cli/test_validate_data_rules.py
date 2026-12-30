@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 import fluid_build.cli as cli_mod
+from fluid_build._schema_versions import schema_label
 from fluid_build.cli.validate import run as validate_run
 
 pytestmark = pytest.mark.unit
@@ -186,7 +187,8 @@ def test_076_is_told_to_declare_077(workspace: Path, capsys) -> None:
     doc = _json(contract, capsys)
     assert doc["valid"] is False
     joined = " ".join(doc["errors"])
-    assert "'invariants' (rules about valid data) is a field of the 0.7.7 preview schema" in joined
+    field = "'invariants' (rules about valid data) is a field"
+    assert f"{field} of the {schema_label('0.7.7')} schema" in joined
     assert not _data_rule_issues(doc)  # the lint leaves 0.7.6 to the schema
 
 

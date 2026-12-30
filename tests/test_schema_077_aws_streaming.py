@@ -112,9 +112,10 @@ class TestFixture:
         assert column == "timestamp_ltz"
         assert set(contract["packaging"]["containers"]) == set(PREVIEW_CONTAINER_KINDS)
 
-    def test_077_stays_a_preview_and_076_the_default(self):
-        assert "0.7.7" in FluidSchemaManager.PREVIEW_VERSIONS
-        assert FluidSchemaManager.latest_bundled_version() == "0.7.6"
+    def test_077_is_not_the_default_while_it_is_a_preview(self):
+        is_preview = "0.7.7" in FluidSchemaManager.PREVIEW_VERSIONS
+        default = FluidSchemaManager.latest_bundled_version()
+        assert default == ("0.7.6" if is_preview else "0.7.7")
 
     @pytest.mark.parametrize("version", ["0.7.5", "0.7.6"])
     def test_stable_schemas_carry_none_of_it(self, version):

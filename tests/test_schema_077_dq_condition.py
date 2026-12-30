@@ -16,6 +16,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build._schema_versions import schema_label
 from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = pytest.mark.unit
@@ -371,7 +372,7 @@ def test_a_0_7_6_contract_that_uses_the_fields_is_told_to_declare_0_7_7(
     result = _validate(manager, contract, "0.7.6")
     assert not result.is_valid
     joined = _messages(result)
-    assert "0.7.7 preview" in joined, joined
+    assert f"{schema_label('0.7.7')} schema" in joined, joined
 
 
 def test_the_new_fields_are_listed_as_preview_fields_of_dq_rules() -> None:

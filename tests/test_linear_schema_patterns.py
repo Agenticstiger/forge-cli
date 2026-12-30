@@ -107,6 +107,7 @@ _SHIPPED = {
     **{f"fluid-schema-0.7.{minor}.json": RELEASED_COLUMN_TYPE for minor in range(1, 7)},
     "fluid-authoring-schema-0.7.6.json": RELEASED_COLUMN_TYPE,
     "fluid-schema-0.7.7.json": BUNDLED_077_COLUMN_TYPE,
+    "fluid-authoring-schema-0.7.7.json": BUNDLED_077_COLUMN_TYPE,
 }
 
 #: Every column type pattern a validator may be handed: the bundled ones, and the 0.7.7

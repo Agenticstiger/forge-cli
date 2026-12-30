@@ -483,12 +483,16 @@ def test_only_the_values_of_a_mapping_are_filled_in(monkeypatch: pytest.MonkeyPa
     assert found == {"{{ env.SHELF }}": ["fern"]}
 
 
+@pytest.mark.parametrize("previews", [{"0.7.7"}, set()], ids=["0.7.6", "0.7.7"])
 @pytest.mark.parametrize("tool", ["meltano", "singer", "airbyte"])
 def test_the_reference_in_place_of_a_credential_is_in_the_written_contract(
-    tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tool: str, previews: set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from fluid_build import _schema_versions
     from fluid_build.build_runners.airbyte import runner
     from fluid_build.cli import main
+
+    monkeypatch.setattr(_schema_versions, "PREVIEW_VERSIONS", frozenset(previews))
 
     settings = {"host": "db.library.example", "password": "x"}  # pragma: allowlist secret
     source, flags = "tap-library.json", []
@@ -514,7 +518,10 @@ def test_the_reference_in_place_of_a_credential_is_in_the_written_contract(
 
     contract = yaml.safe_load((tmp_path / "library.fluid.yaml").read_text(encoding="utf-8"))
     connection = contract["builds"][0]["properties"]["source"]["connection"]
-    assert connection == {"host": "db.library.example", "password": "{{ env.PASSWORD }}"}
+    as_written = {"password": "{{ env.PASSWORD }}"}  # pragma: allowlist secret (a name)
+    by_reference = {"secretRef": "env://PASSWORD"}  # pragma: allowlist secret (a name)
+    reference = as_written if previews else by_reference
+    assert connection == {"host": "db.library.example", **reference}
 
 
 def test_the_cleaning_of_a_dbt_description_joins_no_new_placeholder() -> None:

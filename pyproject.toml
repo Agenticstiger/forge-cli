@@ -776,6 +776,8 @@ fluid_build = [
   "py.typed",
   "build-manifest.yaml",
   "features.yaml",
+  # The experimental parts of a schema version (``fluid validate`` notes them).
+  "experimental_parts.json",
   # ``cli/llm_models.json`` is the provider/tier catalog that
   # ``forge_copilot_llm_providers`` loads at runtime; without this glob the
   # file silently drops from the wheel and any fresh ``pip install`` of the

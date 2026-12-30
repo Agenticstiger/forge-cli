@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Mapping
 
 import pytest
 
+from fluid_build import _schema_versions
 from fluid_build.cli.import_workflow import _proposal
 from fluid_build.cli.import_workflow._id_rules import id_rules
 from fluid_build.cli.import_workflow.airflow import AirflowImporter
@@ -28,6 +29,14 @@ from airflow.operators.empty import EmptyOperator
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 """
 CONVENTIONS = 'script_roots:\n  "s3://acme-code/jobs/": jobs\nowners:\n  retail: {team: retail}\n'
+
+
+@pytest.fixture(autouse=True)
+def _a_proposal_declares_a_lower_case_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These cases are about a schema that takes lower case only. With 0.7.7 as the default they
+    run with it as a preview again; what 0.7.7 records is in ``test_airflow_exact_ids.py``."""
+    for owner in (FluidSchemaManager, _schema_versions):
+        monkeypatch.setattr(owner, "PREVIEW_VERSIONS", frozenset({"0.7.7"}))
 
 
 def _job(table: str) -> str:

@@ -281,6 +281,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_NOT_ACTED_ON` | Upgrade data-product-forge to a version that knows what the message names. Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_SEMANTIC_VIEW` | Change the semantics field the message names, so that the table gets its Snowflake semantic view, or leave it: the table is built without one. | cli/validate.html |
 | `ERR_CONTRACT_COMPUTE_CLASS` | Name a compute class that fluid.compute.yaml (at the workspace root) defines and maps to a warehouse in each environment, or remove computeClass. | cli/validate.html |
+| `ERR_CONTRACT_EXPERIMENTAL_PART` | Nothing is wrong: the part works in the version the contract names. Before you move the contract to a later version, read what changed for that part. | cli/validate.html |
 | `ERR_CONTRACT_SHARED_TABLE_RESTRICTIONS` | Restrict the column in every expose of the table, or bind the expose that stays open to a view without it. | cli/validate.html |
 | `ERR_CONTRACT_VECTOR_BINDING` | Fix the pgvector binding field the message names (binding.vectorConfig and the columns it reads). | cli/validate.html |
 | `ERR_CONTRACT_CONTINUOUS_TRIGGER` | Give a batch build a schedule trigger (type: schedule and a cron), or use an engine that runs continuously. | cli/validate.html |

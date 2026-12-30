@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 import yaml
 
+from fluid_build._schema_versions import schema_label
 from fluid_build.providers.datamesh_manager._contract_builders import (
     _build_data_contract_dcs,
     _build_data_contract_odcs,
@@ -124,8 +125,7 @@ class TestSchema:
         result = _validate(manager, _library(fluid_version="0.7.6"))
         text = " ".join(_messages(result))
         assert "'version'" in text
-        assert "0.7.7" in text
-        assert "preview" in text
+        assert f"{schema_label('0.7.7')} schema" in text
 
 
 def manager_schema() -> Dict[str, Any]:

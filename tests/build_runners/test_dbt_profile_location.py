@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterator
 import pytest
 
 from fluid_build.build_runners.dbt import runner
+from fluid_build.build_runners.dbt._profile_hosts import DbtProfileHostError
 from fluid_build.build_runners.dbt.profiles import DbtProfileError, resolve_dbt_profiles_dir
 from fluid_build.credentials.protected_env import is_protected_env_key
 
@@ -335,14 +336,13 @@ def test_an_unreadable_embedded_profile_directory_raises_no_traceback(tmp_path: 
     locked.mkdir(parents=True)
     locked.chmod(0)
     try:
-        found, temp = resolve_dbt_profiles_dir(
-            {"id": "garden_beds"}, project, {}, contract_dir=project
-        )
+        with pytest.raises(DbtProfileHostError) as refused:
+            resolve_dbt_profiles_dir({"id": "garden_beds"}, project, {}, contract_dir=project)
     finally:
         locked.chmod(0o700)
 
-    # dbt is pointed at it and reports what it cannot read
-    assert (found, temp) == (locked, None)
+    # that directory is the one dbt would use, so forge says it cannot read its profile
+    assert "forge cannot read profiles.yml" in refused.value.what
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
@@ -365,14 +365,13 @@ def test_an_unreadable_embedded_profile_directory_counts_when_exists_cannot_tell
     locked.mkdir(parents=True)
     locked.chmod(0)
     try:
-        found, temp = resolve_dbt_profiles_dir(
-            {"id": "garden_beds"}, project, {}, contract_dir=project
-        )
+        with pytest.raises(DbtProfileHostError) as refused:
+            resolve_dbt_profiles_dir({"id": "garden_beds"}, project, {}, contract_dir=project)
     finally:
         locked.chmod(0o700)
 
-    # still pointed at it, not at a profile forge writes
-    assert (found, temp) == (locked, None)
+    # still that directory, not a profile forge writes
+    assert "forge cannot read profiles.yml" in refused.value.what
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anything")
@@ -384,13 +383,14 @@ def test_an_unreadable_profiles_dir_inside_the_project_raises_no_traceback(
     locked.mkdir()
     locked.chmod(0)
     try:
-        found, _ = resolve_dbt_profiles_dir(
-            _build(profiles_dir="profiles"), project, {}, contract_dir=project
-        )
+        with pytest.raises(DbtProfileHostError) as refused:
+            resolve_dbt_profiles_dir(
+                _build(profiles_dir="profiles"), project, {}, contract_dir=project
+            )
     finally:
         locked.chmod(0o700)
 
-    assert found == locked.resolve()
+    assert "forge cannot read profiles.yml" in refused.value.what
 
 
 @pytest.mark.parametrize("embedded", ["config/dbt/profiles.yml", "profiles.yml"])

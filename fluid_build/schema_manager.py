@@ -120,11 +120,12 @@ def format_schema_error(error: Any) -> str:
         and "builds" in path
         and str(error.instance).strip().lower() == "lakeflow"
     ):
-        # The engine of the 0.7.7 preview: an older schema's message would only say that
+        # The engine new in 0.7.7: an older schema's message would only say that
         # 'lakeflow' is not valid under any of its engines.
         return (
-            "'lakeflow' (a Databricks Lakeflow Declarative Pipeline) is an engine of the 0.7.7 "
-            "preview schema: set the contract's fluidVersion to 0.7.7 to use it"
+            "'lakeflow' (a Databricks Lakeflow Declarative Pipeline) is an engine of the "
+            f"{_schema_versions.schema_label('0.7.7')} schema: set the contract's fluidVersion "
+            "to 0.7.7 to use it"
         )
     form_message = _invariant_form_message(error, path)
     if form_message:
@@ -238,10 +239,11 @@ def _preview_field_hint(error: Any, path: List[Any]) -> Optional[str]:
 
 
 def _preview_text(hints: List[str]) -> str:
-    """The one sentence that names 0.7.7 preview fields and says to declare 0.7.7."""
+    """The one sentence that names fields new in 0.7.7 and says to declare 0.7.7."""
     return (
         f"{' and '.join(hints)} {'is a field' if len(hints) == 1 else 'are fields'} of the "
-        "0.7.7 preview schema: set the contract's fluidVersion to 0.7.7 to use it"
+        f"{_schema_versions.schema_label('0.7.7')} schema: set the contract's fluidVersion to "
+        "0.7.7 to use it"
     )
 
 
@@ -768,6 +770,9 @@ class ValidationResult:
     #: otherwise). What its ``issues[]`` entry in ``fluid validate --format json`` carries
     #: (``fluid_build._validation_issues``). The messages stay plain strings.
     issue_meta: Dict[str, Tuple[str, str, str]] = field(default_factory=dict)
+    #: Per note about parts of the contract: the parts, the ``parts`` of its ``issues[]``
+    #: entry, each with its ``name``, ``place``, ``pointer`` and ``further_places``.
+    note_parts: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
 
     def _tag(
         self, message: str, event: Optional[str], pointer: Optional[str], fix: Optional[str]
@@ -807,10 +812,13 @@ class ValidationResult:
         event: Optional[str] = None,
         pointer: Optional[str] = None,
         fix: Optional[str] = None,
+        parts: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         """Add a note: shown with the result, never counted by ``--strict``."""
         self.notes.append(note)
         self._tag(note, event, pointer, fix)
+        if parts is not None:
+            self.note_parts[note] = parts
 
     def get_summary(self) -> str:
         """Get a human-readable summary."""

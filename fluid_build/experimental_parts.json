@@ -1,0 +1,181 @@
+{
+  "$comment": [
+    "The parts of a schema version that are experimental: they work, and the promise that later versions accept them does not cover them.",
+    "members are JSON Pointers (RFC 6901) to a member in the bundled schema of the version: a contract that has the member uses the part. values are pointers to an enum, with the values that belong to the part.",
+    "canChangeIn is the first version in which a part can change or move.",
+    "fluid validate gives one note for each part a contract uses. Names and pointers can still change: change them here, not in code."
+  ],
+  "0.7.7": {
+    "canChangeIn": "0.8.0",
+    "parts": [
+      {
+        "name": "Spark builds",
+        "why": "How the reference implementation runs Spark.",
+        "members": [
+          "/$defs/embeddedLogicPattern/properties/package",
+          "/$defs/embeddedLogicPattern/properties/parameters/properties/spark"
+        ]
+      },
+      {
+        "name": "Streams and mappings",
+        "why": "How the reference implementation reads Kafka and writes the rows.",
+        "members": [
+          "/$defs/embeddedLogicPattern/properties/stream",
+          "/$defs/embeddedLogicPattern/properties/mapping"
+        ]
+      },
+      {
+        "name": "Kafka topics and registries",
+        "why": "How the reference implementation creates a topic, registers its schema and numbers its Protobuf fields.",
+        "members": [
+          "/$defs/binding/allOf/2/then/properties/properties/properties/topic",
+          "/$defs/binding/properties/properties/properties/registry",
+          "/$defs/column/properties/protobuf"
+        ]
+      },
+      {
+        "name": "Changes in an acquisition sink",
+        "why": "What one connector does with a change event.",
+        "members": [
+          "/$defs/acquisitionSink/properties/changes"
+        ]
+      },
+      {
+        "name": "Upkeep of Iceberg tables",
+        "why": "Jobs that the reference implementation schedules.",
+        "members": [
+          "/$defs/expose/properties/iceberg/properties/maintenance"
+        ]
+      },
+      {
+        "name": "Airflow scheduling",
+        "why": "Settings of one scheduler.",
+        "members": [
+          "/$defs/airflowOrchestration/properties/poolPerOutputTable",
+          "/$defs/airflowOrchestration/properties/taskRunner"
+        ]
+      },
+      {
+        "name": "Compute classes",
+        "why": "A name from a file that only the reference implementation reads.",
+        "members": [
+          "/$defs/runtime/properties/resources/properties/computeClass"
+        ]
+      },
+      {
+        "name": "Alerts",
+        "why": "Alerts from the schedules that the reference implementation writes.",
+        "members": [
+          "/properties/alerts"
+        ]
+      },
+      {
+        "name": "Rules about valid data",
+        "why": "They need FLUID SQL/1, an expression language that this specification does not define yet.",
+        "members": [
+          "/$defs/exposeContract/properties/invariants",
+          "/$defs/dqRule/properties/check",
+          "/$defs/dqRule/properties/when",
+          "/$defs/dqRule/properties/group"
+        ],
+        "values": {
+          "/$defs/dqRule/properties/type": [
+            "condition"
+          ]
+        }
+      },
+      {
+        "name": "Lifecycle of an entity",
+        "why": "New, and only read together with the rules about valid data.",
+        "members": [
+          "/$defs/semanticModel/properties/entities/items/properties/lifecycle"
+        ]
+      },
+      {
+        "name": "Least number of children",
+        "why": "New, and a check on the data: it does not change how two outputs are joined.",
+        "members": [
+          "/$defs/semanticRelationship/properties/minChildren"
+        ]
+      },
+      {
+        "name": "Data profiles",
+        "why": "New, with one implementation.",
+        "members": [
+          "/$defs/expose/properties/profile"
+        ],
+        "values": {
+          "/$defs/expose/properties/kind": [
+            "data_profile"
+          ]
+        }
+      },
+      {
+        "name": "Privacy of releases",
+        "why": "New, with one implementation. The numbers and names are those of the reference implementation.",
+        "members": [
+          "/properties/privacy",
+          "/$defs/exposePolicy/properties/privacy/properties/contributorKey",
+          "/$defs/exposePolicy/properties/privacy/properties/sensitiveSums",
+          "/$defs/exposePolicy/properties/privacy/properties/perturbation",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/family",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/minPercent",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/maxPercent",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/minDays",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/maxDays",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/secretEnv",
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/params/properties/secretKeyring"
+        ],
+        "values": {
+          "/$defs/exposePolicy/properties/privacy/properties/masking/items/properties/strategy": [
+            "scale",
+            "shift",
+            "permute"
+          ]
+        }
+      },
+      {
+        "name": "Identifier formats",
+        "why": "New, with one implementation, and with a small language of its own for the masks.",
+        "members": [
+          "/$defs/column/properties/identifierFormat"
+        ]
+      },
+      {
+        "name": "Placeholder values",
+        "why": "New, with one implementation. They change what its checks count.",
+        "members": [
+          "/$defs/column/properties/placeholders"
+        ]
+      },
+      {
+        "name": "Shared attributes",
+        "why": "New, with one implementation. The rule needs the relationships of the whole contract.",
+        "members": [
+          "/$defs/column/properties/sharedAttribute"
+        ]
+      },
+      {
+        "name": "Producers outside the product",
+        "why": "New, with one kind and one implementation, which uses it for Kafka topics.",
+        "members": [
+          "/$defs/expose/properties/producer"
+        ]
+      },
+      {
+        "name": "Audience of a consumer",
+        "why": "New, and only read together with the privacy of releases.",
+        "members": [
+          "/$defs/consumerRef/properties/audience"
+        ]
+      },
+      {
+        "name": "Clearance of a consumer",
+        "why": "New, with one implementation. The levels are those of the reference implementation.",
+        "members": [
+          "/$defs/consumerRef/properties/clearance"
+        ]
+      }
+    ]
+  }
+}

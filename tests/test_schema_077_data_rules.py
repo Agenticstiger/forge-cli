@@ -21,6 +21,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build._schema_versions import schema_label
 from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = pytest.mark.unit
@@ -268,7 +269,8 @@ class TestPreviewGate:
         result = _validate(manager, _contract("0.7.6"), "0.7.6")
         joined = " | ".join(_messages(result))
         assert (
-            "'invariants' (rules about valid data) is a field of the 0.7.7 preview schema" in joined
+            "'invariants' (rules about valid data) is a field of the "
+            f"{schema_label('0.7.7')} schema" in joined
         )
         assert "'identifierFormat' (the column's identifier formats)" in joined
         assert "'sharedAttribute' (an attribute shared across exposes)" in joined
@@ -284,9 +286,10 @@ class TestPreviewGate:
             result = _validate(manager, _without_new_fields(version), version)
             assert result.is_valid, (version, _messages(result))
 
-    def test_077_is_still_a_preview_and_not_the_default(self):
-        assert "0.7.7" in FluidSchemaManager.PREVIEW_VERSIONS
-        assert FluidSchemaManager.latest_bundled_version() != "0.7.7"
+    def test_077_is_not_the_default_while_it_is_a_preview(self):
+        is_preview = "0.7.7" in FluidSchemaManager.PREVIEW_VERSIONS
+        default = FluidSchemaManager.latest_bundled_version()
+        assert default == ("0.7.6" if is_preview else "0.7.7")
 
     def test_076_is_untouched(self, manager):
         defs = manager._bundled_schemas["0.7.6"]["$defs"]

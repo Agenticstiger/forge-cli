@@ -4,8 +4,8 @@
 """Tests for bundled marketplace blueprints (``fluid market --blueprints``).
 
 Pins three things:
-  * every bundled blueprint renders a contract that passes the *real* 0.7.4
-    JSON-schema validator,
+  * every bundled blueprint renders a contract that passes the *real* JSON-schema
+    validator of the default version,
   * the registry is optional — bundled blueprints are listed and instantiated
     fully offline (no HTTP), and
   * user-supplied parameters cannot inject YAML structure or be evaluated as a
@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from fluid_build._schema_versions import latest_bundled_version
 from fluid_build.cli import marketplace as marketplace_module
 from fluid_build.cli._market_bundled_blueprints import (
     BUNDLED_BLUEPRINTS,
@@ -33,7 +34,7 @@ def _logger() -> logging.Logger:
     return logging.getLogger("test.bundled_blueprints")
 
 
-def _assert_valid_074(contract: dict) -> None:
+def _assert_valid(contract: dict) -> None:
     """Validate a rendered contract against the bundled JSON schema (offline)."""
     from fluid_build.schema_manager import FluidSchemaManager
 
@@ -83,14 +84,14 @@ def test_returned_blueprints_are_deep_copies():
     assert fresh["labels"]["maturity"] == "stable"
 
 
-# ── rendering: every blueprint produces a valid 0.7.4 contract ───────────
+# ── rendering: every blueprint produces a valid contract ─────────────────
 
 
 @pytest.mark.parametrize("bp", BUNDLED_BLUEPRINTS, ids=lambda b: b["id"])
-def test_render_produces_valid_074_contract(bp):
+def test_render_produces_a_valid_contract_of_the_default_version(bp):
     contract = render_bundled_contract(bp, {"product_name": "My Product"})
-    assert contract["fluidVersion"] == "0.7.4"
-    _assert_valid_074(contract)
+    assert contract["fluidVersion"] == latest_bundled_version()
+    _assert_valid(contract)
 
 
 def test_render_applies_defaults_when_params_omitted():
@@ -101,7 +102,7 @@ def test_render_applies_defaults_when_params_omitted():
     assert owner["team"] == "data-platform"
     assert "email" not in owner  # a blank email is left out, never a stand-in
     assert contract["domain"] == "example"
-    _assert_valid_074(contract)
+    _assert_valid(contract)
 
 
 def test_render_derives_slugified_id_from_params():
@@ -111,7 +112,7 @@ def test_render_derives_slugified_id_from_params():
     )
     # domain_slug.name_slug, both slugified to the FLUID-safe charset.
     assert contract["id"] == "growth-team.customer-signups"
-    _assert_valid_074(contract)
+    _assert_valid(contract)
 
 
 def test_render_enforces_required_param():
@@ -135,7 +136,7 @@ def test_free_text_param_cannot_inject_yaml_keys(field):
     assert "injected_top_level" not in contract
     # Core structure is intact (the payload tried to clobber `builds`).
     assert isinstance(contract["builds"], list) and contract["builds"]
-    _assert_valid_074(contract)
+    _assert_valid(contract)
 
 
 def test_param_value_is_not_evaluated_as_template():
@@ -150,7 +151,7 @@ def test_quotes_and_unicode_in_name_round_trip():
     bp = get_bundled_blueprint("fluid.starter")
     contract = render_bundled_contract(bp, {"product_name": 'Acme "Pro" <Sales> & Co'})
     assert contract["name"] == 'Acme "Pro" <Sales> & Co'
-    _assert_valid_074(contract)
+    _assert_valid(contract)
 
 
 # ── marketplace wiring: registry is optional (offline serving) ────────────
@@ -205,7 +206,7 @@ def test_instantiate_bundled_offline_writes_valid_contract(tmp_path):
     mock_new_client.assert_not_called()
     written = json.loads(out.read_text())
     assert written["id"] == "ops.offline-product"
-    _assert_valid_074(written)
+    _assert_valid(written)
 
 
 def test_run_resolves_bundled_id_without_touching_registry(tmp_path):

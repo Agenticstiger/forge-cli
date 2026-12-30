@@ -13,7 +13,7 @@ import yaml
 
 from fluid_build.util.source_names import usable_names
 
-from ._settings import connection_settings
+from ._settings import as_id, connection_settings
 from .registry import Importer, ImportReport
 
 
@@ -43,7 +43,9 @@ class MeltanoImporter(Importer):
 
         # Take the first extractor as the source.
         extractor = extractors[0]
-        tap_name = extractor.get("name", "tap-unknown")
+        tap_name = extractor.get("name")
+        if not isinstance(tap_name, str):  # no name, or ``name: 7``
+            tap_name = "tap-unknown"
         tap_kind = tap_name.replace("tap-", "")
         config = extractor.get("config", {}) or {}
         report.mapped_one_to_one.append(f"extractor.{tap_name}")
@@ -52,12 +54,14 @@ class MeltanoImporter(Importer):
         if loaders:
             report.mapped_one_to_one.append(f"loader.{loaders[0].get('name', 'unknown')}")
 
-        product_id = f"bronze.{(meltano.get('default_environment') or 'imported')}_{tap_kind}"
+        environment = meltano.get("default_environment") or "imported"
+        product_id = as_id(f"bronze.{environment}_{tap_kind}")
         # The newest stable bundled schema, never a literal: one goes stale every release.
         from fluid_build._schema_versions import latest_bundled_version
 
+        version = latest_bundled_version()
         contract = {
-            "fluidVersion": latest_bundled_version(),
+            "fluidVersion": version,
             "kind": "DataProduct",
             "id": product_id,
             "name": f"Imported from Meltano: {tap_name}",
@@ -70,14 +74,14 @@ class MeltanoImporter(Importer):
             },
             "builds": [
                 {
-                    "id": f"ingest_{tap_kind}",
+                    "id": as_id(f"ingest_{tap_kind}"),
                     "pattern": "acquisition",
                     "engine": "meltano",
                     "capabilities": ["full_refresh"],
                     "properties": {
                         "source": {
                             "kind": tap_kind,
-                            "connection": connection_settings(config, report),
+                            "connection": connection_settings(config, report, version=version),
                             "mode": "full_refresh",
                             "streams": usable_names(
                                 "stream", _streams_from_select(extractor), report.unsupported.append
@@ -111,6 +115,8 @@ def _streams_from_select(extractor: Dict[str, Any]) -> List[str]:
     select = extractor.get("select") or []
     streams: List[str] = []
     for entry in select:
+        if not isinstance(entry, str):
+            continue
         # Meltano select pattern: <tap>.<entity>.<column>; we keep the entity.
         parts = entry.split(".")
         if len(parts) >= 2:

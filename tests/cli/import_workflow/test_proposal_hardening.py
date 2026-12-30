@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 
 import pytest
 
+from fluid_build import _schema_versions
 from fluid_build.cli.import_workflow import _scan
 from fluid_build.cli.import_workflow._conventions import Conventions
 from fluid_build.cli.import_workflow._proposal import (
@@ -311,6 +312,10 @@ def test_a_read_that_gets_the_products_own_id_is_not_listed_as_its_dependency(
 def test_a_dag_id_that_does_not_match_is_recorded_and_said_once_for_all_its_jobs(
     tmp_path, monkeypatch
 ):
+    # A schema that takes lower case only: 0.7.7, which takes capitals, is a preview here
+    # whichever side of the line the package is on.
+    for owner in (FluidSchemaManager, _schema_versions):
+        monkeypatch.setattr(owner, "PREVIEW_VERSIONS", frozenset({"0.7.7"}))
     monkeypatch.chdir(tmp_path)
     write(
         tmp_path,

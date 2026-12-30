@@ -33,6 +33,7 @@ import yaml
 
 from fluid_build.cli import _preflight as pf
 from fluid_build.cli import build_parser
+from fluid_build.schema_manager import FluidSchemaManager
 
 pytestmark = [pytest.mark.unit]
 
@@ -379,6 +380,10 @@ def test_json_report_matches_the_golden_file():
     report = _normalised(
         _report(operation="apply", probe=FakeProbe(dists={"google-cloud-bigquery": "3.25.0"}))
     )
+    # Whether 0.7.7 is a preview is the line's to say; the golden file has it as one.
+    revision = report["schema_revision"]
+    assert revision["preview"] is (revision["resolved"] in FluidSchemaManager.PREVIEW_VERSIONS)
+    revision["preview"] = True
     if os.environ.get("FLUID_UPDATE_PREFLIGHT_GOLDEN") == "1":
         GOLDEN.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     assert report == json.loads(GOLDEN.read_text(encoding="utf-8"))

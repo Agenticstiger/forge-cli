@@ -73,12 +73,15 @@ def test_untagged_contract_never_auto_selects_a_preview_version():
     assert str(version) not in FluidSchemaManager.PREVIEW_VERSIONS
 
 
-def test_an_explicit_min_version_can_still_opt_into_a_preview():
+def test_an_explicit_min_version_can_still_opt_into_a_preview(monkeypatch):
     """Preview is opt-in, not unreachable: a constraint that leaves only a
     preview must still resolve to it rather than falling off the list."""
     from fluid_build.schema_manager import FluidSchemaManager
 
-    preview = sorted(FluidSchemaManager.PREVIEW_VERSIONS)[-1]
+    # Whichever side of the line the package is on: with no preview bundled there is none to opt
+    # into, so the newest version stands as one here.
+    preview = FluidSchemaManager.BUNDLED_VERSIONS[-1]
+    monkeypatch.setattr(FluidSchemaManager, "PREVIEW_VERSIONS", frozenset({preview}))
     schema_manager = MagicMock()
     schema_manager.detect_version.return_value = None
     schema_manager.list_available_versions.return_value = list(FluidSchemaManager.BUNDLED_VERSIONS)

@@ -13,8 +13,8 @@ The REST registry renders a blueprint's Jinja2 ``contract_template``
 server-side (``POST /{id}/instantiate``); a bundled blueprint has no server, so
 :func:`render_bundled_contract` renders it **client-side** with a *sandboxed*
 Jinja2 environment (the template is trusted/in-repo; the parameter values are
-user input). Each ``contract_template`` renders a valid FLUID 0.7.4 contract —
-the shapes are borrowed from ``examples/`` (01-hello-world is the starter base).
+user input). Each ``contract_template`` renders a valid contract of the default
+FLUID version. The shapes are borrowed from ``examples/`` (01-hello-world is the starter base).
 Parameters flow only into id / name / metadata / file paths (never into SQL
 identifiers), so an instantiated contract is always well-formed.
 """
@@ -24,9 +24,11 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List, Optional
 
+from fluid_build._schema_versions import latest_bundled_version
 from fluid_build.util.contract import slugify_identifier
 
-# --- Curated contract templates (Jinja2 → FLUID 0.7.4 YAML) ----------------- #
+# --- Curated contract templates (Jinja2 → FLUID YAML) ----------------------- #
+# ``__FLUID_VERSION__`` becomes the default schema version (:data:`BUNDLED_BLUEPRINTS`).
 
 # In every template, free-text parameter values are interpolated through the
 # Jinja2 ``tojson`` filter (no surrounding quotes): ``tojson`` emits a fully
@@ -37,7 +39,7 @@ from fluid_build.util.contract import slugify_identifier
 # ``slugify_identifier`` already constrains them to a safe ``[a-z0-9_-]``
 # charset, so they are safe even as substrings inside SQL strings / file paths.
 _STARTER_TEMPLATE = """\
-fluidVersion: "0.7.4"
+fluidVersion: "__FLUID_VERSION__"
 kind: "DataProduct"
 id: {{ product_id | tojson }}
 name: {{ product_name | tojson }}
@@ -76,7 +78,7 @@ exposes:
 """
 
 _ANALYTICS_TEMPLATE = """\
-fluidVersion: "0.7.4"
+fluidVersion: "__FLUID_VERSION__"
 kind: "DataProduct"
 id: {{ product_id | tojson }}
 name: {{ product_name | tojson }}
@@ -134,7 +136,7 @@ exposes:
 # so a quoted/newline-laden value can never inject sibling YAML keys.
 _STARTER_GCP_TEMPLATE = """\
 {% set bq_table = name_slug | replace("-", "_") %}
-fluidVersion: "0.7.4"
+fluidVersion: "__FLUID_VERSION__"
 kind: "DataProduct"
 id: {{ product_id | tojson }}
 name: {{ product_name | tojson }}
@@ -177,7 +179,7 @@ exposes:
 _STARTER_SNOWFLAKE_TEMPLATE = """\
 {% set sf_build = name_slug | replace("-", "_") %}
 {% set sf_table = name_slug | replace("-", "_") | upper %}
-fluidVersion: "0.7.4"
+fluidVersion: "__FLUID_VERSION__"
 kind: "DataProduct"
 id: {{ product_id | tojson }}
 name: {{ product_name | tojson }}
@@ -366,6 +368,11 @@ BUNDLED_BLUEPRINTS: List[Dict[str, Any]] = [
         "contract_template": _STARTER_SNOWFLAKE_TEMPLATE,
     },
 ]
+
+for _blueprint in BUNDLED_BLUEPRINTS:
+    _blueprint["contract_template"] = _blueprint["contract_template"].replace(
+        "__FLUID_VERSION__", latest_bundled_version()
+    )
 
 _BUNDLED_BY_ID: Dict[str, Dict[str, Any]] = {b["id"]: b for b in BUNDLED_BLUEPRINTS}
 

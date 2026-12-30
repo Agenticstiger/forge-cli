@@ -27,7 +27,9 @@ from typing import Any, Dict, Optional
 import pytest
 import yaml
 
+from fluid_build._schema_versions import at_least
 from fluid_build.cli.odps import SPEC_BITOL_1_0_0, cmd_opds_import
+from fluid_build.providers.odcs.mappers.normalize import root_version_fits
 from fluid_build.providers.odps_standard import BitolOdpsProvider
 from fluid_build.providers.odps_standard.provider import _PORT_TYPE_TO_PLATFORM
 from fluid_build.schema_manager import FluidSchemaManager, SchemaManager, ValidationResult
@@ -422,7 +424,10 @@ class TestNothingIsLost:
 
     def test_homeless_product_fields_are_in_the_bucket(self, imported: Dict[str, Any]) -> None:
         bucket = imported["extensions"]["odps"]
-        assert bucket["version"] == "7.3.1"
+        # From 0.7.7 on a contract has a ``version`` of its own at the root.
+        at_root = root_version_fits(imported["fluidVersion"], "7.3.1")
+        assert (imported if at_root else bucket)["version"] == "7.3.1"
+        assert at_root is at_least(imported["fluidVersion"], "0.7.7")
         assert bucket["tenant"] == "acme-eu"
         # ``proposed`` and ``draft`` both import as ``preview``, so the raw
         # spelling is the only thing that can replay the source document.

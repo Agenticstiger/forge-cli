@@ -156,3 +156,18 @@ def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
 def _shown(value: object) -> str:
     """``value`` from a contract as an error may quote it: one line, and not a long one."""
     return repr(str(value)[:64])
+
+
+def is_newer_than_default(version: str) -> bool:
+    """Whether ``version`` is newer than the default: what a text calls a preview."""
+    return older_than(latest_bundled_version(), version)
+
+
+def schema_label(version: str) -> str:
+    """``0.7.7 preview`` while ``version`` is newer than the default, else ``0.7.7``."""
+    return f"{version} preview" if is_newer_than_default(version) else version
+
+
+def marked_if_preview(version: str) -> str:
+    """``0.7.7 (preview)`` while ``version`` is newer than the default, else ``0.7.7``."""
+    return f"{version} (preview)" if is_newer_than_default(version) else version

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from ._settings import connection_settings
+from ._settings import as_id, connection_settings
 from .registry import Importer, ImportReport
 
 
@@ -52,12 +52,13 @@ class SingerImporter(Importer):
 
         # Heuristic: derive the tap kind from the file name (`tap-postgres.json` → postgres).
         tap_kind = tap_cfg_path.stem.replace("tap-", "")
-        product_id = f"bronze.singer_{tap_kind}"
+        product_id = as_id(f"bronze.singer_{tap_kind}")
         # The newest stable bundled schema, never a literal: one goes stale every release.
         from fluid_build._schema_versions import latest_bundled_version
 
+        version = latest_bundled_version()
         return {
-            "fluidVersion": latest_bundled_version(),
+            "fluidVersion": version,
             "kind": "DataProduct",
             "id": product_id,
             "name": f"Imported from Singer: tap-{tap_kind}",
@@ -70,14 +71,14 @@ class SingerImporter(Importer):
             },
             "builds": [
                 {
-                    "id": f"ingest_{tap_kind}",
+                    "id": as_id(f"ingest_{tap_kind}"),
                     "pattern": "acquisition",
                     "engine": "meltano",
                     "capabilities": ["full_refresh"],
                     "properties": {
                         "source": {
                             "kind": tap_kind,
-                            "connection": connection_settings(tap_cfg, report),
+                            "connection": connection_settings(tap_cfg, report, version=version),
                             "mode": "full_refresh",
                         },
                         "sink": {"format": "parquet"},

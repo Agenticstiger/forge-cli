@@ -5,7 +5,8 @@
 
 A Meltano, Singer or Airbyte connector's config holds its sign-in as written. A contract is a file
 that is committed, so each credential becomes a reference to a variable, ``{{ env.NAME }}``, at any
-depth. What a credential is says :func:`fluid_build.util.masked_values.mask_published`, the judge
+depth. From 0.7.7 on a contract holds no ``password``, so there the connection names that one
+variable with ``secretRef``. What a credential is says :func:`fluid_build.util.masked_values.mask_published`, the judge
 of a contract that others can read. It judges a finished contract and leaves a doubtful key alone;
 here :func:`_says_secret` takes those keys too, since the settings come from a sign-in.
 """
@@ -13,8 +14,10 @@ here :func:`_says_secret` takes those keys too, since the settings come from a s
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Set, Tuple, Union
+from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
+
+from fluid_build._schema_versions import at_least
 
 from .registry import ImportReport
 
@@ -66,24 +69,183 @@ _SECRET_ADDRESSES = frozenset({"hook", "secret", "signed", "webhook"})
 #: An entry that names what its value is: ``{name: Authorization, value: ...}``.
 _ENTRY_NAMES = frozenset({"header", "header_name", "key", "name", "variable"})
 _ENTRY_VALUES = frozenset({"header_value", "val", "value", "values"})
+#: The first schema whose ``password`` is write-only: a contract may hold no value there.
+_SECRET_REF_FROM = "0.7.7"
+#: The name in ``env://NAME``.
+_VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: A host that can stand in a line a shell runs: a name (in any letters), or an IPv6 address.
+_HOST_NAME = re.compile(r"[\w.-]+|[0-9a-fA-F:]+")
+_PASSWORD = "source.connection.password"  # pragma: allowlist secret (a setting's path)
+#: ``$defs.identifier`` of the schema, and what it does not take.
+_ID = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
+_NOT_IN_AN_ID = re.compile(r"[^A-Za-z0-9_.-]+")
 #: Variables a shell sets itself.
 _SHELL_VARIABLES = frozenset({"PWD", "OLDPWD"})
 _KEY_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
 
-def connection_settings(config: Any, report: ImportReport) -> Dict[str, Any]:
+def as_id(text: str) -> str:
+    """``text`` as a contract's or a build's id: as it is where the schema takes it, else with
+    ``_`` for what it does not. The names are the source tool's and can hold anything."""
+    if _ID.fullmatch(text):
+        return text
+    return _NOT_IN_AN_ID.sub("_", text).rstrip(".-")
+
+
+def connection_settings(
+    config: Any, report: ImportReport, *, version: Optional[str] = None
+) -> Dict[str, Any]:
     """``config`` as ``source.connection``: every credential in it a ``{{ env.NAME }}``.
 
     ``NAME`` is the setting's path (``tunnel.password`` is ``TUNNEL_PASSWORD``), and no two are
     the same. A reference that is there already stays. ``report`` names each variable, and says
-    where ``fluid apply`` fills none in."""
+    where ``fluid apply`` fills none in. ``version`` is the ``fluidVersion`` of the contract:
+    from 0.7.7 on its password is a ``secretRef`` (:func:`_by_secret_ref`)."""
     made = _Settings(config, report).written() if isinstance(config, Mapping) else {}
+    if version is not None and at_least(version, _SECRET_REF_FROM):
+        _by_secret_ref(made, report)
     if made:
         report.notes.append(
             "Settings under other names stay as written. Read source.connection before you commit "
             "the contract."
         )
     return made
+
+
+def _by_secret_ref(connection: Dict[str, Any], report: ImportReport) -> None:
+    """``connection`` as 0.7.7 takes it: the password's variable named by ``secretRef``, and the
+    allowlist entry the secret policy asks for said as a line to copy."""
+    _drop_what_is_no_reference(connection, (), report)
+    if "password" not in connection:
+        return
+    password = connection["password"]
+    _unsay(report, _PASSWORD)
+    found = _reference_name(password)
+    items = list(connection.items())
+    connection.clear()
+    for key, value in items:
+        if key != "password":
+            connection[key] = value
+        elif found is not None:
+            connection["secretRef"] = f"env://{found}"
+    if found is None:
+        report.required_defaults.append(
+            f"{_PASSWORD} is left out, since a contract holds none. If the source needs one, "
+            "write source.connection.secretRef by hand, such as env://PASSWORD"
+        )
+        return
+    _say_how_to_allow(connection, found, report)
+
+
+def _reference_name(value: Any) -> Optional[str]:
+    """``NAME`` of a ``{{ env.NAME }}`` that ``env://NAME`` can name, else ``None``."""
+    from fluid_build.util.env_templates import ENV_TEMPLATE_RE
+
+    found = ENV_TEMPLATE_RE.fullmatch(value.strip()) if isinstance(value, str) else None
+    return found.group(1) if found and _VARIABLE_NAME.fullmatch(found.group(1)) else None
+
+
+def _unsay(report: ImportReport, where: str) -> None:
+    """Take back what ``report`` says about the setting at ``where``, which is written anew."""
+    report.required_defaults[:] = [
+        line for line in report.required_defaults if not line.startswith((f"{where} ", f"{where}."))
+    ]
+
+
+def _drop_what_is_no_reference(value: Any, path: _Path, report: ImportReport) -> None:
+    """Leave out each ``secretRef`` of the source that is none: every one in a contract is
+    checked, and a connection takes a reference, never a value."""
+    from fluid_build.secrets import SecretError
+    from fluid_build.secrets.ref import parse_secret_ref
+
+    if isinstance(value, dict):
+        if "secretRef" in value:
+            try:
+                parse_secret_ref(value["secretRef"])
+            except SecretError:
+                del value["secretRef"]
+                where = _where((*path, "secretRef"))
+                _unsay(report, where)
+                report.required_defaults.append(
+                    f"{where} of the source is left out: a contract takes a reference there, "
+                    "such as env://NAME. Write one by hand if the connector needs it"
+                )
+        for key, item in value.items():
+            _drop_what_is_no_reference(item, (*path, key), report)
+    elif isinstance(value, list):
+        for number, item in enumerate(value, start=1):
+            _drop_what_is_no_reference(item, (*path, number), report)
+
+
+def _say_how_to_allow(connection: Mapping[str, Any], name: str, report: ImportReport) -> None:
+    """What the operator sets so that ``env://name`` goes where ``connection`` says. The secret
+    policy itself is asked, so the line is the one ``fluid validate`` accepts."""
+    from fluid_build.secrets import SecretError
+    from fluid_build.secrets.policy import (
+        ALLOWLIST_ENV,
+        connection_hosts,
+        destinations_rendered_at_apply,
+        is_loopback,
+        literal_destinations,
+        refuse_unless_allowed,
+    )
+    from fluid_build.secrets.ref import parse_secret_ref
+
+    ref = parse_secret_ref(f"env://{name}")
+    rest = {key: value for key, value in connection.items() if key != "secretRef"}
+    waiting = destinations_rendered_at_apply(rest)
+    judged = literal_destinations(rest, waiting) if waiting else rest
+
+    def allowed(entries: List[str]) -> bool:
+        try:
+            refuse_unless_allowed(
+                ref, connection=judged, environ={ALLOWLIST_ENV: ",".join(entries)}
+            )
+        except SecretError:
+            return False
+        return True
+
+    said = f"{_PASSWORD} is kept out of the contract: source.connection.secretRef reads {name}"
+    entries: List[str] = []
+    by_hand = False
+    if not (waiting and not connection_hosts(judged)) and not allowed([]):
+        named = [host for host in dict.fromkeys(connection_hosts(judged)) if host]
+        hosts = [host for host in named if _HOST_NAME.fullmatch(host)]
+        # Without this machine's own names first; behind a tunnel they are another machine's.
+        for chosen in ([host for host in hosts if not is_loopback(host)], hosts):
+            entries = [f"{name}@{host}" for host in chosen]
+            if entries and allowed(entries):
+                break
+        else:
+            # A host that no line can hold is no reason to allow every host. Several in one
+            # setting are: the policy takes no other entry for them.
+            parts = [part.strip() for host in named for part in host.split(",")]
+            by_hand = not all(_HOST_NAME.fullmatch(part) for part in parts)
+            entries = [] if by_hand else [name]
+    if waiting:
+        report.required_defaults.append(
+            f"a host of the connection comes from a variable: add {name}@<that host> to "
+            f"{ALLOWLIST_ENV} where fluid apply runs"
+        )
+    if by_hand:
+        report.required_defaults.append(
+            f"{said}. Set {name}, check source.connection for the host, and add {name}@<that "
+            f"host> to {ALLOWLIST_ENV} where fluid validate and fluid apply run"
+        )
+        return
+    if not entries:
+        report.required_defaults.append(f"{said}. Set {name}")
+        return
+    where_to = (
+        "any host, since the connection names none that can be checked"
+        if entries == [name]
+        else "the connection's host"
+    )
+    report.required_defaults.append(
+        f"{said}. Set {name}, and allow it to be sent to {where_to}, where fluid validate and "
+        "fluid apply run (add to the list if the variable is set already):"
+    )
+    report.required_defaults.append(f'export {ALLOWLIST_ENV}="{",".join(entries)}"')
 
 
 def address_without_login(url: str, report: ImportReport) -> str:

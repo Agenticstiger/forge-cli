@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 import fluid_build.cli as cli_mod
+from fluid_build._schema_versions import schema_label
 from fluid_build.cli.validate import run as validate_run
 from tests.data_rules._condition_support import library, rules_of
 
@@ -93,4 +94,4 @@ def test_a_0_7_6_contract_is_told_to_declare_0_7_7(workspace: Path, capsys) -> N
         expose.pop("semantics", None)
     doc = _json(contract, capsys)
     assert doc["valid"] is False
-    assert "fields of the 0.7.7 preview schema" in " ".join(doc["errors"])
+    assert f"fields of the {schema_label('0.7.7')} schema" in " ".join(doc["errors"])

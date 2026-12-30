@@ -12,6 +12,7 @@ from typing import Any, Dict, List
 import pytest
 import yaml
 
+from fluid_build import _schema_versions
 from fluid_build.cli import main
 from fluid_build.cli.import_workflow._settings import connection_settings
 from fluid_build.cli.import_workflow.registry import ImportReport
@@ -29,12 +30,18 @@ def _settings(config: Any) -> Dict[str, Any]:
     return connection_settings(config, ImportReport())
 
 
+@pytest.mark.parametrize("previews", [{"0.7.7"}, set()], ids=["0.7.6", "0.7.7"])
 @pytest.mark.parametrize("tool", ["meltano", "singer", "airbyte"])
 def test_a_written_contract_holds_none_of_them(
-    tool: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd
+    tool: str, previews: set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd
 ) -> None:
     from fluid_build.build_runners.airbyte import runner
 
+    monkeypatch.setattr(_schema_versions, "PREVIEW_VERSIONS", frozenset(previews))
+    # From 0.7.7 on a contract holds no ``password``, so the connection names its variable.
+    as_written = {"password": "{{ env.PASSWORD }}"}  # pragma: allowlist secret (a name)
+    by_reference = {"secretRef": "env://PASSWORD"}  # pragma: allowlist secret (a name)
+    password = as_written if previews else by_reference
     monkeypatch.chdir(tmp_path)
     config = {
         "host": "db.library.example",
@@ -73,7 +80,7 @@ def test_a_written_contract_holds_none_of_them(
     contract = yaml.safe_load(text)
     assert contract["builds"][0]["properties"]["source"]["connection"] == {
         "host": "db.library.example",
-        "password": "{{ env.PASSWORD }}",
+        **password,
         "tunnel": {"user": "reader", "password": "{{ env.TUNNEL_PASSWORD }}"},
         "accounts": [{"name": "loans", "token": "{{ env.ACCOUNTS_1_TOKEN }}"}],
         "dsn": "postgresql://reader:{{ env.DSN_PASSWORD }}@db.library.example/loans",

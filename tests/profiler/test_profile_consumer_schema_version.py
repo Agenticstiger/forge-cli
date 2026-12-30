@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 import yaml
 
+from fluid_build._schema_versions import schema_label
 from fluid_build.cli import main
 from fluid_build.profiler import sources
 from tests.policy import _consumers
@@ -58,7 +59,8 @@ def test_a_consumer_that_states_a_clearance_on_an_older_contract_is_refused_befo
     monkeypatch.setattr(sources, "read_columns", refuse)
     assert _profile("partner_portal") == 1
     out = " ".join(capsys.readouterr().out.split())
-    assert "0.7.7 preview schema: set the contract's fluidVersion to 0.7.7 to use it" in out
+    said = f"{schema_label('0.7.7')} schema: set the contract's fluidVersion to 0.7.7 to use it"
+    assert said in out
     assert "'audience'" in out and "'clearance'" in out
     assert "nothing: no record was read" in out
     assert not list(workspace.glob("*.profile.json"))
