@@ -422,13 +422,8 @@ def profile_name(env: Mapping[str, str]) -> Optional[Tuple[str, str]]:
     ``SNOWFLAKE_PROFILE``, else ``default``, with the keys ``organization_name`` and
     ``account_name`` (``organizationname`` and ``accountname`` in the legacy format). Reads only
     those two keys, and never shows a value."""
-    try:
-        import tomllib
-    except ImportError:  # Python 3.10
-        try:
-            import tomli as tomllib  # type: ignore[no-redef]
-        except ImportError:
-            return None
+    import tomllib
+
     try:
         path = _profile_path(env).expanduser()
         info = path.stat()

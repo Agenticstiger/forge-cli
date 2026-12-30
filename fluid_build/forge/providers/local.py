@@ -50,7 +50,7 @@ class LocalProvider(InfrastructureProvider):
         config["setup_venv"] = setup_venv
 
         if setup_venv:
-            python_version = Prompt.ask("Python version", default="3.10")
+            python_version = Prompt.ask("Python version", default="3.12")
             config["python_version"] = python_version
 
         # Database
@@ -106,11 +106,11 @@ class LocalProvider(InfrastructureProvider):
                 )
 
         # Check Python version
-        python_version = str(config.get("python_version", "3.10"))
+        python_version = str(config.get("python_version", "3.12"))
         try:
             major, minor = (int(part) for part in python_version.split(".", 2)[:2])
-            if (major, minor) < (3, 10):
-                errors.append(f"Python {python_version} is not supported - minimum version is 3.10")
+            if (major, minor) < (3, 11):
+                errors.append(f"Python {python_version} is not supported - minimum version is 3.11")
         except (TypeError, ValueError):
             warnings.append(f"Invalid Python version format: {python_version}")
 
@@ -131,7 +131,7 @@ class LocalProvider(InfrastructureProvider):
 
         # Check Python
         if not shutil.which("python3") and not shutil.which("python"):
-            errors.append("Python not found - install Python 3.10+")
+            errors.append("Python not found - install Python 3.11+")
 
         # Check Git
         if not shutil.which("git"):
@@ -148,7 +148,7 @@ class LocalProvider(InfrastructureProvider):
         files = {}
 
         # Dockerfile
-        dockerfile = """FROM python:3.10-slim
+        dockerfile = """FROM python:3.12-slim
 
 WORKDIR /app
 
@@ -326,7 +326,7 @@ mypy>=1.0.0
         files["requirements.txt"] = requirements
 
         # setup.py for development
-        python_version = config.get("python_version", "3.10")
+        python_version = config.get("python_version", "3.12")
         setup_py = f'''"""Setup configuration for local development"""
 
 from setuptools import setup, find_packages

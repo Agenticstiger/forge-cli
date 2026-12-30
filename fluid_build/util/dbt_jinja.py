@@ -41,23 +41,45 @@ _OWN_REF = re.compile(r"ref\('[A-Za-z0-9_]+'\)")
 #: What ends, escapes or opens a string in code dbt builds itself from a name: a node's
 #: test runs against ``ref('<name>', version='<v>')`` or ``source('<source>', '<table>')``,
 #: which dbt renders after splicing the name in, so no literal of the name helps there.
-_NAME_BREAKERS = re.compile(r"['\\{}\x00-\x1f\x7f]")
+_TEXT_BREAKERS = re.compile(r"['\\{}\x00-\x1f\x7f]")
+#: And what makes a node's name more than a name in SQL. dbt puts it in quotes on most warehouses
+#: (``"``, a backtick on BigQuery and Databricks), and dbt-adapters before 1.24.6 does not double
+#: one in the name; on Snowflake it writes the name bare. It takes no name with a plain space, and
+#: other white space would separate two words of a statement just the same.
+_NAME_BREAKERS = re.compile(r"""["`]|[^\S ]""")
+#: A name that somebody wrote with its quotes, as Snowflake needs for ``"Order Items"`` and
+#: BigQuery for a whole ``project.dataset.table``. No ``$`` in backticks: a warehouse that does not
+#: read them as quotes could take ``$$`` for the start of a text.
+QUOTED_PLAIN_NAME = re.compile(r"""\"[\w $.-]+\"|`[\w .-]+`""")
 
 
 class UnsafeDbtName(ValueError):
     """A contract name or version dbt would splice into code it renders as Jinja."""
 
 
-def dbt_name(value: Any, what: str) -> str:
-    """``value`` as a dbt node name or version, refused (:class:`UnsafeDbtName`) when it
-    holds a quote, a backslash, a brace or a control character."""
+def dbt_text(value: Any, what: str) -> str:
+    """``value`` as text in Jinja dbt builds, refused (:class:`UnsafeDbtName`) when it holds an
+    apostrophe, a backslash, a brace or a control character."""
     text = str(value)
-    if _NAME_BREAKERS.search(text):
-        raise UnsafeDbtName(
-            f"{what} {text!r} cannot name a dbt node: dbt writes it into Jinja it runs, so "
-            "it must hold no quote, backslash, brace or control character"
-        )
+    if _TEXT_BREAKERS.search(text):
+        raise _unsafe(text, what)
     return text
+
+
+def dbt_name(value: Any, what: str) -> str:
+    """``value`` as a dbt node name or version: :func:`dbt_text`, and refused as well when it
+    holds a double quote, a backtick or white space other than a plain space."""
+    text = dbt_text(value, what)
+    if _NAME_BREAKERS.search(text):
+        raise _unsafe(text, what)
+    return text
+
+
+def _unsafe(text: str, what: str) -> UnsafeDbtName:
+    return UnsafeDbtName(
+        f"{what} {text!r} cannot name a dbt node: dbt writes it into Jinja it runs and into SQL, so "
+        "it must hold no quote, backtick, backslash, brace, control character or unusual space"
+    )
 
 
 class GeneratedJinja(str):
@@ -144,7 +166,9 @@ __all__ = [
     "GeneratedJinja",
     "GeneratedMapping",
     "UnsafeDbtName",
+    "QUOTED_PLAIN_NAME",
     "dbt_name",
+    "dbt_text",
     "inert",
     "jinja_literal",
     "jinja_text",

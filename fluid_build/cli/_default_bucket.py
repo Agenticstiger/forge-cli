@@ -9,18 +9,19 @@ that answers without the expected owner and refuses with it is somebody else's. 
 both may still be, so the account's own list of buckets decides. Where that is refused too, or the
 account itself cannot be told, a run that writes stops, and one that only creates or changes a
 table's entry in Glue says so and goes on. An Iceberg table counts as writing until Glue says that
-it exists: Glue puts its first metadata file there.
+it exists: Glue puts its first metadata file there. So does a table that Tableflow or Snowflake
+fills once it is applied.
 """
 
 from __future__ import annotations
 
 import os
 from functools import partial
-from typing import Any, Callable, Dict, FrozenSet, Mapping, Optional, Tuple, Union
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 from fluid_build._console import cprint_literal
 from fluid_build.cli._common import CLIError
-from fluid_build.iac.default_bucket import ANOTHER_BUCKET, default_bucket_uses
+from fluid_build.iac.default_bucket import ANOTHER_BUCKET, DefaultBucketUse, default_bucket_uses
 
 OURS, MISSING, FOREIGN, UNKNOWN = "ours", "missing", "foreign", "unknown"
 
@@ -32,6 +33,11 @@ def _aws(service: str, region: Optional[str] = None) -> Any:
     from fluid_build.cli._live_client import aws_client
     from fluid_build.iac.s3_endpoint import s3_endpoint
 
+    if service == "sts" and region is None:
+        import boto3
+
+        # STS answers in every region, and without any botocore makes no client.
+        region = None if boto3.session.Session().region_name else "us-east-1"
     custom = service == "s3" and s3_endpoint(os.environ) is not None
     return aws_client(service, path_style=custom, region=region)
 
@@ -100,7 +106,16 @@ def _table_exists(clients: Clients, database: str, table: str) -> bool:
     return True
 
 
-_ANOTHER = f"Or {ANOTHER_BUCKET}."
+def _places(uses: List[DefaultBucketUse]) -> Tuple[str, str]:
+    """Where the contract names or leaves out the bucket, and how to name another one there."""
+    tables = ", ".join(use.expose for use in uses if use.field is None)
+    fields = ", ".join(use.field for use in uses if use.field is not None)
+    where = [f"exposes[{tables}]"] if tables else []
+    another = [ANOTHER_BUCKET] if tables else []
+    if fields:
+        where.append(fields)
+        another.append(f"name another bucket in {fields}")
+    return ", ".join(where), "; and ".join(another)
 
 
 def _account_or_why_not(clients: Clients) -> Tuple[Optional[str], str]:
@@ -113,40 +128,43 @@ def _account_or_why_not(clients: Clients) -> Tuple[Optional[str], str]:
     return account, (
         ""
         if account
-        else "Sign in to AWS where fluid apply runs: aws sts get-caller-identity "
-        "has to answer there."
+        else "Sign in to AWS where fluid apply runs: aws sts get-caller-identity has to answer "
+        "there, for an identity with s3:ListBucket on its account's own default bucket."
     )
 
 
-def _refusal(bucket: str, verdict: str, exposes: str, why_not: str) -> Dict[str, Any]:
+def _refusal(
+    bucket: str, verdict: str, uses: List[DefaultBucketUse], why_not: str
+) -> Dict[str, Any]:
+    where, another = _places(uses)
     if verdict == MISSING:
         return {
-            "error": f"the default bucket {bucket} of exposes[{exposes}] does not exist, and "
+            "error": f"the default bucket {bucket} of {where} does not exist, and "
             "it has to be in your account",
             "remediation": [
                 "Create it in your account first: aws s3api create-bucket --bucket "
                 f"{bucket} --region <region> --create-bucket-configuration "
                 "LocationConstraint=<region> (in us-east-1 without the last option).",
-                _ANOTHER,
+                f"Or {another}.",
             ],
         }
     if verdict == FOREIGN:
         return {
-            "error": f"the default bucket {bucket} of exposes[{exposes}] is not one of this "
-            "account's buckets, so the tables would be in somebody else's bucket",
+            "error": f"the default bucket {bucket} of {where} is not one of this "
+            "account's buckets, so what is written there would be in somebody else's bucket",
             "remediation": [
-                f"{ANOTHER_BUCKET[0].upper()}{ANOTHER_BUCKET[1:]}.",
-                "If tables were written there before, treat what they hold as read by others.",
+                f"{another[0].upper()}{another[1:]}.",
+                "If anything was written there before, treat it as read by others.",
             ],
         }
     return {
-        "error": f"whether this account owns the default bucket {bucket} of exposes[{exposes}] "
+        "error": f"whether this account owns the default bucket {bucket} of {where} "
         "cannot be told, and this run writes there",
         "remediation": [
             why_not
             or f"Give the role that runs fluid apply s3:ListBucket on arn:aws:s3:::{bucket}, "
             "without a condition on s3:prefix.",
-            _ANOTHER,
+            f"Or {another}.",
         ],
     }
 
@@ -159,6 +177,7 @@ def check_default_bucket(
     builds: bool = False,
     only: Optional[FrozenSet[str]] = None,
     creates: bool = True,
+    applied: Optional[FrozenSet[str]] = None,
     clients: Optional[Clients] = None,
 ) -> None:
     """Refuse an apply of ``contract`` whose default bucket is missing or somebody else's; with
@@ -166,7 +185,8 @@ def check_default_bucket(
     into every expose or into these; ``builds``: it runs the contract's builds, which may. ``only``:
     the exposes that the run touches, when it leaves the others alone.
     ``creates``: it creates the buckets that the contract names, so one of those may be missing. Not
-    the one of a table that a managed streaming job writes: no module holds that."""
+    the one of a table that a managed streaming job writes: no module holds that. ``applied``: the
+    exposes that OpenTofu applies, when not all: only those have something written by the apply."""
     from fluid_build.streaming.compiler import without_managed
 
     uses = [use for use in default_bucket_uses(contract) if only is None or use.expose in only]
@@ -178,7 +198,9 @@ def check_default_bucket(
     asked = [use for use in uses if use.account in (None, account) or account is None]
     if not asked:
         return  # each names another account's bucket on purpose
-    bucket = f"{account or '<account>'}-fluid-data"
+    # Without the account, each name as the contract has it: one may be another account's.
+    named = dict.fromkeys(account or use.account or "<account>" for use in asked)
+    bucket = ", ".join(f"{name}-fluid-data" for name in named)
     verdict = whose_bucket(clients("s3"), bucket, account) if account else UNKNOWN
     if verdict == MISSING and creates:
         made = default_bucket_uses(without_managed(contract))
@@ -186,11 +208,12 @@ def check_default_bucket(
             return
     if verdict == OURS:
         return
-    refusal = _refusal(bucket, verdict, ", ".join(use.expose for use in asked), why_not)
+    refusal = _refusal(bucket, verdict, asked, why_not)
     stops = (
         writes is True
         or any(use.expose in (writes or ()) for use in asked)
         or (builds and any(use.built for use in asked))
+        or any(use.by_apply and (applied is None or use.expose in applied) for use in asked)
         or any(
             use.iceberg_table and not (account and _table_exists(clients, *use.iceberg_table))
             for use in asked

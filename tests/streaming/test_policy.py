@@ -246,10 +246,10 @@ def test_the_request_guard_judges_the_pinned_address_not_a_second_lookup(
     guard = catalog_request_guard(url, role="Iceberg catalog")
     with patch(
         "fluid_build.build_runners._deployment_host_policy.hostname_scope",
-        side_effect=lambda host: (
+        side_effect=lambda host, **how: (
             "unresolved"
             if host in ("catalog.internal", "faß.de", "catalog.example.com")
-            else __import__("fluid_build._net", fromlist=["x"]).hostname_scope(host)
+            else __import__("fluid_build._net", fromlist=["x"]).hostname_scope(host, **how)
         ),
     ):
         if refused:

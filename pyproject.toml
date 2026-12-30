@@ -8,7 +8,7 @@ name = "data-product-forge"
 dynamic = ["version"]
 description = "FLUID Build System: plan/apply/visualize data products across providers (AWS, GCP, Snowflake, Databricks, Local) with policy & contract tests."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Agentics Transformation Limited" }]
@@ -20,7 +20,6 @@ classifiers = [
   "Intended Audience :: Developers",
   "Intended Audience :: Information Technology",
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
@@ -191,7 +190,7 @@ local = [
   # Named here, not left to arrive through pandas: masking at landing
   # registers DuckDB Python UDFs, DuckDB's create_function needs numpy
   # (duckdb/duckdb#17052), and the duckdb wheel lists numpy only under its
-  # own `all` extra. The floor is the one pandas 2.2 already sets on 3.10.
+  # own `all` extra. pandas 2.2 sets a higher floor of its own.
   "numpy>=1.22.4",
   # An S3 read signs with credentials forge resolves itself (providers/_s3_credentials.py):
   # botocore's chain gives a profile, SSO, credential_process and instance credentials, which
@@ -215,14 +214,14 @@ gcp = [
   # Dataplex SDK. Pulled in by default because most BigQuery
   # adopters also use Dataplex tagging.
   "google-cloud-dataplex>=1.0",
-  # optional runtime helpers (dbt) — also 3.10+ where ecosystem is healthiest
-  "dbt-bigquery>=1.7,<2 ; python_version >= '3.10'",
+  # optional runtime helpers (dbt)
+  "dbt-bigquery>=1.7,<2",
 ]
 
 # Snowflake provider
 snowflake = [
   "snowflake-connector-python>=4.4",
-  "dbt-snowflake>=1.7,<2 ; python_version >= '3.10'",
+  "dbt-snowflake>=1.7,<2",
 ]
 
 # AWS provider (S3 / Glue / Athena). boto3 is lazy-imported by the
@@ -286,29 +285,11 @@ postgres = [
 # security: >=1.83.7 closes CVE-2026-42208 (CVSS 9.3 SQLi); skips compromised
 # 1.82.7/1.82.8 PyPI artifacts.
 #
-# The 3.10 cap is an upstream defect, not a compatibility choice of ours.
-# litellm's own metadata declares requires_python ">=3.10,<3.15", but from
-# 1.98.0 onward the module
-# litellm/llms/anthropic/experimental_pass_through/context_management/editors/compact.py
-# imports NotRequired straight from typing. NotRequired landed in typing at
-# 3.11 (PEP 655), so merely importing litellm raises
-# ImportError on 3.10. Verified against a real CPython 3.10.20: 1.97.0
-# imports clean (that module included), 1.98.0 and 1.99.0 do not.
-#
-# We advertise 3.10 (requires-python + the 3.10 classifier) and litellm is
-# a core dependency, so this broke installs, not just CI. Cap 3.10 below
-# the regression and leave 3.11+ on current litellm; drop the second line
-# once upstream guards that import with typing_extensions.
-#
 # >=1.83.14 for the python-dotenv floor below: 1.83.7 to 1.83.13 pin
 # python-dotenv==1.0.1, which ignores PYTHON_DOTENV_DISABLED.
-#
-# The two requirement lines below are the Python-version marker split (PR #555);
-# never collapse them. tests/ci_guards/extras_alongside_base.py pins both.
 # !=1.107.0: MAL-2026-2144, a malicious release since removed from PyPI.
 litellm = [
-  "litellm>=1.83.14,!=1.107.0,<2; python_version >= '3.11'",
-  "litellm>=1.83.14,!=1.107.0,<1.98; python_version < '3.11'",
+  "litellm>=1.83.14,!=1.107.0,<2",
 ]
 
 # MCP server and output-port gateway (``fluid mcp serve``,
@@ -434,8 +415,7 @@ lineage = [
 # the same floor as ``[local]``. The canonical JSON comes from ``rfc8785``, a base
 # dependency. ``flux-stats`` is FLUX's statistic registry and record reader: it
 # reads every value and forms every number (one definition per statistic), as the fidelity check
-# does. It is standard-library only and supports Python 3.10, so it needs no
-# marker.
+# does. It is standard-library only and needs no marker.
 #
 # flux-stats comes from PyPI. The profiler needs a release that holds the record
 # reader, the fidelity-block grammar (flux_stats.fidelity), quantile/2, the output
@@ -602,7 +582,6 @@ dev = [
   "cel-python>=0.5.0,<0.6",      # Test-only: the differential proof of render_cel (tests/fluid_sql/test_render_cel.py); never imported by fluid_build
   "deepdiff>=7.0",               # Structural diff — used by OdcsProvider.roundtrip_check
   "open-data-products==0.9.0",   # The official ODPS SDK: tests/test_odps_spec_export.py checks every example against its validator
-  "tomli>=2.0 ; python_version < '3.11'",   # tests/ci_guards resolves pyproject extras; tomllib is 3.11+
   "bashlex>=0.18",               # Real bash parser — tests/test_ci_dbt_ceiling.py parses workflow run-blocks properly instead of tokenising them (three regex/shlex attempts all had false-green paths)
   "mypy>=1.10",
   "ruff>=0.5",
@@ -864,7 +843,7 @@ fluid_build = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 # T201 (flake8-print) is enabled for ``fluid_build/`` so stray ``print``
@@ -1003,9 +982,8 @@ DEP001 = [
 DEP003 = ["opentelemetry"]
 # Used only on a dev path, never a hard requirement of the installed CLI:
 #   pytest: api/conformance/runner.py runs inside a pytest session and calls
-#   pytest.skip; tomli: fluid_build/__init__.py version fallback for a source
-#   checkout on Python 3.10 (guarded, degrades to the pinned fallback version).
-DEP004 = ["pytest", "tomli"]
+#   pytest.skip.
+DEP004 = ["pytest"]
 
 [tool.bandit]
 # B608: SQL query construction is expected — this is a pipeline/SQL code generator
@@ -1015,10 +993,10 @@ skips = ["B608", "B324", "B310", "B113"]
 
 [tool.black]
 line-length = 100
-target-version = ["py310"]
+target-version = ["py311"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 warn_unused_ignores = true
 disallow_untyped_defs = false
 ignore_missing_imports = true

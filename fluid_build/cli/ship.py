@@ -1282,6 +1282,7 @@ def _close_release(
         _keep_reports(ctx, passed)
         _say_why_not(ctx, problem)
         return exit_code
+    signer = release.signer(ctx.opts)
     try:
         if written_at is None:  # the report dir holds no report of this run
             raise release.ReleaseError(f"the run report could not be written to {ctx.report_dir}")
@@ -1300,7 +1301,7 @@ def _close_release(
             ),
             with_plan=_plan_in_release(ordered),
             external=ctx.external,
-            sign=release.signer(ctx.opts),
+            sign=signer,
         )
     except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - any failure publishes nothing
         interrupted = isinstance(exc, KeyboardInterrupt)
@@ -1309,6 +1310,8 @@ def _close_release(
         else:
             why = str(exc) if isinstance(exc, release.ReleaseError) else f"{type(exc).__name__}"
             failed = _failed_code(ordered, st.applies_changes(ctx.opts))
+        left = signer.left_behind() if signer else ""
+        why = f"{why}. {left}" if left else why
         # Both copies of the report say so: runtime/ and the one kept in staging,
         # which holds no release.json (it is no release).
         release.unpublish(ctx.staging)
@@ -1317,6 +1320,12 @@ def _close_release(
         _say_why_not(ctx, why)
         return failed
     ctx.ci.info(f"Release published: {ctx.release_dir} ({release.identity_digest(identity)})")
+    if ctx.opts.sign:
+        ctx.ci.info(
+            _signing_notice.notice(
+                ctx.opts.sign_key, release.RELEASE_INDEX, signing_config=ctx.opts.signing_config
+            )
+        )
     if ctx.opts.release_archive:  # before any upload: a failed upload keeps the local file
         archived = _write_archive(ctx, ordered, merged, identity, exit_code)
         if archived != exit_code:
@@ -1418,9 +1427,9 @@ def _publish_remote(
     if done.retention:
         block["remote"]["retention"] = done.retention
         ctx.ci.info(
-            f"Each object carries Object Lock retention: {done.retention}"
+            f"Every object is locked, at the least: {done.retention}"
             + (
-                " (s3:BypassGovernanceRetention can still delete it)"
+                " (s3:BypassGovernanceRetention can still delete before that)"
                 if done.retention.startswith("GOVERNANCE")
                 else ""
             )
@@ -1715,9 +1724,8 @@ def _stage_bootstrap(module: str) -> str:
     first, so a module in the checkout (a ``yaml.py``, a ``fluid_build/``)
     would run inside every stage, before ``main()``, with the operator's
     environment. ``-c`` puts it first too, as ``''``, so the entry goes before
-    any import: ``sys`` is built in, and ``runpy`` (a file on 3.10) and what it
-    loads (``types``, ``warnings``, ``importlib`` on 3.11 and later) come after.
-    ``-P`` would do the same, but only from Python 3.11.
+    any import: ``sys`` is built in, and ``runpy`` and what it loads (``types``,
+    ``warnings``, ``importlib``) come after. ``-P`` would do the same.
     """
     return (
         "import sys; sys.path[:1] == [''] and sys.path.pop(0); "

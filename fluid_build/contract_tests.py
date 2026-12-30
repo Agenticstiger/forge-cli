@@ -93,7 +93,7 @@ def _require_duckdb():
     except Exception as e:
         raise LocalProviderError(
             "duckdb not installed. Install it with: pip install 'duckdb>=1.5,<3'\n"
-            "Alternatively pin a compatible Python (3.10+) and DuckDB version."
+            "Alternatively pin a compatible Python (3.11+) and DuckDB version."
         ) from e
 
 
@@ -110,7 +110,9 @@ def _connect_duckdb(allow: Optional[DuckDBAllowlist] = None):
     db_path = os.environ.get("FLUID_LOCAL_DUCKDB_PATH", ":memory:")
     try:
         return secure_duckdb_connect(
-            db_path, allow=allow if allow is not None else DuckDBAllowlist.none()
+            db_path,
+            allow=allow if allow is not None else DuckDBAllowlist.none(),
+            contract_dir=Path.cwd(),
         )
     except Exception as e:
         raise LocalProviderError(f"Failed to connect to duckdb at '{db_path}': {e}") from e

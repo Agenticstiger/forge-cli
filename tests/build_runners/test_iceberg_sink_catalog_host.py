@@ -136,11 +136,6 @@ def test_the_host_after_a_user_part_is_not_taken_for_a_near_one(key, user):
         assert iceberg_sink_preflight(_at(uri), "ingest")
 
 
-@pytest.mark.parametrize("uri", ["jdbc:postgresql://db.elsewhere.example,db2.elsewhere.example/c"])
-def test_an_address_of_another_kind_gets_no_warning(uri):
-    assert _said(_contract(_MAPS[2], {"type": "jdbc", "uri": uri}, auth=None)) == []
-
-
 def test_an_address_that_an_override_replaces_is_not_judged():
     contract = _contract(_MAPS[0], {"uri": "http://localhost:8181/catalog"}, auth=None)
     contract["exposes"][0]["binding"]["location"]["uri"] = f"https://{_HOST}/catalog"

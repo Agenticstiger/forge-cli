@@ -105,7 +105,9 @@ def register(subparsers: argparse._SubParsersAction) -> None:
             "--allow-metadata-service: one with no non-blank key, secret or token "
             "of its own as a value, a path to a file on this host (a key file, "
             "gcloud ADC), a named AWS profile, or an endpoint this host's netrc "
-            "or DataHub settings would sign in to."
+            "or DataHub settings would sign in to. A server the block names is "
+            "refused when its address is not public, unless "
+            "FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST lists its host."
         ),
     )
     serve.add_argument(

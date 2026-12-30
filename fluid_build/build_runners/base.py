@@ -471,6 +471,13 @@ def _batch_runner_for(build: Dict[str, Any]) -> Optional[Tuple[str, Optional[str
     return f"{name} builds", "python"
 
 
+def starts_dbt(build: Dict[str, Any]) -> bool:
+    """Whether :func:`run_builds_from_args` gives the build to the dbt runner. Inline SQL runs as
+    such, ``engine: dbt`` or not, and a build with no engine is the python runner's."""
+    runner = _batch_runner_for(build)
+    return runner is not None and runner[1] == "dbt"
+
+
 def continuous_trigger_warnings(contract: Dict[str, Any]) -> List[str]:
     """``fluid validate``'s warnings for continuous builds forge-cli runs as batch runs.
 
@@ -743,11 +750,16 @@ def _execute_acquisition_build(
     # A hook the contract names must run: only the DuckDB runner starts any, so a build on another
     # engine that names one is refused here too, for a contract that did not pass the contract
     # checks (a plan that was written before they existed), and before its runner is loaded.
+    from fluid_build.iac.masking_gate import plain_loader_problem
     from fluid_build.util.image_signatures import image_signature_problem
     from fluid_build.util.pre_land_hooks import pre_land_problem
 
     # A signature the contract asks for must be checked, and forge checks none.
-    problem = pre_land_problem(build) or image_signature_problem(build)
+    problem = (
+        pre_land_problem(build)
+        or image_signature_problem(build)
+        or plain_loader_problem(build, contract)
+    )
     if problem is not None:
         cprint_literal(f"   ❌ {problem}")  # names the contract wrote: no markup, controls spelled
         return 1
@@ -1858,6 +1870,8 @@ def run_builds_from_args(
     """
     # Deferred imports to avoid circular import at module-load time:
     # base.py -> python.runner -> base.py (for _resolve_env_placeholders).
+    from fluid_build.engines.dbt._old_project import ContractSource
+
     from .dbt.runner import execute_dbt_build, resolve_dbt_project_path
     from .python.runner import execute_build, resolve_script_path
 
@@ -2096,8 +2110,12 @@ def run_builds_from_args(
     # Builds whose engine runs on another platform: not run here, and not a
     # skip either, which means a missing artifact (see the guard below).
     total_external = 0
+    from fluid_build.providers._duckdb_sandbox import folders_may_have_changed
 
     for build in builds:
+        # A build (dbt, a script, a plugin) makes folders of any name: the next contract SQL has
+        # them looked at again, and so has what runs after the last one.
+        folders_may_have_changed()
         build_id = build.get("id", "unknown")
         runs_before = _run_ids(contract_path.parent, product_id, build_id) if report else None
 
@@ -2238,6 +2256,7 @@ def run_builds_from_args(
                 apply_mode=getattr(args, "mode", None),
                 contract=contract,
                 **({"compute": computes[id(build)]} if id(build) in computes else {}),
+                source=ContractSource.of(contract_path, run_env),
             )
         elif _spark_without_runner(build):
             result = _refuse_spark_without_runner(build_id)
@@ -2282,6 +2301,8 @@ def run_builds_from_args(
             total_failed += 1
             if args.fail_fast:
                 break
+
+    folders_may_have_changed()
 
     # Final summary
     cprint(f"\n{'=' * 80}")

@@ -244,7 +244,9 @@ class DuckDBDriver(EngineDriver):
         # read-only when the target is in-memory because a fresh
         # in-memory instance is empty and would refuse the table-load
         # below.
-        connection = secure_duckdb_connect(target, allow=allow, read_only=target != ":memory:")
+        connection = secure_duckdb_connect(
+            target, allow=allow, read_only=target != ":memory:", contract_dir=self.contract_dir
+        )
         self._configure_connection(connection)
         for target_id, driver in related.items():
             if driver._path is None or target_id in self._related_refused:

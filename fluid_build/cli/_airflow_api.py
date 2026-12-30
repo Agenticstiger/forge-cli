@@ -316,8 +316,8 @@ def _where(location: Optional[str]) -> str:
 def parse_timestamp(value: Any) -> Optional[datetime]:
     """An Airflow timestamp as an aware UTC datetime; ``None`` if it is not one.
 
-    Python 3.10's ``fromisoformat`` takes neither ``Z`` nor a fraction other than 3 or 6
-    digits; Airflow 3 sends both shapes.
+    Airflow 3 sends ``Z`` and fractions of other than 3 or 6 digits; both are normalised
+    before ``fromisoformat`` reads the text.
     """
     if not isinstance(value, str):
         return None

@@ -9,16 +9,13 @@ DuckDB 1.5 returns ``now()`` or a ``TIMESTAMPTZ`` column through ``pytz``, and p
 
 from __future__ import annotations
 
+import tomllib
+
 import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
 from ._ci_workflow import REPO_ROOT
-
-try:  # Python 3.11+
-    import tomllib
-except ImportError:  # pragma: no cover - the 3.10 leg; ``tomli`` is in the [dev] extra there
-    import tomli as tomllib  # type: ignore[no-redef]
 
 pytestmark = pytest.mark.unit
 

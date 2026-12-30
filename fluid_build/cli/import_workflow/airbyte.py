@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 from fluid_build.cli._errors import SchemaValidationError
 
+from ._settings import address_without_login, connection_settings
 from .registry import Importer, ImportReport
 
 #: Environment fallback for the Airbyte API endpoint, named to parallel the
@@ -127,7 +128,7 @@ class AirbyteImporter(Importer):
                         "properties": {
                             "source": {
                                 "kind": kind.lower(),
-                                "connection": _redact_secrets(connection_config),
+                                "connection": connection_settings(connection_config, report),
                                 "mode": "full_refresh",
                                 "streams": [],
                             },
@@ -135,7 +136,7 @@ class AirbyteImporter(Importer):
                             "airbyte": {
                                 "deployment": {
                                     "mode": "bring-your-own",
-                                    "server_url": url,
+                                    "server_url": address_without_login(url, report),
                                 },
                                 "workspace_id": source,
                             },
@@ -161,14 +162,3 @@ class AirbyteImporter(Importer):
             return contract, report
         finally:
             client.close()
-
-
-def _redact_secrets(config: Dict[str, Any]) -> Dict[str, Any]:
-    redacted = {}
-    for k, v in (config or {}).items():
-        lk = k.lower()
-        if any(s in lk for s in ("token", "password", "secret", "key", "credential")):
-            redacted[k] = f"{{{{ env.{k.upper()} }}}}"
-        else:
-            redacted[k] = v
-    return redacted

@@ -79,7 +79,7 @@ jobs:
           ruff check fluid_build/copilot fluid_build/forge_datamodel \
             --isolated \
             --select F401,F841,F811,B007 \
-            --target-version py310 \
+            --target-version py311 \
             --line-length 100
       - name: Black check
         run: black --check fluid_build/ tests/
@@ -239,7 +239,7 @@ jobs:
   # left less than 2 minutes before the limit and a worse one cancelled the leg with
   # no failing test. A part of the tests per job leaves a bad draw room. The
   # shard jobs carry names of their own; the checks that branch protection
-  # requires, `Test (Python 3.10)` to `Test (Python 3.14)`, are the
+  # requires, `Test (Python 3.11)` to `Test (Python 3.14)`, are the
   # `test-result` jobs below, one per version, which fail unless every
   # shard of that version passed.
   test:
@@ -250,7 +250,7 @@ jobs:
     # instead of GitHub's 6-hour default. A hung job that burns 6h of
     # runner time before anyone notices is how the 3.13/3.14 deadlock
     # stayed costly. 35, not 25: the $ref fragment scenario suite
-    # (tests/fragments, ~1,900 tests) added about 7 minutes, and the 3.10
+    # (tests/fragments, ~1,900 tests) added about 7 minutes, and one
     # leg then ran 24 of its 25. 50, not 35: the suite is now about 70,000
     # tests, a leg takes 24 to 34 minutes depending on the runner it lands
     # on, and three legs of one run were cancelled at 35 with the tests
@@ -270,7 +270,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         # The shard names of scripts/ci_test_shard.py, and of the SHARDS list
         # of the `test-result` job. tests/test_ci_test_shards.py checks that
         # the three agree.
@@ -318,6 +318,28 @@ jobs:
           # in CI. Capped below 2.0: dbt v2 is a separate, non-Apache-2.0
           # distribution whose emitter differences are not what this tests.
           pip install "dbt-core<2" dbt-duckdb
+
+      # DuckDB 1.5 stays supported (pyproject.toml takes duckdb>=1.5.0,<3) while every other
+      # install gets a 2.x. So the whole suite runs on 1.5 on one Python version, after the
+      # installs above, which may move DuckDB. tests/test_ci_duckdb_floor.py holds this.
+      - name: Hold DuckDB 1.5 on this Python version
+        if: matrix.python-version == '3.11'
+        env:
+          PIP_TIMEOUT: "30"
+        run: |
+          # What a pull request installs; the daily run, without constraints, takes the newest 1.5.x.
+          spec="duckdb==1.5.6"
+          [ -n "${PIP_CONSTRAINT:-}" ] || spec="duckdb>=1.5,<1.6"
+          for attempt in 1 2 3; do
+            PIP_CONSTRAINT='' python -m pip install "${spec}" && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::pip install ${spec} failed 3 times; this is an install failure, not a test failure."
+              exit 1
+            fi
+            echo "::warning::pip install ${spec} failed (attempt ${attempt}/3); retrying in 30s."
+            sleep 30
+          done
+          python -c "import duckdb, sys; print('duckdb', duckdb.__version__); sys.exit(not duckdb.__version__.startswith('1.5.'))"
 
       # tests/fragments/test_compat_gate.py compares this checkout's output with the
       # v0.24.0 release, extracted with `git archive`. The checkout is shallow, so the
@@ -401,7 +423,7 @@ jobs:
       # ── Perf budgets (serial — must NOT run under xdist) ────────
       # Wall-clock budgets (e.g. `fluid --help` < 2s) are meaningless
       # under `-n auto`: N workers contend for CPU and inflate subprocess
-      # timings past budget (3.10 saw 2.275s vs the 2.0s gate). Run the
+      # timings past budget (one leg saw 2.275s vs the 2.0s gate). Run the
       # perf suite serially in its own step so the gate stays accurate
       # and reliable — this is how it passed before the suite went
       # parallel. ``tests/perf`` is excluded from the parallel run above
@@ -436,15 +458,15 @@ jobs:
           retention-days: 14
 
   # ── Test (Python X): the required check of each Python version ───────
-  # Branch protection and the merge queue require the five names
-  # `Test (Python 3.10)` .. `Test (Python 3.14)`; this job carries each of
+  # Branch protection and the merge queue require the four names
+  # `Test (Python 3.11)` .. `Test (Python 3.14)`; this job carries each of
   # them, so the shards can be split, renamed or moved without a change to
   # the repository's rules. It fails unless every shard of its own version
   # ended `success`: a failed, cancelled, skipped or missing shard, or one
   # nobody listed, all fail it.
   #
-  # `needs.test.result` would be one answer for all ten shard jobs, so a
-  # failure in 3.10 would fail the 3.11 to 3.14 checks as well and hide which
+  # `needs.test.result` would be one answer for all twelve shard jobs, so a
+  # failure in 3.11 would fail the 3.12 to 3.14 checks as well and hide which
   # version broke. The job reads the jobs of this run from the API instead
   # (`actions: read`, nothing else), takes the latest execution of each
   # shard, so that a re-run of the failed jobs counts and an earlier failure
@@ -467,7 +489,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Every shard of this Python version passed
         env:
@@ -1289,7 +1311,9 @@ jobs:
   # ──────────────────────────────────────────────────────────────
   # DuckDB versions. pyproject.toml takes duckdb>=1.5.0,<3, so every other job
   # gets a 2.x (the recorded one; the newest in the daily run), never the floor and never
-  # 1.5 (DuckDB 2 needs Python 3.11 or newer: the Python 3.10 jobs get 1.5.x).
+  # 1.5: the whole suite runs on 1.5 only in the `test` jobs of Python 3.11, which hold it.
+  # Here the floor and 1.5.x legs run what differs between versions, and so does the floor
+  # leg of `live-databases`.
   # Three legs, each on a supported Python: the floor the sandbox enforces
   # (MIN_DUCKDB_VERSION, read from the code, so the two cannot drift), a 1.5.x
   # and a 2.x, each the newest in the daily run. Each runs what differs between DuckDB
@@ -1385,12 +1409,16 @@ jobs:
             tests/providers/test_duckdb_compat.py \
             tests/providers/test_duckdb_sandbox.py \
             tests/providers/test_duckdb_sandbox_links.py \
+            tests/providers/test_duckdb_sandbox_backslash.py \
             tests/providers/test_duckdb_sandbox_junction.py \
             tests/forge/test_federation_workspace_id_windows.py \
             tests/providers/test_duckdb_sandbox_statements.py \
             tests/providers/test_duckdb_sandbox_secret_statements.py \
             tests/providers/test_duckdb_sandbox_s3_url_parameters.py \
             tests/cli/test_verify_object_store_output.py \
+            tests/cli/test_local_output_names.py \
+            tests/cli/test_fluid_test_invariants.py \
+            tests/providers/test_local_reference_rules.py \
             tests/providers/test_duckdb_sandbox_sql_paths.py \
             tests/providers/test_duckdb_sandbox_spill.py \
             tests/providers/test_duckdb_sandbox_remote_prefix.py \
@@ -1477,6 +1505,7 @@ jobs:
       - name: Run the sqlglot-version-sensitive tests on the floor
         run: |
           python -m pytest -q \
+            tests/build_runners/test_masks_of_every_output.py \
             tests/iac/test_iac_row_filter_predicates.py \
             tests/profiler/consumer_queries/test_check.py \
             tests/profiler/consumer_queries/test_sqlglot_tokens.py \

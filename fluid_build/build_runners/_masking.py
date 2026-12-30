@@ -108,7 +108,7 @@ import importlib
 import logging
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -721,6 +721,46 @@ def _declared_schema(expose: Mapping[str, Any]) -> List[Mapping[str, Any]]:
     if not isinstance(raw, list):
         return []
     return [c for c in raw if isinstance(c, Mapping) and c.get("name")]
+
+
+def rules_not_applied(outputs: Sequence[Mapping[str, Any]]) -> str:
+    """Why a DuckDB acquisition build that names ``outputs`` would not apply every rule they
+    declare, else ``""``.
+
+    The build treats all its rows, the dead-letter file included, with the rules of its first
+    output. A later output may leave some of them out, but a rule that the first one does not
+    have in the same form (column, strategy and parameters) would not be applied. Nor would a
+    distortion, even in the same form: it is planned from the schema, the invariants and the
+    contributor key of the first output. An output that another stage delivers is not counted.
+    The runner, ``fluid validate`` and ``fluid plan`` all ask here. Raises
+    :class:`MaskingPolicyError` for a rule that cannot be read.
+    """
+    from ._acquisition_destination import _split_delivered
+
+    landed = _split_delivered(outputs)[0]
+    if len(landed) < 2:
+        return ""
+
+    def folded(rule: MaskingRule) -> MaskingRule:
+        return replace(rule, column=rule.column.lower())
+
+    first = [folded(rule) for rule in masking_rules(landed[0])]
+    missing = {
+        _expose_label(other): [
+            rule.column
+            for rule in masking_rules(other)
+            if rule.distorting or folded(rule) not in first
+        ]
+        for other in landed[1:]
+    }
+    named = [f"{label} ({', '.join(columns)})" for label, columns in missing.items() if columns]
+    if not named:
+        return ""
+    return (
+        f"the build would not apply policy.privacy.masking of {', '.join(named)}: it treats all "
+        f"its rows with the rules of its first output, {_expose_label(landed[0])}. Give each "
+        "masked output a build of its own."
+    )
 
 
 def is_string_type(declared: Any) -> bool:

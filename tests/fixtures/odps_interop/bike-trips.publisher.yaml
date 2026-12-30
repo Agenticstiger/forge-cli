@@ -15,7 +15,9 @@ contract:
 defaultOutput: trips
 
 # Outputs that also get an ODCS contract. The other ones point to the FLUID contract.
+# "version" is the version of ODCS that the contract is written in.
 odcs:
   trips:
     url: https://example.org/contracts/trips.odcs.yaml
+    version: 3.1.0
     status: draft

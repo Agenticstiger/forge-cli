@@ -1848,6 +1848,17 @@ def _masking_unchecked_rules(expose_name: str, result: Dict[str, Any]) -> List[s
     ]
 
 
+def _local_masking_not_read(expose_name: str, expose: Mapping[str, Any]) -> List[str]:
+    """``expose.column`` for each column a local expose declares masking on, for one verify has no
+    reader for: nothing says whether its values are treated."""
+    from fluid_build.iac.masking_gate import declared_masking_columns
+    from fluid_build.providers.local.planner import _binding_is_local
+
+    if not _binding_is_local(expose):
+        return []
+    return [f"{expose_name}.{column}" for column in declared_masking_columns(expose) or []]
+
+
 def _render_local_file_result(result: Dict[str, Any], show_diffs: bool) -> None:
     """Console view of a :func:`_verify_local_file` result.
 
@@ -1996,6 +2007,14 @@ def _render_findings_dimensions(dimensions: Dict[str, Any]) -> None:
                 cprint(f"         Fix: {warning}", markup=False)
             continue
         _render_failed_dimension(dimension)
+
+
+def _render_restriction_notes(dimension: Any, what: str = "Column restrictions") -> None:
+    """What a restriction check of a Lake Formation table could not judge, or holds only as far
+    as the contract can say: printed, and no finding of its own."""
+    if isinstance(dimension, dict) and dimension.get("status") == "warn":
+        cprint(f"\n   🔍 {what} (Lake Formation)")
+        cprint(f"      ⚠️  WARN - {dimension.get('message', '')}", markup=False)
 
 
 def _render_failed_dimension(dimension: Dict[str, Any]) -> None:
@@ -2977,6 +2996,10 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
             cprint_literal(f"   ⏭️  Skipped: {result.get('error', 'no verifier for this format')}")
             unsupported_count += 1
             unsupported_exposes.append(expose_name)
+            unread = _local_masking_not_read(expose_name, expose_config)
+            if unread:
+                cprint_literal(f"   ⚪ Masking was not checked: {', '.join(unread)}")
+                unchecked_masking.extend(unread)
             continue
 
         if result["status"] == "error":
@@ -3108,6 +3131,8 @@ def _run(args: argparse.Namespace, logger: logging.Logger, managed_half: Dict[st
         # Databricks: reader access to the catalog, and the dbt jobs. An Iceberg
         # table on AWS: its freshness against qos.freshnessSLO.
         _render_findings_dimensions(dimensions)
+        _render_restriction_notes(dimensions.get("columnRestrictions"))
+        _render_restriction_notes(dimensions.get("restrictedFiles"), "Files of restricted readers")
 
         # Remediation guidance
         cprint(f"\n   💡 Remediation: {severity.get('remediation', 'UNKNOWN')}")

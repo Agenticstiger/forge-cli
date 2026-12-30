@@ -409,6 +409,7 @@ def _run_serve(args, logger: logging.Logger) -> int:
     from fluid_build._mcp_compat import require_sdk
     from fluid_build.output_ports.mcp import find_expose, run_stdio
     from fluid_build.output_ports.mcp.policy import audit_required
+    from fluid_build.policy.shared_table import shared_table_warnings
     from fluid_build.util.masked_values import mask_name, mask_printed
 
     # Before anything is printed or logged: without the SDK the server cannot start.
@@ -463,6 +464,9 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.write(mask_printed(columns_unreadable))
         sys.stderr.flush()
         return 2
+    for notice in shared_table_warnings(contract, second_is=lambda each: each is expose):
+        sys.stderr.write(mask_printed(f"fluid mcp output-port: warning: {notice}\n"))
+        sys.stderr.flush()
     policy = _build_policy(args, contract_path=contract_path, expose=expose, contract=contract)
     tool_refusal = _tool_name_refusal(policy)
     if tool_refusal is not None:
@@ -787,6 +791,7 @@ def _build_doctor_report(
             logger=logger,
             readable_paths=readable_paths,
         )
+        driver.contract_dir = contract_path.resolve().parent
         descriptor = driver.descriptor()
         report["checks"].append(
             {"name": "driver_load", "status": "ok", "detail": descriptor.dialect}

@@ -66,6 +66,14 @@ def _glue_cataloged(binding: Mapping[str, Any], exposure: Mapping[str, Any]) -> 
     return is_glue_cataloged({**binding, "location": location})
 
 
+def _redshift_keeps(contract: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """Whether Redshift Serverless keeps the table, so that nothing is planned for it in Glue
+    (``iac/providers/aws_redshift.py``, the rule of the OpenTofu module)."""
+    from fluid_build.iac.providers.aws_redshift import keeps_table
+
+    return keeps_table(contract, exposure)
+
+
 def _refuse_unknown_iceberg_catalog(
     binding: Mapping[str, Any], location: Mapping[str, Any], exposure: Mapping[str, Any]
 ) -> None:
@@ -279,6 +287,9 @@ def _plan_infrastructure(
         if not isinstance(binding, dict):
             continue
         platform = binding.get("platform", "").lower()
+
+        if platform in ["aws", "glue", "athena"] and _redshift_keeps(contract, exposure):
+            continue
 
         # Handle different binding formats
         if platform in ["aws", "glue", "athena"] and not _glue_cataloged(binding, exposure):
@@ -561,7 +572,14 @@ def _plan_exposures(
         platform = binding.get("platform", "").lower()
         contract_schema = exposure.get("contract", {}).get("schema", [])
 
-        if platform in ["aws", "glue", "athena"] and not _glue_cataloged(binding, exposure):
+        if platform in ["aws", "glue", "athena"] and _redshift_keeps(contract, exposure):
+            logger.debug(
+                format_event(
+                    "glue_table_skipped", expose=exposure_id, catalog="redshift_serverless"
+                )
+            )
+
+        elif platform in ["aws", "glue", "athena"] and not _glue_cataloged(binding, exposure):
             # The table lives in its own Iceberg catalog (Lakekeeper, a REST
             # catalog...), whose writer creates it: no Glue Iceberg table here.
             logger.debug(

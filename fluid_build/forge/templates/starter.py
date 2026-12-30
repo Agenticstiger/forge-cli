@@ -348,7 +348,7 @@ solid foundation for building data products with best practices and modern tooli
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - SQL database (for local development)
 - Git
 

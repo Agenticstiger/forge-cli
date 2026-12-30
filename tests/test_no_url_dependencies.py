@@ -52,13 +52,13 @@ def test_the_scan_sees_the_requirements():
         "x @ file:///tmp/x.whl",
         "https://example.com/x.whl",
         "git+https://github.com/a/b.git",
-        "x[extra] @ http://h/x.zip ; python_version >= '3.10'",
+        "x[extra] @ http://h/x.zip ; python_version >= '3.11'",
     ],
 )
 def test_the_scan_catches_each_url_shape(requirement):
     assert _is_url(requirement)
 
 
-@pytest.mark.parametrize("requirement", ["duckdb>=1.5.0", "x[a,b]>=1; python_version < '3.11'"])
+@pytest.mark.parametrize("requirement", ["duckdb>=1.5.0", "x[a,b]>=1; python_version < '3.12'"])
 def test_the_scan_passes_a_version_requirement(requirement):
     assert not _is_url(requirement)

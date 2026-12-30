@@ -19,7 +19,7 @@ _spec.loader.exec_module(budget)
 
 
 def test_parse_packages_normalises_and_ignores_markers_and_comments() -> None:
-    compiled = "# a comment\nPyYAML==6.0\ntyping_extensions==4.0 ; python_version < '3.11'\n\n"
+    compiled = "# a comment\nPyYAML==6.0\ntyping_extensions==4.0 ; python_version < '3.12'\n\n"
     assert budget.parse_packages(compiled) == ["pyyaml", "typing-extensions"]
 
 

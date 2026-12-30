@@ -37,9 +37,7 @@ MAX_SOURCES = 20
 #: is the first assignment, the one that starts the chain), or ``None`` for a path that ended.
 State = Optional[FrozenSet[int]]
 
-_TRY_NODES = tuple(
-    getattr(ast, name) for name in ("Try", "TryStar") if hasattr(ast, name)
-)  # TryStar is 3.11+
+_TRY_NODES = (ast.Try, ast.TryStar)
 #: Context managers that may swallow an exception, and so end their body early.
 _SWALLOWERS = frozenset({"suppress", "ExitStack", "AsyncExitStack"})
 _EMPTY: FrozenSet[int] = frozenset()

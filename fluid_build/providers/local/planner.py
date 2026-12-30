@@ -1769,10 +1769,10 @@ def local_masking(
 
     The one decision every place asks (validate, plan, the provider, apply): ``None`` when
     nothing is asked of this provider, which is when the expose declares no masking, is bound
-    to another platform, or ``build`` is one this planner does not run (an acquisition build on
-    DuckDB masks at landing; a Spark build, an external job and a streaming sink land their
-    own). ``build`` is ``None`` for an expose this provider copies from an input table, which
-    no build writes. Otherwise the rules, split by whether the written data can show them.
+    to another platform, or ``build`` is one this planner does not run: an acquisition build on
+    DuckDB masks at landing, and ``iac/masking_gate.py`` refuses or notes every other one that writes the
+    expose. ``build`` is ``None`` for an expose this provider copies from an input table, which no
+    build writes. Otherwise the rules, split by whether the written data can show them.
     """
     if not _binding_is_local(expose) or (build is not None and not _writes_locally(build)):
         return None

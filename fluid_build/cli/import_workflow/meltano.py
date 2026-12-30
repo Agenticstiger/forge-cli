@@ -13,6 +13,7 @@ import yaml
 
 from fluid_build.util.source_names import usable_names
 
+from ._settings import connection_settings
 from .registry import Importer, ImportReport
 
 
@@ -76,7 +77,7 @@ class MeltanoImporter(Importer):
                     "properties": {
                         "source": {
                             "kind": tap_kind,
-                            "connection": _redact_secrets(config),
+                            "connection": connection_settings(config, report),
                             "mode": "full_refresh",
                             "streams": usable_names(
                                 "stream", _streams_from_select(extractor), report.unsupported.append
@@ -104,21 +105,6 @@ class MeltanoImporter(Importer):
         if not config:
             report.required_defaults.append("source.connection (provide tap-specific config)")
         return contract, report
-
-
-def _redact_secrets(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Replace literal secrets with placeholders so the converted contract
-    doesn't leak credentials. Heuristic: any key containing 'token',
-    'password', 'secret', 'key' becomes ``${ENV_VAR}``.
-    """
-    redacted = {}
-    for k, v in (config or {}).items():
-        lk = k.lower()
-        if any(s in lk for s in ("token", "password", "secret", "key", "credential")):
-            redacted[k] = f"{{{{ env.{k.upper()} }}}}"
-        else:
-            redacted[k] = v
-    return redacted
 
 
 def _streams_from_select(extractor: Dict[str, Any]) -> List[str]:

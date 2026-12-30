@@ -24,7 +24,7 @@ from fluid_build.build_runners.kafka_connect.iceberg_sink_validation import (
 )
 from fluid_build.providers._iceberg_catalog import DYNAMODB_CATALOG_IMPL, resolve_iceberg_catalog
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 _JDBC_URI = "jdbc:postgresql://pg:5432/iceberg"
 

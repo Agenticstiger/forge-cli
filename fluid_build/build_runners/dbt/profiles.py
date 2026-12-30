@@ -28,6 +28,14 @@ from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Set, 
 
 import yaml
 
+from fluid_build._build_region import (
+    athena_region,
+    bigquery_location,
+    glue_region,
+    redshift_region,
+    redshift_uses_iam,
+    redshift_workgroup,
+)
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build._gcp_project import (
     DEFAULT_LOCATION,
@@ -48,6 +56,7 @@ from fluid_build.util.env_templates import placeholder_names, render_contract
 
 from .._path_safety import is_inside, repo_root_of, workspace_root_of
 from ..base import _resolve_env_placeholders
+from ._profile_hosts import check_profile_hosts
 
 LOG = logging.getLogger("fluid.build_runners.dbt.profiles")
 
@@ -717,6 +726,21 @@ def _prepare_duckdb_directory(
         ) from None
 
 
+def _refuse_backslash(build: Mapping[str, Any], field: str, *paths: Any) -> None:
+    """Refuse a DuckDB database with a backslash in its path, on macOS and Linux: dbt's DuckDB
+    would write it into another folder from DuckDB 2 on."""
+    if os.sep == "/" and any("\\" in str(path) for path in paths):
+        raise _duckdb_error(
+            build,
+            field,
+            "has a DuckDB database with a backslash in its path",
+            "On macOS and Linux a backslash is a letter of a name. DuckDB 2 takes it for the "
+            "separator of folders, so dbt would write another file than the one that is named.",
+            "Write the path with '/': it works on Windows too. A folder with a backslash in its "
+            "own name has to be renamed.",
+        )
+
+
 def _host_duckdb_file(build: Mapping[str, Any], field: str, text: str, site: DuckDBSite) -> str:
     """A database file a contract names, for a host run: where DuckDB would open it, confined
     to the project's workspace, or to a directory the operator lists in
@@ -734,6 +758,7 @@ def _host_duckdb_file(build: Mapping[str, Any], field: str, text: str, site: Duc
             "The value is not a file path the operating system can resolve.",
             "Write a plain path inside the project, or leave the path out.",
         ) from None
+    _refuse_backslash(build, field, candidate, resolved)
     if not is_inside(resolved, site.workspace) and not any(
         is_inside(resolved, root) for root in _operator_dirs(build, field)
     ):
@@ -792,6 +817,7 @@ def _default_duckdb_path(build: Mapping[str, Any], site: Optional[DuckDBSite]) -
     default_field = "the default database under the dbt project"
     if _JINJA_RE.search(str(target)):
         raise _refuse_jinja(build, default_field, resolved=True)
+    _refuse_backslash(build, default_field, target, os.path.realpath(target))
     _prepare_duckdb_directory(build, default_field, target, site)
     return str(target / "dev.duckdb")
 
@@ -847,6 +873,7 @@ def _duckdb_database(
             "contract chooses.",
             _DUCKDB_KEEP_INSIDE,
         )
+    _refuse_backslash(build, field, text)
     if site is None or site.in_container():
         return text
     return _host_duckdb_file(build, field, text, site)
@@ -1033,9 +1060,9 @@ def _bigquery_location(
 ) -> str:
     """The location dbt runs its jobs in, and creates a dataset in: the build's own, else the one
     the module of ``fluid apply`` gives the datasets of its tables, else ``GCP_REGION``."""
-    named = resources.get("location")
-    if named:
-        return str(named)
+    named = bigquery_location(resources)
+    if named and named.by_build:
+        return str(named.region)
     datasets = datasets_of_the_build(contract, build, lambda written: str(render_contract(written)))
     try:
         found = location_of(datasets)
@@ -1046,7 +1073,7 @@ def _bigquery_location(
             fix=f"{several.fix} Or set execution.runtime.resources.location on the build.",
             doc=doc_url(),
         ) from None
-    location = found or os.getenv(GCP_REGION_ENV) or DEFAULT_LOCATION
+    location = found or (str(named.region) if named else DEFAULT_LOCATION)
     unsure = [each.name for each in datasets if not (each.created or each.region)]
     if unsure:
         LOG.warning(
@@ -1193,13 +1220,7 @@ def _profile_for_runtime(
                 or os.getenv("S3_STAGING_DIR")
                 or ""
             ),
-            "region_name": (
-                resources.get("region")
-                or resources.get("region_name")
-                or os.getenv("AWS_REGION")
-                or os.getenv("AWS_DEFAULT_REGION")
-                or ""
-            ),
+            "region_name": found.region if (found := athena_region(resources)) else "",
             "database": resources.get("database") or "awsdatacatalog",
             "schema": resources.get("schema") or resources.get("glue_database") or "default",
             "threads": int(resources.get("threads") or props.get("threads") or 4),
@@ -1236,12 +1257,7 @@ def _profile_for_runtime(
                 or os.getenv("AWS_GLUE_ROLE_ARN")
                 or ""
             ),
-            "region": (
-                resources.get("region")
-                or os.getenv("AWS_REGION")
-                or os.getenv("AWS_DEFAULT_REGION")
-                or ""
-            ),
+            "region": found.region if (found := glue_region(resources)) else "",
             "workers": int(resources.get("workers") or props.get("workers") or 5),
             "worker_type": str(resources.get("worker_type") or props.get("worker_type") or "G.1X"),
             "schema": resources.get("schema") or resources.get("glue_database") or "default",
@@ -1268,14 +1284,8 @@ def _profile_for_runtime(
         # ``is_serverless: true`` + ``serverless_work_group`` — no static
         # admin password needed; AWS_PROFILE-based IAM auth resolves
         # temporary creds via ``redshift-serverless:GetCredentials``.
-        workgroup = (
-            resources.get("workgroup")
-            or resources.get("serverless_work_group")
-            or os.getenv("REDSHIFT_SERVERLESS_WORKGROUP")
-        )
-        use_iam = bool(iam_profile or os.getenv("REDSHIFT_USE_IAM")) and bool(
-            cluster_id or workgroup
-        )
+        workgroup = redshift_workgroup(resources)
+        use_iam = redshift_uses_iam(resources)
 
         output = {
             "type": "redshift",
@@ -1307,9 +1317,8 @@ def _profile_for_runtime(
             output["method"] = "iam"
             if iam_profile:
                 output["iam_profile"] = iam_profile
-            region = (
-                resources.get("region") or os.getenv("REDSHIFT_REGION") or os.getenv("AWS_REGION")
-            )
+            found = redshift_region(resources)
+            region = found.region if found else None
             if region:
                 output["region"] = region
             if workgroup:
@@ -1481,7 +1490,8 @@ def resolve_dbt_profiles_dir(
     connects to and the credentials it sends there, so every profile location
     the project supplies must resolve inside the project
     (:func:`_refuse_profile_outside_the_project`). A relative ``profiles_dir``
-    is read from the contract's directory, where dbt runs.
+    is read from the contract's directory, where dbt runs. The hosts in a profile
+    the project supplies are judged too (:mod:`._profile_hosts`).
 
     A profile forge writes with a DuckDB database also gets the place that database lives
     (:class:`DuckDBSite`, from ``run``).
@@ -1498,6 +1508,7 @@ def resolve_dbt_profiles_dir(
         _refuse_profile_outside_the_project(
             build, chosen / "profiles.yml", workspace, "profiles.yml"
         )
+        _check_hosts(build, chosen, project_config)
         return chosen.resolve(), None
     operator = os.getenv("DBT_PROFILES_DIR")
     if operator:
@@ -1509,6 +1520,7 @@ def resolve_dbt_profiles_dir(
             _refuse_profile_outside_the_project(
                 build, candidate / "profiles.yml", workspace, "profiles.yml"
             )
+            _check_hosts(build, candidate, project_config)
             return candidate, None
 
     site = DuckDBSite(project_dir, base, workspace, run.in_container, run.prepare)
@@ -1518,7 +1530,20 @@ def resolve_dbt_profiles_dir(
     if generated[0] is None:
         # No --profiles-dir: dbt reads profiles.yml from its working directory.
         _refuse_profile_outside_the_project(build, base / "profiles.yml", workspace, "profiles.yml")
+        _check_hosts(build, base, project_config)
     return generated
+
+
+def _check_hosts(build: Mapping[str, Any], folder: Path, project_config: Dict[str, Any]) -> None:
+    """Judge the hosts of the project's own ``profiles.yml`` in ``folder``, if there is one."""
+    props = build.get("properties") or {}
+    target = props.get("target") or os.getenv("DBT_TARGET")
+    check_profile_hosts(
+        build,
+        folder / "profiles.yml",
+        _resolve_dbt_profile_name(props, project_config),
+        str(target) if target else None,
+    )
 
 
 #: What a lookup reports for an entry that is not there, as ``Path.exists()``

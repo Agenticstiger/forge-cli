@@ -16,7 +16,7 @@ import json
 import pytest
 
 # These build real boto3 clients under botocore's Stubber: botocore alone (the `local` extra
-# carries it) is not enough, and CI's Python 3.10 leg has no boto3.
+# carries it) is not enough, and a dev and local install may not have boto3.
 pytest.importorskip("boto3")
 
 from fluid_build.build_runners.spark import _adapters as ad

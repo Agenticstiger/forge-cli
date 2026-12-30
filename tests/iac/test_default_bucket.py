@@ -309,8 +309,8 @@ def test_a_table_that_redshift_keeps_needs_no_bucket(
     check_default_bucket(contract, writes=True, preview=False, clients=s3)
     assert s3.asked == [] and default_bucket_uses(contract) == []
     module = _generate(tmp_path, contract, monkeypatch)
-    [table] = module["resource"]["aws_glue_catalog_table"].values()
-    assert "precondition" not in table["lifecycle"] and _pin(module) == "~> 6.0"
+    assert not [kind for kind in module["resource"] if kind.startswith("aws_glue_catalog_")]
+    assert "precondition" not in json.dumps(module) and _pin(module) == "~> 6.0"
     contract["exposes"][0]["binding"]["format"] = "iceberg"
     assert default_bucket_uses(contract), "Glue writes the metadata file of an Iceberg table"
 
@@ -664,7 +664,7 @@ def test_an_account_that_cannot_be_told_says_what_to_do(
         remedy = "aws sts get-caller-identity"
     with pytest.raises(CLIError) as refused:
         check_default_bucket(_contract(), writes=True, preview=False, clients=s3)
-    assert remedy in str(refused.value.context) and "s3:ListBucket" not in str(
+    assert remedy in str(refused.value.context) and "Give the role" not in str(
         refused.value.context
     )
     check_default_bucket(_contract(), writes=False, preview=False, clients=s3)

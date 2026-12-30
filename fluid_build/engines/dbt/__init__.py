@@ -129,6 +129,7 @@ class DbtEngine(TransformationEngine):
             not_of,
             written_beside,
         )
+        from ._pins import FolderPins
 
         absent = not_of(contract, build)
         model_files = generate_models(
@@ -142,6 +143,20 @@ class DbtEngine(TransformationEngine):
         files.update(model_files)
         if any("fluid_placeholder(" in text for text in model_files.values()):
             files[_placeholder.MACRO_PATH] = _placeholder.MACRO
+        if adapter == "bigquery":
+            from fluid_build.iac.providers.gcp import bigquery_table_name
+
+            from ._own_place import governed_bigquery_models, governed_bigquery_refusal
+
+            sql_of = {path.rsplit("/", 1)[-1]: text for path, text in model_files.items()}
+            for expose_id, expose in governed_bigquery_models(contract, build):
+                # A modelling layout names the model after the table.
+                own = sql_of.get(f"{expose_id}.sql") or sql_of.get(
+                    f"{bigquery_table_name(expose)}.sql", ""
+                )
+                refusal = governed_bigquery_refusal(expose, expose_id, own)
+                if refusal:
+                    raise ValueError(refusal)
 
         # The model names this generation actually wrote. Both schema.yml and
         # semantic_models.yml name their entries after the *expose*, while the
@@ -157,12 +172,12 @@ class DbtEngine(TransformationEngine):
         }
         own_place: Set[str] = set()
         if adapter == "bigquery":
-            from ._bigquery_layout import names_its_place
+            from ._own_place import place_keys
 
             own_place = {
                 path.rsplit("/", 1)[-1][: -len(".sql")]
                 for path, sql in files.items()
-                if path.startswith("models/") and path.endswith(".sql") and names_its_place(sql)
+                if path.startswith("models/") and path.endswith(".sql") and place_keys(sql)
             }
         from ._table_writers import left_to_another_build, say_tables
 
@@ -192,7 +207,9 @@ class DbtEngine(TransformationEngine):
         from ._databricks_names import names_on_disk, warn_of_layout
 
         technique = transformation_intent.data_modeling_technique if transformation_intent else None
-        if technique not in {"data_vault_2", "dimensional"}:
+        layout = technique in {"data_vault_2", "dimensional"}
+        pins = FolderPins(contract, build, output_dir, own_folder=own_folder)
+        if not layout:
             # ``--model-contracts`` (opt-in): emit dbt model contracts on the
             # expose models. data_type must be adapter-correct (BigQuery has
             # no varchar), so resolve the adapter from the build's platform.
@@ -214,6 +231,7 @@ class DbtEngine(TransformationEngine):
                 own_place=own_place,
                 left=left,
                 misplaced=misplaced_tables(contract, build) if adapter == "databricks" else {},
+                beside=pins.tied_again(files),
             )
             files.update(schema_files)
             # A uniqueness rule over several columns is a forge-owned generic test: the
@@ -286,6 +304,8 @@ class DbtEngine(TransformationEngine):
                 from .schema_yml import _mesh_only_output
 
                 files.update(_mesh_only_output(mesh_hub))
+
+        pins.refuse_untied(files, on_snowflake=adapter == "snowflake", layout=layout)
 
         # profiles.yml
         profiles_content = generate_profiles(contract, build, output_dir=output_dir)

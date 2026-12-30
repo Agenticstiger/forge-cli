@@ -8,7 +8,7 @@
 # --universal resolves once for every platform and Python version at or above
 # --python-version, so a lock serves every interpreter from there up. Each lock
 # is compiled for the oldest Python that installs it (see the case below): the
-# CI tools and the type checker run across the matrix, so they start at 3.10.
+# CI tools and the type checker run across the matrix, so they start at 3.11.
 # --generate-hashes records every wheel and sdist hash, so
 # `pip install --require-hashes -r <file>` rejects anything else.
 #
@@ -71,7 +71,7 @@ fi
 
 for target in "${targets[@]}"; do
   case "${target}" in
-    ci-tools | ci-typecheck | ci-provider-sdk) compile_one "${target}" 3.10 ;;
+    ci-tools | ci-typecheck | ci-provider-sdk) compile_one "${target}" 3.11 ;;
     ci-security | ci-dagster | ci-prefect | verify-image | singer-tap | release-tools) compile_one "${target}" 3.12 ;;
     release-image) compile_one "${target}" 3.14 ;;
     ci-credential-pairing)
@@ -85,7 +85,7 @@ for target in "${targets[@]}"; do
         --extra snowflake --extra databricks --extra litellm --extra mcp --extra lineage --extra kafka \
         --override requirements/ci-constraints.overrides \
         --universal \
-        --python-version 3.10 \
+        --python-version 3.11 \
         ${uv_options[@]+"${uv_options[@]}"} \
         --output-file requirements/ci-constraints.txt
       ;;

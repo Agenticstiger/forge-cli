@@ -386,10 +386,7 @@ def test_a_profile_path_that_cannot_be_read_gives_no_name_and_raises_nothing(
 def test_a_profile_nested_too_deep_for_the_parser_gives_no_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    try:
-        import tomllib
-    except ModuleNotFoundError:  # Python 3.10 reads the profile with tomli
-        tomllib = pytest.importorskip("tomli")
+    import tomllib
 
     def too_deep(_handle: Any) -> Any:
         raise RecursionError

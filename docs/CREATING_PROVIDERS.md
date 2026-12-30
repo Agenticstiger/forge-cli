@@ -116,6 +116,10 @@ def __init__(self, *, project=None, region=None, logger=None, **kwargs):
 All providers receive `project`, `region`, and `logger` from the CLI. Extra
 keyword arguments are stored in `self.extra`.
 
+Log through that `logger`, or through the helper methods below, which use it.
+The lines of a logger with a name of your own are shown from `WARNING` up only,
+like those of any library, unless `FLUID_LOG_WIRE=1` is set.
+
 ### Abstract Methods (required)
 
 | Method | Signature | Returns |
@@ -164,7 +168,7 @@ fluid-provider-mycloud/
 [project]
 name = "fluid-provider-mycloud"
 version = "0.1.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "data-product-forge>=0.7.1",    # for BaseProvider
     "mycloud-sdk>=1.0",       # your cloud SDK

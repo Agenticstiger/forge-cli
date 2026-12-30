@@ -350,16 +350,21 @@ def sign_release(
         SigningRefused: cosign could not sign, or wrote no bundle where it was asked to. The
             message names the file and never the key.
     """
-    from fluid_build.cli import _signing
+    from fluid_build.cli import _signing, _signing_notice
 
-    refused = SigningRefused(f"cosign could not sign {INDEX_NAME}, so nothing was published")
+    why = f"cosign could not sign {INDEX_NAME}, so no release was published"
     try:
         result = _signing.sign_blob(str(index), key_ref=key_ref, signing_config=signing_config)
     except CLIError:
-        raise refused from None
+        raise SigningRefused(why) from None
     bundle = index.with_name(SIGNATURE_NAME)
     if result.get("exit_code") != 0 or not _regular(bundle):
-        raise refused
+        left = ""
+        if _signing_notice.may_have_signed(result):
+            left = _signing_notice.left_behind(
+                key_ref, INDEX_NAME, signing_config=signing_config, certain=False
+            )
+        raise SigningRefused(f"{why}; {left}" if left else why)
     return bundle
 
 

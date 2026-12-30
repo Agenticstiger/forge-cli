@@ -816,16 +816,21 @@ def _is_named(key: Any, name: str, plain: bool = False) -> bool:
     return unicodedata.normalize("NFKC", key).lower() == name
 
 
-def strip_internal(value: Any, dropped: List[int], in_location: bool = False) -> Any:
+def strip_internal(
+    value: Any, dropped: List[int], in_location: bool = False, key: Any = None
+) -> Any:
     """``value`` without what may not be published, or :data:`DROP` when nothing is left.
 
     Adds the number of keys and strings left out to ``dropped[0]``, so a caller that
     reduces several blocks reports them in one :func:`report_left_out` line. ``in_location``
     says ``value`` is, or sits in, the ``location`` of a binding; the ``location`` key of a
     ``binding`` (or at the top of ``value``) sets it, and any other ``location`` (an office) does
-    not.
+    not. ``key`` is the one ``value`` is under, where that says what it holds (``headers``).
     """
-    return _strip(value, dropped, in_location, ())
+    from fluid_build.util.credential_shapes import leave_out_shapes
+
+    kept = _strip(value, dropped, in_location, ())
+    return kept if kept is DROP else leave_out_shapes(kept, dropped, DROP, key)
 
 
 def _strip(value: Any, dropped: List[int], in_location: bool, path: Tuple[Any, ...]) -> Any:
@@ -901,6 +906,22 @@ def carried(value: Any, *, where: str) -> Any:
     result = strip_internal(value, dropped)
     report_left_out(where, dropped[0])
     return result
+
+
+def carried_text(text: str, contract: Mapping[str, Any], *, where: str) -> str:
+    """``text``, words for people out of ``contract``, or ``""`` when it holds a credential: it goes
+    whole. It gets the two looks a table's description gets (``iac/published_texts.py``), which
+    know prose: a page with ``?key=opening-hours`` in it stays, that :func:`carried` leaves out of
+    a block of settings. What this process knows decides nothing."""
+    from fluid_build.util.credential_shapes import mask_shapes
+    from fluid_build.util.prose_masking import hosted, mask_prose, own_secrets
+
+    with hosted():
+        secrets = own_secrets(contract)
+    if mask_shapes(mask_prose(text, secrets)) == text:
+        return text
+    report_left_out(where, 1)
+    return ""
 
 
 def _string_list(value: Any) -> Optional[List[str]]:
@@ -1016,15 +1037,23 @@ def _clean_entry(name: Any, value: Any, dropped: List[int]) -> Any:
     An entry that is a list keeps each of its items that holds no credential as it was and
     leaves out each item that holds one, whole: a custom property without its value, a
     definition without its URL or a server without its host would be a different thing, not
-    the same one with a part missing.
+    the same one with a part missing. So do a pair and a flag with its value.
     """
+    from fluid_build.util.credential_shapes import credential_places, key_at
+
     if not isinstance(value, (list, tuple)):
-        return strip_internal(value, dropped)
+        return strip_internal(value, dropped, key=name)
+    gone, count = credential_places(value, name)
+    dropped[0] += count
     kept: List[Any] = []
-    for item in value:
+    for place, item in enumerate(value):
+        if place in gone:
+            continue
         before = dropped[0]
         cleaned = (
-            _clean_server(item, dropped) if name == "servers" else strip_internal(item, dropped)
+            _clean_server(item, dropped)
+            if name == "servers"
+            else strip_internal(item, dropped, key=key_at(value, place, name))
         )
         if dropped[0] == before:
             kept.append(cleaned)
@@ -1197,6 +1226,7 @@ __all__ = [
     "carried_extensions",
     "carried_items",
     "carried_passthrough",
+    "carried_text",
     "holds_host_userinfo",
     "holds_location_userinfo",
     "is_custom_property",

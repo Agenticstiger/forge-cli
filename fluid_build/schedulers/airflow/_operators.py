@@ -36,6 +36,8 @@ from fluid_build.providers.common.codegen_utils import (
     py_str_literal,
 )
 
+from ._config import snowflake_connection
+
 Emitted = Tuple[str, Set[str]]
 
 #: Import source for every name an emitter can ask for. A multi-line value is
@@ -727,7 +729,7 @@ def snowflake_task(ctx: TaskContext) -> Emitted:
         return generic_task(ctx)
 
     kwargs = [
-        ("conn_id", py_str_literal(ctx.config.get("connection_id", "snowflake_default"))),
+        ("conn_id", py_str_literal(ctx.config.get("connection_id") or snowflake_connection())),
         ("sql", py_str_literal(sql)),
     ]
     hook = {key: ctx.config[key] for key in ("warehouse", "database") if ctx.config.get(key)}

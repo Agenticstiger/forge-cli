@@ -17,7 +17,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from fluid_build._errors import spell
 from fluid_build.attribution.keys import environment_scoped
@@ -309,6 +309,23 @@ transformations, access grants, and orchestration tasks.
         default=None,
         help="generate HTML visualization (default path: plan.html in the current directory)",
     )
+    p.add_argument(
+        "--odps",
+        dest="odps_path",
+        default=None,
+        metavar="PATH",
+        help=(
+            "an ODPS 4.3 development draft document that pins the bundle: verify the bundle "
+            "being planned against its contract profile's checksum, and stop on a mismatch"
+        ),
+    )
+    p.add_argument(
+        "--odps-contract",
+        dest="odps_contract",
+        default=None,
+        metavar="NAME",
+        help="with --odps: the contract profile that names the bundle (default: default)",
+    )
     p.set_defaults(cmd=COMMAND, func=run)
 
 
@@ -371,6 +388,40 @@ def _planned_env(args: argparse.Namespace, bundle_path: Optional[Path]) -> Optio
     return str(requested) if requested else None
 
 
+def _verify_odps_contract(args: argparse.Namespace, logger: logging.Logger) -> None:
+    """``--odps``: the bundle being planned is the one the document's contract profile pins."""
+    from fluid_build.cli.security import validate_cli_path
+    from fluid_build.forge.core import odps_contract
+
+    if not is_bundle_path(args.contract):
+        raise CLIError(
+            1,
+            "plan_odps_needs_bundle",
+            {"error": "--odps checks the bytes of a bundle: plan the .tgz that was published."},
+        )
+    if not args.odps_path.strip():
+        raise CLIError(1, "plan_odps_needs_document", {"error": "--odps names no document."})
+    document = validate_cli_path(args.odps_path, mode="read", file_type="ODPS document")
+    try:
+        odps_contract.verify_archive(
+            odps_contract.load_document(Path(document)),
+            Path(args.contract),
+            "default" if args.odps_contract is None else args.odps_contract,
+        )
+    except odps_contract.OdpsContractError as exc:
+        raise CLIError(
+            1,
+            exc.event,
+            {
+                "odps": str(document),
+                "message": str(exc),
+                "expected": exc.expected,
+                "actual": exc.actual,
+            },
+        ) from exc
+    logger.info("odps_contract_verified", extra={"odps": str(document)})
+
+
 @_traced_stage("plan")
 @environment_scoped(_planned_env_of)
 def run(args, logger: logging.Logger) -> int:
@@ -383,6 +434,16 @@ def run(args, logger: logging.Logger) -> int:
     """
     try:
         _refuse_flags_that_need_tofu(args)
+        # ``is not None``: ``--odps ""`` (an unset variable) must not skip the check.
+        if isinstance(getattr(args, "odps_path", None), str):
+            _verify_odps_contract(args, logger)  # before anything is loaded or written
+        elif isinstance(getattr(args, "odps_contract", None), str):
+            # A named profile with no document would be a check that does not run.
+            raise CLIError(
+                1,
+                "plan_odps_contract_needs_odps",
+                {"error": "--odps-contract names a profile of a document: give it with --odps."},
+            )
 
         # UX hardening — accept bare ``fluid plan`` when CWD has a contract.
         from fluid_build.cli._common import auto_find_contract
@@ -434,6 +495,7 @@ def run(args, logger: logging.Logger) -> int:
         # non-zero exit, no plan.json written.
         _gate_contract_for_plan_or_apply(contract, logger, command="plan")
         refuse_credential_variables(contract)
+        refuse_unchosen_dbt_warehouse(contract)
         _warn_unusable_build_ids(contract)
         _note_local_masking(contract)
         _warn_unapplied_masking(contract)
@@ -987,6 +1049,7 @@ def _policy_engine_verdict(contract: Dict[str, Any]) -> Tuple[bool, str, List[st
     and fail the next. enforcementMode still does real work: under advisory it
     downgrades an allowedRegions mismatch to a warning, and warnings do not block.
     """
+    from .._build_region import VIEW_KEY
     from ..policy.sovereignty import DEFAULT_ENFORCEMENT_MODE, placement_view
     from ..policy.sovereignty import validate_sovereignty as _policy_check
 
@@ -995,7 +1058,8 @@ def _policy_engine_verdict(contract: Dict[str, Any]) -> Tuple[bool, str, List[st
     # to the operator must be the mode the verdict was computed under.
     mode = sovereignty.get("enforcementMode", DEFAULT_ENFORCEMENT_MODE)
     view = placement_view(contract)
-    if "{{" in json.dumps(view, default=str):
+    named_by_builds = json.dumps(view.get(VIEW_KEY), default=str)
+    if "{{" in json.dumps(view, default=str) or "${" in named_by_builds:
         # The region an apply would use, not the placeholder: a variable set here is filled in,
         # one that is not stays as written, and the finding says so.
         from ._common import resolve_env_templates_in_contract
@@ -1009,13 +1073,20 @@ def _policy_engine_verdict(contract: Dict[str, Any]) -> Tuple[bool, str, List[st
 
 
 def _env_region_findings(contract: Dict[str, Any], messages: List[str]) -> List[str]:
-    """The first line of each finding about an expose whose region is a placeholder."""
+    """The first line of each finding about an expose, or a build, whose region is a placeholder."""
+    from .._build_region import VIEW_KEY
     from ..policy.sovereignty import placement_view
 
+    view = placement_view(contract)
     templated = [
         f"[{expose['exposeId']}] "
-        for expose in placement_view(contract)["exposes"]
+        for expose in view["exposes"]
         if "{{" in json.dumps(expose["binding"]["location"], default=str)
+    ]
+    templated += [
+        f" of build {build['id']}] "
+        for build in view.get(VIEW_KEY, ())
+        if any(mark in json.dumps(build, default=str) for mark in ("{{", "${"))
     ]
     return [m.split("\n", 1)[0] for m in messages if any(name in m for name in templated)]
 
@@ -1045,7 +1116,8 @@ def _gate_sovereignty(
 
     One finding that does not block is said (unless ``say`` is off, for a run that prints the
     whole verdict later): one about a region written as ``{{ env.* }}``. ``fluid validate``
-    cannot know its value, so nothing else tells the operator.
+    cannot know its value, so nothing else tells the operator. A local expose in a bucket whose
+    region the contract does not name is always said: ``fluid apply`` may refuse it.
 
     Raises:
         CLIError: ``sovereignty_violation`` (exit 1).
@@ -1055,7 +1127,13 @@ def _gate_sovereignty(
         return
     blocked, mode, messages = _policy_engine_verdict(contract)
     if not blocked:
-        for message in _env_region_findings(contract, messages) if say else ():
+        from ..policy.sovereignty import unplaced_bucket_warnings
+
+        unplaced = [
+            " ".join(message.split())
+            for message in unplaced_bucket_warnings(filled_placement_view(contract))
+        ]
+        for message in (_env_region_findings(contract, messages) if say else []) + unplaced:
             cprint_literal(f"Sovereignty (enforcementMode={mode}): {message}")
         return
     cprint(
@@ -1173,19 +1251,29 @@ def check_managed_streaming_placement(contract: Dict[str, Any], logger: logging.
     Raises:
         SovereigntyViolationError: naming each place, the policy and what to write.
     """
-    from fluid_build.policy.sovereignty import placement_view
     from fluid_build.streaming.placement import check_managed_placement
-
-    from ._common import resolve_env_templates_in_contract
 
     if not contract.get("sovereignty"):
         return
-    view = placement_view(contract)
-    if "{{" in json.dumps(view, default=str):
-        # The regions an apply would use, as in :func:`_policy_engine_verdict`.
-        view = resolve_env_templates_in_contract(view, purpose=_PLAN_EMIT_PURPOSE, unset="defer")
-    for finding in check_managed_placement(contract, view):
+    for finding in check_managed_placement(contract, filled_placement_view(contract)):
         logger.warning(finding)
+
+
+def filled_placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
+    """What the sovereignty policy reads of ``contract`` (``policy.sovereignty.placement_view``)
+    with the regions an apply would use, as in :func:`_policy_engine_verdict`: a variable set here
+    is filled in, one that is not stays as written."""
+    from fluid_build.policy.sovereignty import placement_view
+
+    from ._common import resolve_env_templates_in_contract
+
+    view = placement_view(contract)
+    if "{{" not in json.dumps(view, default=str):
+        return view
+    filled: Dict[str, Any] = resolve_env_templates_in_contract(
+        view, purpose=_PLAN_EMIT_PURPOSE, unset="defer"
+    )
+    return filled
 
 
 def _gate_contract_for_plan_or_apply(
@@ -1306,6 +1394,7 @@ def _gate_contract_for_plan_or_apply(
     # declared, or names an ``apply`` nothing would read (``build_runners/_sink_changes``,
     # which ``fluid validate`` reports too): such a sink would append changes silently.
     refuse_sink_changes(contract)
+    refuse_dropped_masks(contract)
 
     # Gate 6 - an Iceberg table the local provider cannot publish. ``fluid plan`` on a 0.7.x
     # contract never reaches the local planner (it lists abstract actions), and apply would
@@ -1357,6 +1446,52 @@ def refuse_sink_changes(contract: Any) -> None:
                 "`fluid validate` for the full report",
             },
         )
+
+
+def refuse_unchosen_dbt_warehouse(contract: Any) -> None:
+    """Exit 1 (``dbt_warehouse_refused``) when a dbt build names no warehouse and forge does not
+    choose one for it (``engines/dbt/_types.py::warehouse_refusal``), as ``fluid validate`` does.
+
+    ``fluid plan`` and ``fluid apply`` call this beside :func:`_gate_contract_for_plan_or_apply`,
+    not in it: ``fluid diff``, ``generate iac`` and others read a contract through that gate, and
+    they start no dbt. A build that dbt does not run (``build_runners/base.py::starts_dbt``) is
+    not judged."""
+    if not isinstance(contract, dict):
+        return
+    from fluid_build.build_runners.base import starts_dbt
+
+    builds = contract.get("builds")
+    by_dbt = [
+        b
+        for b in (builds if isinstance(builds, list) else [])
+        if isinstance(b, dict) and starts_dbt(b)
+    ]
+    if not by_dbt:
+        return
+    # The dbt engine is about twenty modules, which a contract without dbt does not need.
+    from fluid_build.engines.dbt._types import warehouse_refusal
+
+    errors = [refusal for refusal in (warehouse_refusal(b, contract) for b in by_dbt) if refusal]
+    if errors:
+        raise CLIError(
+            1,
+            "dbt_warehouse_refused",
+            {
+                "error": "; ".join(errors),
+                "hint": "each message names the build and the line to write; run "
+                "`fluid validate` for the full report",
+            },
+        )
+
+
+def refuse_dropped_masks(contract: Any) -> None:
+    """Exit 1 (``masking_unapplied``) when a build would not apply a masking rule that one of its
+    outputs declares (:func:`fluid_build.iac.masking_gate.masking_errors`)."""
+    from fluid_build.iac.masking_gate import masking_errors
+
+    errors = masking_errors(contract)
+    if errors:
+        raise CLIError(1, "masking_unapplied", {"error": "; ".join(errors)})
 
 
 def refuse_profile_bindings(contract: Any) -> None:

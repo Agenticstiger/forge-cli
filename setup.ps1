@@ -45,7 +45,7 @@ try {
     }
     Write-Status "Python found: $pythonVersion"
 } catch {
-    Write-Error-Message "Python not found. Please install Python 3.8+ from https://python.org"
+    Write-Error-Message "Python not found. Please install Python 3.11+ from https://python.org"
     Write-Host ""
     Write-Host "Installation steps:"
     Write-Host "  1. Download Python from https://python.org"

@@ -54,7 +54,7 @@ def _urllib_reads(uri: str) -> bool:
     Only then does ``_parse_uri`` accept the URI. It is asked of urllib itself
     rather than inferred from the Python version: whether a bracket in the
     netloc is refused (the bracket row) depends on the urllib patch level, and
-    current 3.10 and 3.11 patch releases refuse it as 3.12 does.
+    current 3.11 patch releases refuse it as 3.12 does.
     """
     try:
         parsed = urlparse(uri)

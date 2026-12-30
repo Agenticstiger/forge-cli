@@ -215,6 +215,7 @@ References:
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import os
 import re
@@ -290,6 +291,11 @@ LINK_WALK_MAX_ENTRIES_ENV = "FLUID_DUCKDB_LINK_WALK_MAX_ENTRIES"
 
 #: The default for :data:`LINK_WALK_MAX_ENTRIES_ENV`: a few seconds of listing.
 LINK_WALK_DEFAULT_MAX_ENTRIES = 250_000
+
+#: The default of the same variable for the check of a whole repository for names with a backslash
+#: (:func:`_refuse_backslash_names`), which looks at names only: about
+#: 5 seconds of listing on a laptop (measured: 250,000 entries in 2.5 s, 500,000 in 5 to 7 s).
+NAME_WALK_DEFAULT_MAX_ENTRIES = 400_000
 
 #: The DuckDB releases that check a path against ``allowed_directories`` and ``allowed_paths``
 #: with ``..`` folded before the links in the path are followed: the 2.0 releases (2.0.0 and
@@ -450,7 +456,8 @@ class DuckDBAllowlist:
         ``realpath`` of the path as written (a glob: of the directory above its
         first wildcard), which is where DuckDB opens it. Text that cannot be
         read as a path (an unknown ``~user``, a NUL character, a name too long
-        for the file system) raises :class:`DuckDBSandboxError`.
+        for the file system) raises :class:`DuckDBSandboxError`, and so does a path with a
+        backslash on macOS and Linux (:func:`_refuse_declared_backslash`).
         A URL is granted as :meth:`with_locations` grants it.
         """
         roots = _confinement_roots(within)
@@ -462,6 +469,7 @@ class DuckDBAllowlist:
             if is_remote_location(raw):
                 out = out.with_locations(raw)
                 continue
+            _refuse_declared_backslash(raw)
             with _readable_as_a_path(raw):
                 _refuse_dot_dot_after_wildcard(raw)
                 written = _as_written(raw, base)
@@ -542,6 +550,43 @@ def _as_written(raw: str, base: Optional[PathLike]) -> str:
     if not path.is_absolute():
         path = Path(base if base is not None else os.getcwd()) / path
     return str(path)
+
+
+def _has_backslash(path: str) -> bool:
+    """Whether ``path`` is one that forge gives DuckDB nowhere: one with a backslash, on macOS and
+    Linux. There it is a letter of a name, and DuckDB 2 takes it for the separator of folders, so
+    a path with one is two files: the one that forge checks, and the one that DuckDB opens."""
+    return not _ON_WINDOWS and "\\" in path
+
+
+def _refuse_declared_backslash(declared: str) -> None:
+    """Refuse a declared path with a backslash, from its text alone, before anything is looked up."""
+    if _has_backslash(declared):
+        raise _sandbox_error(
+            what=f"The contract declares {declared!r}: write the path with '/', not a backslash",
+            why="On macOS and Linux a backslash is a letter of a name. DuckDB 2 takes it for the "
+            "separator of folders, so it would open another file than the one that is checked.",
+            fix="Write the path with '/': it works on Windows too. A folder with a backslash in "
+            "its own name has to be renamed.",
+        )
+
+
+def refuse_backslash(path: PathLike) -> None:
+    """Refuse a local file that DuckDB is about to open, by a grant, ``connect`` or ``ATTACH``,
+    when its path has a backslash, or the one that a link in it leads to. Not on Windows, where it
+    is the separator for forge as well, and not for an in-memory database."""
+    raw = os.fspath(path)
+    if raw == "" or raw.startswith(":memory:"):
+        return
+    full = os.path.abspath(raw)  # folds "..", so the text is looked at as well
+    if any(map(_has_backslash, (raw, full, os.path.realpath(raw)))):
+        raise _sandbox_error(
+            what=f"The path {full!r} has a backslash in it, or leads to one that has",
+            why="On macOS and Linux a backslash is a letter of a name. DuckDB 2 takes it for the "
+            "separator of folders, so it would open another file than the one that is named.",
+            fix="Rename the folder (or the file) without the backslash. Where it only stands between "
+            "two folders, write '/' instead.",
+        )
 
 
 def _unreadable_declaration(declared: str) -> DuckDBSandboxError:
@@ -769,7 +814,7 @@ def declared_output(location: str, *, within: Sequence[Any]) -> Tuple[Optional[s
     try:
         return confine_declared(location, within=within), None
     except DuckDBSandboxError as refusal:
-        if any(within) or operator_allowed_dirs():
+        if any(within) or operator_allowed_dirs() or _has_backslash(location):
             return None, spell(refusal.what)
         # A contract directly in $HOME or a temp directory is not a root, so no
         # directory is allowed for its outputs: say that, not a list of roots.
@@ -817,6 +862,7 @@ def confine_declared(
     opens it.
     """
     raw = os.fspath(location)
+    _refuse_declared_backslash(raw)
     with _readable_as_a_path(raw):
         _refuse_dot_dot_after_wildcard(raw)
         written = _as_written(raw, base)
@@ -826,6 +872,7 @@ def confine_declared(
         _confine_as_opened(written, roots, raw)
         real = os.path.realpath(written)
         _look_at(real)
+        refuse_backslash(real)
         return real
 
 
@@ -1590,6 +1637,7 @@ def confine_connection_sql(con: Any, sql: str) -> None:
     if allow is not None:
         # The directory of a single granted file is looked at now, not when the connection
         # opened: only the contract's SQL names paths of its own.
+        _refuse_backslash_names(allow)
         _refuse_outward_links(allow, files=True)
         confine_sql_paths(sql, allow)
         _refuse_file_writing_statements(con, sql)
@@ -1911,6 +1959,7 @@ def _local(value: PathLike) -> str:
             why="Allowing '/' allows every file, which is no sandbox at all.",
             fix="Grant the directory the run actually reads or writes.",
         )
+    refuse_backslash(resolved)
     return resolved
 
 
@@ -2002,9 +2051,9 @@ def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist")
         return
     have = ".".join(str(n) for n in version)
     why = (
-        f"DuckDB {have} checks a file path against the allowed folders with '..' folded "
-        "before the links in the path are followed, so a path through a link can name a file "
-        "outside them (DuckDB #29765 changes this; no release carries it yet)."
+        f"DuckDB {have} checks a file path by its text and can open another one, so its check "
+        "alone does not hold contract SQL in the allowed folders. forge refuses the links and the "
+        "names that are known to use this; only DuckDB 1.5 or the strict setting is certain."
     )
     if mode == "strict":
         raise _sandbox_error(
@@ -2013,14 +2062,13 @@ def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist")
                 f"({PATH_CHECK_ENV}=strict)"
             ),
             why=why,
-            fix="pip install 'duckdb<2' until a DuckDB release carries #29765.",
+            fix="pip install 'duckdb<2'.",
         )
     if have not in _PATH_CHECK_WARNED:
         _PATH_CHECK_WARNED.add(have)
         _log.warning(
-            "duckdb_path_check_folds_dotdot: %s Pin duckdb<2 (pip install 'duckdb<2') until a "
-            "release carries the change, or set %s=strict to refuse forge's DuckDB connections "
-            "to local files on this DuckDB.",
+            "duckdb_path_check_folds_dotdot: %s Pin duckdb<2 (pip install 'duckdb<2'), or set "
+            "%s=strict to refuse forge's DuckDB connections to local files on this DuckDB.",
             why,
             PATH_CHECK_ENV,
         )
@@ -2366,11 +2414,55 @@ def _refuse_ungranted_dirs(con: Any, allow: DuckDBAllowlist, spill: str) -> None
         )
 
 
-def _link_walk_limit() -> int:
-    """The entry budget of one check for links: :data:`LINK_WALK_MAX_ENTRIES_ENV` or the default."""
+def _place(path: str) -> str:
+    """``path`` as two grants are compared: ``realpath``, without letter case where the file system
+    ignores it, and without the form of an accent, which macOS ignores too."""
+    real = _fold(os.path.realpath(path))
+    return unicodedata.normalize("NFC", real) if sys.platform == "darwin" else real
+
+
+def _refuse_ungranted_paths(con: Any, allow: DuckDBAllowlist, own: Iterable[str]) -> None:
+    """Refuse the connection if DuckDB granted a file ``allow`` does not name.
+
+    The read-back of :func:`_refuse_ungranted_dirs` for ``allowed_paths``. ``own`` are the files
+    the sandbox grants itself. DuckDB adds the database files it has open, each with its
+    write-ahead log (``.wal`` and what follows it).
+    """
+    reported = tuple(con.execute("SELECT current_setting('allowed_paths')").fetchall()[0][0] or ())
+    attached = con.execute("SELECT path FROM duckdb_databases() WHERE path IS NOT NULL").fetchall()
+    databases = [str(path) for (path,) in attached]
+    granted = {_place(p) for p in (*allow.paths, *own, *databases)}
+    # DuckDB names the log of a database that is a link after the link.
+    logs = tuple(n for p in databases for n in (_place(p) + ".wal", _place(p + ".wal")))
+    extra = [
+        entry
+        for entry in reported
+        if (place := _place(entry)) not in granted and not place.startswith(logs)
+    ]
+    if extra:
+        raise _sandbox_error(
+            what=(
+                "DuckDB granted files this connection did not ask for: "
+                + ", ".join(repr(e) for e in extra)
+            ),
+            why=(
+                "Under the lock, contract SQL reads every file in allowed_paths. DuckDB reported "
+                "one that is not in this call site's allowlist, so what the SQL can read is not "
+                "what was granted."
+            ),
+            fix=(
+                "This is a bug in the sandbox or a change in DuckDB, not something a contract can "
+                "cause. Report it with the DuckDB version (SELECT version()) and the files listed "
+                "above."
+            ),
+        )
+
+
+def _link_walk_limit(default: int = LINK_WALK_DEFAULT_MAX_ENTRIES) -> int:
+    """The entry budget of one check: :data:`LINK_WALK_MAX_ENTRIES_ENV`, else ``default``."""
     raw = os.environ.get(LINK_WALK_MAX_ENTRIES_ENV, "").strip()
     if not raw:
-        return LINK_WALK_DEFAULT_MAX_ENTRIES
+        return default
     if raw.isdecimal() and int(raw) > 0:
         return int(raw)
     raise _sandbox_error(
@@ -2822,6 +2914,8 @@ def _walk_broad(
 #: files they name inside a walked folder share one check).
 _CLEAN_CHECKS: Dict[Tuple[Any, ...], float] = {}
 _CLEAN_CHECKS_MAX = 64
+#: Counted up by :func:`folders_may_have_changed`, so that a look which began before is not kept.
+_CLEAN_GENERATION = [0]
 
 
 def _remember_clean(*keys: Tuple[Any, ...]) -> None:
@@ -2864,6 +2958,7 @@ def _refuse_outward_links(allow: "DuckDBAllowlist", *, files: bool = False) -> N
     )
     if _is_clean(raw_key):
         return
+    generation = _CLEAN_GENERATION[0]
     plan = _link_walk_plan(allow, files=files)
     key = ("folders", plan, limit)
     if _is_clean(key):
@@ -2876,7 +2971,233 @@ def _refuse_outward_links(allow: "DuckDBAllowlist", *, files: bool = False) -> N
     for folder, names in plan.shallow:
         _walk_broad(folder, names, plan.folders, budget)
         _walk_above(folder, plan.folders, budget, names)
-    _remember_clean(raw_key, key)
+    if generation == _CLEAN_GENERATION[0]:  # else a step ended while this was looking
+        _remember_clean(raw_key, key)
+
+
+def _repositories_of(folder: str) -> Tuple[str, ...]:
+    """What ``folder`` came with: the outermost checkout around it and its FLUID workspace, or
+    nothing when there is neither.
+
+    A home folder (or another broad one) counts as the checkout when there is none below it that
+    is certainly one of its own: a contract's repository can bring a folder named ``.hg``, and a
+    submodule comes with the repository around it (:func:`_is_own_checkout`). The same holds for
+    a workspace above such a folder.
+    """
+    checkout: Optional[str] = None
+    for place in (folder, *_folders_above(folder)):
+        broad = broad_root_reason(place)
+        if broad in ("filesystem_root", "temp_root"):
+            break
+        marked = any(os.path.lexists(os.path.join(place, marker)) for marker in _VCS_MARKERS)
+        if marked and not (broad and checkout and _is_own_checkout(checkout, place)):
+            checkout = place
+        if broad:
+            break
+    found = [checkout] if checkout else []
+    workspace = workspace_grant(folder)
+    root = workspace.granted
+    if root is None and workspace.refused == "outside_repository" and checkout:
+        root = None if _is_own_checkout(checkout, str(workspace.found)) else workspace.found
+    if root is not None:
+        found.append(os.path.realpath(root))
+    return tuple(dict.fromkeys(found))
+
+
+def _is_own_checkout(place: str, outer: str) -> bool:
+    """Whether ``place``, inside the checkout or workspace ``outer``, was not brought by it.
+
+    Git commits no path named ``.git``, so a ``.git`` folder is a clone of its own. A ``.git`` file
+    names the repository: a submodule's is kept in the git folder of the one around it. A
+    worktree's is kept in its clone's, which may lie anywhere, below ``outer`` too.
+    """
+    git = os.path.join(place, ".git")
+    if os.path.isdir(git):
+        return not os.path.islink(git)
+    named = _named_git_folder(place)
+    if named is None:
+        return False
+    around = os.path.join(outer, ".git")
+    if not os.path.isdir(around):  # a file, or none: a workspace, or another kind of checkout
+        around = _named_git_folder(outer) or outer
+    return not _is_within(_fold(named), _fold(os.path.realpath(around)))
+
+
+def _named_git_folder(place: str) -> Optional[str]:
+    """The folder that the ``.git`` file in ``place`` names, or ``None`` without such a file."""
+    try:
+        with open(os.path.join(place, ".git"), encoding="utf-8") as handle:
+            named = handle.read(4096).partition("gitdir:")[2].strip()
+    except (OSError, ValueError):
+        return None
+    return os.path.realpath(os.path.join(place, named)) if named else None
+
+
+def _refuse_backslash_names(
+    allow: "DuckDBAllowlist", database: str = "", contract_dir: Optional[PathLike] = None
+) -> None:
+    """On DuckDB 2, refuse contract SQL beside a folder or a link with a backslash in its name.
+
+    DuckDB 2 takes the backslash for the separator of folders when it checks a path, and for a
+    letter of the name when it opens it, so through such a folder the two are different places.
+    The SQL's text does not tell (it can build a path, and a pattern can match the name), so the
+    folders are looked at: the whole repository the contract is in, every folder ``allow`` grants
+    and that of every file, and each upstream search root the operator names, with its repository.
+    ``database`` is a database file that is there already: the views in it are SQL that came with
+    it, and DuckDB lets them read that file, so its folder is looked at like a granted one, and
+    so is ``contract_dir``.
+    Whoever writes a contract can put such a folder there and nowhere else. Outside a repository
+    (or in one that an archive brought, its ``.git`` with it)
+    nothing says where what came with the contract ends: its folder is looked through and the
+    entries of the folders above, and what lies deeper in a folder beside it is not. Contract SQL
+    makes no folder, and what a step of the run makes is looked at again
+    (:func:`folders_may_have_changed`).
+
+    Raises at the entry limit as well: a repository that is too large to look at is not one that
+    was looked at. Links are not followed, and a folder this process cannot enter is skipped.
+    """
+    if _ON_WINDOWS or not (allow.dirs or allow.paths or database):
+        return
+    import duckdb
+
+    if duckdb_version(duckdb) < (2, 0, 0):
+        return
+    from fluid_build.util.upstream_discovery import collect_search_roots
+
+    roots = tuple(str(root) for root in collect_search_roots(None))
+    limit = _link_walk_limit(NAME_WALK_DEFAULT_MAX_ENTRIES)
+    contract = "" if contract_dir is None else os.path.abspath(contract_dir)
+    opened = os.path.abspath(database) if database else ""
+    raw_key = ("names as given", allow.dirs, allow.paths, opened, contract, roots, limit)
+    if _is_clean(raw_key):
+        return
+    generation = _CLEAN_GENERATION[0]
+    files = (*allow.paths, opened) if opened else allow.paths
+    starts = [*allow.dirs, *(os.path.dirname(os.path.realpath(p)) for p in files)]
+    starts += roots
+    if contract:
+        starts.append(contract)
+    folders = tuple(dict.fromkeys(os.path.realpath(start) for start in starts))
+    key = ("names", folders, limit)
+    if _is_clean(key):
+        _remember_clean(raw_key)
+        return
+    start_of: Dict[str, str] = {}  # the folder that led to each place
+    whole: List[str] = []
+    listed: List[str] = []  # their own entries only
+    for folder in folders:
+        repositories = _repositories_of(folder)
+        for place in repositories:
+            start_of.setdefault(place, folder)
+        whole += repositories
+        if not repositories:
+            (listed if broad_root_reason(folder) is not None else whole).append(folder)
+            for above in _folders_above(folder):
+                broad = broad_root_reason(above)
+                if broad in ("filesystem_root", "temp_root"):
+                    break
+                listed.append(above)
+                start_of.setdefault(above, folder)
+                if broad:  # the home folder, and nothing above it
+                    break
+    left = limit
+    for place in _outermost(list(dict.fromkeys(whole))):
+        left = _look_at_names(place, left, limit, deep=True, start=start_of.get(place, place))
+    for place in dict.fromkeys(listed):
+        left = _look_at_names(place, left, limit, deep=False, start=start_of.get(place, place))
+    if generation == _CLEAN_GENERATION[0]:  # else a step ended while this was looking
+        _remember_clean(raw_key, key)
+
+
+def _look_at_names(place: str, left: int, limit: int, *, deep: bool, start: str = "") -> int:
+    """Refuse the first folder or link in ``place`` with a backslash in its name; ``deep``: below it
+    too. Returns how many of the ``left`` entries may still be read. ``start`` is the folder that
+    led to ``place``, named when that is the home folder.
+
+    When ``place`` is the home folder itself, macOS's own ``Library`` in it is left out: it comes
+    from no repository."""
+    pending = [place]
+    home = broad_root_reason(place) is not None
+    instead = start if home and start != place else ""
+    library = os.path.join(place, "Library") if home and sys.platform == "darwin" else ""
+    while pending:
+        directory = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    left -= 1
+                    if left < 0:
+                        raise _too_many_names(directory, limit, instead)
+                    is_dir = _is_plain_dir(entry)
+                    if "\\" in entry.name and (is_dir or _is_link(entry)):
+                        name = os.path.relpath(entry.path, place)
+                        raise _backslash_name(place, name, instead)
+                    if is_dir and deep and entry.path != library:
+                        pending.append(entry.path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # gone since it was listed
+        except OSError as exc:
+            # Not to be entered: then the SQL cannot pass through it either. Any other reason
+            # (a path too long to list by its name) leaves a folder that was not looked at.
+            # A folder above that cannot be listed is not the contract's author's, and neither is
+            # one that macOS keeps from this process (the Trash, other apps' data).
+            if exc.errno == errno.EPERM and sys.platform == "darwin":
+                continue
+            if deep and (exc.errno != errno.EACCES or os.access(directory, os.X_OK)):
+                raise _unlisted_folder(place, directory, exc) from None
+    return left
+
+
+def _own_repository(instead: str) -> str:
+    """The way on when the home folder is what is looked at, because of the folder ``instead``."""
+    return (
+        f"Run 'git init' in the project that {instead!r} belongs to, so that it is looked at and "
+        "not the home folder."
+        if instead
+        else ""
+    )
+
+
+def _unlisted_folder(place: str, directory: str, exc: OSError) -> DuckDBSandboxError:
+    _log.warning("duckdb_sandbox_folder_not_listed: folder=%s below=%s", directory, place)
+    return _sandbox_error(
+        what=f"The folder {directory!r} cannot be listed ({exc.strerror or 'an error'})",
+        why="With DuckDB 2 a folder or link with a backslash in its name could lead contract SQL "
+        "out of its folders, so forge looks for one first.",
+        fix="Make the folder readable, or remove it, or install 'duckdb<2', which needs no such "
+        "look.",
+    )
+
+
+def _backslash_name(place: str, name: str, instead: str = "") -> DuckDBSandboxError:
+    _log.warning("duckdb_sandbox_name_refused: folder=%s name=%s", place, name)
+    return _sandbox_error(
+        what=f"{place!r} holds {name!r}, a folder or link with a backslash in its name",
+        why="With DuckDB 2 such a name could lead contract SQL out of its folders.",
+        fix="Rename or remove it, or install 'duckdb<2'."
+        + (f" Or: {_own_repository(instead)}" if instead else ""),
+    )
+
+
+def _too_many_names(directory: str, limit: int, instead: str = "") -> DuckDBSandboxError:
+    first = _own_repository(instead)
+    return _sandbox_error(
+        what=f"There are more than {limit} files and folders to look at before contract SQL runs "
+        f"on DuckDB 2 (it stopped in {directory!r})",
+        why="With DuckDB 2 a folder or link with a backslash in its name could lead contract SQL "
+        "out of its folders, so forge looks for one first.",
+        fix=(f"{first} Or, a" if first else "A")
+        + f"s the operator, raise {LINK_WALK_MAX_ENTRIES_ENV} (now {limit}), or install "
+        "'duckdb<2', which needs no such look.",
+    )
+
+
+def folders_may_have_changed() -> None:
+    """Forget what :func:`_refuse_backslash_names` and :func:`_refuse_outward_links` found clean:
+    a step of the run that makes folders or links from text (a build, a tool, an unpacked bundle)
+    calls this when it ends, and the next contract SQL has its folders looked at again."""
+    _CLEAN_GENERATION[0] += 1
+    _CLEAN_CHECKS.clear()
 
 
 def secure_duckdb_connect(
@@ -2888,6 +3209,7 @@ def secure_duckdb_connect(
     config: Optional[Mapping[str, Any]] = None,
     before_lock: Optional[Callable[[Any], None]] = None,
     s3_listing: bool = False,
+    contract_dir: Optional[PathLike] = None,
 ) -> "duckdb.DuckDBPyConnection":
     """Open DuckDB with file and network access confined to ``allow``.
 
@@ -2895,6 +3217,10 @@ def secure_duckdb_connect(
     (``providers/_s3_listing.py``) and runs no contract text: on DuckDB 1.5.x it leaves
     ``s3_url_compatibility_mode`` at DuckDB's default (off), so ``glob()`` expands ``*``. A
     connection that runs contract SQL never sets it.
+
+    ``contract_dir`` is the folder of the contract that names ``database``, for a file that lies
+    elsewhere: the views in it can use what the contract's repository holds
+    (:func:`_refuse_backslash_names`).
 
     ``allow`` is required: each caller states what it legitimately reads and
     writes. A file-backed ``database`` needs no grant: it is opened before the
@@ -2929,6 +3255,9 @@ def secure_duckdb_connect(
     # Before DuckDB is touched, and outside the open lock: one check per connection.
     _refuse_outward_links(allow)
     target = os.fspath(database)
+    refuse_backslash(target)
+    if target and not target.startswith(":memory:") and os.path.exists(target):
+        _refuse_backslash_names(allow, target, contract_dir)
     # A database file this creates stays readable by the oldest supported
     # DuckDB (see _duckdb_compat); a caller's own setting wins.
     options = {**storage_compat_config(version), **dict(config or {})}
@@ -3224,7 +3553,7 @@ def _confine_connection(
     # every caller that reads ``allow`` as a declared-inputs list are unchanged.
     # What is granted is a private copy, never the host store: a granted path
     # can be written (:func:`_private_ca_bundle`).
-    paths = list(allow.paths)
+    own: List[str] = []
     host_bundle = _ca_bundle_for_remote(allow)
     if host_bundle is not None:
         private = _private_ca_bundle(host_bundle)
@@ -3259,11 +3588,12 @@ def _confine_connection(
                 spill_cleanup.append(
                     weakref.finalize(con, shutil.rmtree, directory, ignore_errors=True)
                 )
-                paths.append(private)
-    con.execute(f"SET allowed_paths = {_sql_list(paths)}")
+                own.append(private)
+    con.execute(f"SET allowed_paths = {_sql_list([*allow.paths, *own])}")
     con.execute("SET enable_external_access = false")
     con.execute("SET lock_configuration = true")
     _refuse_ungranted_dirs(con, allow, spill)
+    _refuse_ungranted_paths(con, allow, own)
     return scanners
 
 

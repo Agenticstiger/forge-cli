@@ -5,9 +5,39 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import time
 from typing import Any, Dict
+
+#: The packages whose lines below ``WARNING`` belong in a log of forge.
+_OWN_PACKAGES = frozenset({"fluid", "fluid_build", "fluid_provider_sdk"})
+
+
+def wire_log_wanted() -> bool:
+    """Whether the operator asked for the lines of the client libraries too."""
+    return os.getenv("FLUID_LOG_WIRE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+class OwnLinesOnly(logging.Filter):
+    """Lets a line below ``WARNING`` pass only when forge wrote it.
+
+    A client library writes what it sends and receives: AWS answers with the caller's account and
+    a login in them, the headers of every answer. A log is made to be passed on, so a library is
+    left out until ``FLUID_LOG_WIRE`` asks for it, and one that nobody thought of is too. The root
+    logger is nobody's name, so its lines are left out as well."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno >= logging.WARNING or record.name.partition(".")[0] in _OWN_PACKAGES
+
+
+def leave_libraries_out(logger: logging.Logger) -> None:
+    """Put :class:`OwnLinesOnly` on each handler of ``logger``, unless the variable is set."""
+    if wire_log_wanted():
+        return
+    for handler in logger.handlers:
+        if not any(isinstance(present, OwnLinesOnly) for present in handler.filters):
+            handler.addFilter(OwnLinesOnly())
 
 
 def setup_logging(level: str = "INFO", file: str | None = None) -> logging.Logger:

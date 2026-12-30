@@ -434,5 +434,5 @@ def test_unparseable_timestamps_do_not_republish():
     ],
 )
 def test_later_reads_any_fraction_length(first, second, later):
-    # Python 3.10's fromisoformat takes only 3 or 6 fraction digits.
+    # A fraction of other than 3 or 6 digits is read too.
     assert dash._later(first, second) is later

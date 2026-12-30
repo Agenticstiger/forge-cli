@@ -32,7 +32,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from fluid_build.api.changelog_expose_rules import KIND_NOT_COMPARED
 from fluid_build.api.changelog_types import Change, ChangelogReport
@@ -263,7 +263,7 @@ def _consumer_interface(
 # ── governance and target ─────────────────────────────────────────────────────
 
 
-def _grant_key(grant: Any) -> Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool]:
+def _grant_key(grant: Any) -> Tuple[str, str, Tuple[str, ...], Tuple[str, ...], bool, str]:
     """A grant's identity; the order its permissions and resources are written in is not.
     ``resources: []`` and a resource written ``"[]"`` are two grants."""
     return (
@@ -272,6 +272,7 @@ def _grant_key(grant: Any) -> Tuple[str, str, Tuple[str, ...], Tuple[str, ...], 
         tuple(sorted(set(grant.permissions))),
         tuple(sorted(set(grant.resources))),
         bool(getattr(grant, "empty_list", False)),
+        grant.conditions_digest,
     )
 
 
@@ -293,7 +294,7 @@ def _broad_reasons(grant: Any, expose_count: int) -> List[str]:
 
 def _grant_dict(grant: Any, expose_count: int) -> Dict[str, Any]:
     reasons = _broad_reasons(grant, expose_count)
-    return {
+    out = {
         "principal": grant.principal,
         "principal_type": grant.principal_type,
         "permissions": list(grant.permissions),
@@ -303,16 +304,92 @@ def _grant_dict(grant: Any, expose_count: int) -> Dict[str, Any]:
         "broad": bool(reasons),
         "broad_because": reasons,
     }
+    if grant.conditional:
+        # That it has conditions, never what they say: they are free text.
+        out["conditional"] = True
+    return out
+
+
+#: Why a grant is broad that was there before under conditions only.
+CONDITIONS_GONE = "the conditions it had are gone"
+
+
+def _exposes_as_granted(contract: Mapping[str, Any]) -> List[str]:
+    """The name a grant's ``resources`` know each expose by."""
+    from fluid_build.iac.access import expose_id_of
+
+    return [expose_id_of(e) for e in contract.get("exposes") or [] if isinstance(e, Mapping)]
+
+
+def _gives(permission: str) -> FrozenSet[str]:
+    """What a permission lets a principal do: ``select`` is ``read`` in another word, ``write``
+    holds each change of the data, and ``admin`` and ``manage`` hold everything."""
+    from fluid_build.providers._access_grants import EVERY_ROW_VERBS
+
+    changes = _WRITE_PERMISSIONS - {"write"}
+    if permission in _ADMIN_PERMISSIONS:
+        return changes | {"read", "admin"}
+    if permission in EVERY_ROW_VERBS:
+        return frozenset({"read"})
+    return changes if permission == "write" else frozenset({permission})
+
+
+def _reach(grants: Iterable[Any], expose_ids: Sequence[str]) -> Set[Tuple[str, str, str, str]]:
+    """What ``grants`` give: each principal, its type, what it may do and an expose."""
+    return {
+        (grant.principal, grant.principal_type, access, expose_id)
+        for grant in grants
+        for permission in grant.permissions
+        for access in _gives(permission)
+        for expose_id in expose_ids
+        if grant.scope.covers(expose_id)
+    }
+
+
+def _say_what_became_of_conditions(
+    added: Mapping[Any, Dict[str, Any]],
+    old: Mapping[Any, Any],
+    now: Mapping[Any, Any],
+    base_ids: Sequence[str],
+    new_ids: Sequence[str],
+) -> None:
+    """Add to each of ``added`` what happened to the conditions its access had before."""
+    limited = [grant for grant in old.values() if grant.conditional]
+    if not limited:
+        return
+    limited_only = _reach(limited, base_ids) - _reach(
+        (grant for grant in old.values() if not grant.conditional), base_ids
+    )
+    for key, shown in added.items():
+        reach = _reach([now[key]], new_ids)
+        if now[key].conditional:
+            # The grants that gave the same access under conditions before.
+            same = [
+                (before, grant.conditions_digest)
+                for before, grant in old.items()
+                if grant.conditional
+                and (before[:-1] == key[:-1] or reach & _reach([grant], base_ids))
+            ]
+            stayed = any(digest == now[key].conditions_digest for _, digest in same)
+            if not stayed and any(before not in now for before, _ in same):
+                shown["conditions_changed"] = True
+        elif limited_only & reach:
+            shown["broad"] = True
+            shown["broad_because"] = [*shown["broad_because"], CONDITIONS_GONE]
 
 
 def _grants(baseline: Mapping[str, Any], new: Mapping[str, Any]) -> Dict[str, Any]:
-    from fluid_build.iac.access import normalize_access_grants
+    from fluid_build.iac.access import access_grants_as_written
 
-    old = {_grant_key(g): g for g in normalize_access_grants(baseline)}
-    now = {_grant_key(g): g for g in normalize_access_grants(new)}
+    old = {_grant_key(g): g for g in dict.fromkeys(access_grants_as_written(baseline))}
+    now = {_grant_key(g): g for g in dict.fromkeys(access_grants_as_written(new))}
     count = len(new.get("exposes") or [])
+    added = {k: _grant_dict(now[k], count) for k in now if k not in old}
+    _say_what_became_of_conditions(
+        added, old, now, _exposes_as_granted(baseline), _exposes_as_granted(new)
+    )
     return {
-        "added": [_grant_dict(now[k], count) for k in now if k not in old],
+        "added": list(added.values()),
         "removed": [
             _grant_dict(old[k], len(baseline.get("exposes") or [])) for k in old if k not in now
         ],
@@ -725,8 +802,13 @@ def _render(impact: Mapping[str, Any], style: _Style) -> str:
                 if grant["broad"]
                 else ""
             )
+            under = " under conditions" if grant.get("conditional") else ""
+            if grant.get("conditions_changed"):
+                under += " (they changed; this report does not judge them)"
             principal = style.value(f"{grant['principal_type']}:{grant['principal']}")
-            lines.append(f"- Grant {verb}: {principal} {style.values(grant['permissions'])}{broad}")
+            lines.append(
+                f"- Grant {verb}: {principal} {style.values(grant['permissions'])}{under}{broad}"
+            )
     for item in governance["targets"]:
         lines.append(
             f"- Target of {style.value(item['expose_id'])}: {style.value(item['field'])} "

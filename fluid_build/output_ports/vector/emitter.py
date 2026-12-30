@@ -44,7 +44,7 @@ The embeddings table is a standard one-row-per-chunk RAG shape::
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from fluid_build.iac.naming import safe_ident
 from fluid_build.policy.column_selection import (
@@ -61,6 +61,7 @@ __all__ = [
     "VectorPortArtifacts",
     "iter_vector_exposes",
     "embeddable_columns",
+    "embedded_columns",
     "resolve_table_name",
     "compile_pgvector_ddl",
     "build_rag_manifest",
@@ -176,6 +177,16 @@ def embeddable_columns(expose: Mapping[str, Any]) -> List[Dict[str, Any]]:
         if _as_str(labels.get(AI_EMBEDDABLE_LABEL)).lower() in {"true", "1", "yes"}:
             out.append(col)
     return out
+
+
+def embedded_columns(expose: Mapping[str, Any]) -> Optional[Set[str]]:
+    """The names of the columns whose values the vector port of ``expose`` hands on: the labelled
+    ones and the source key. ``None`` for an expose that is not bound to pgvector."""
+    if not any(True for _found in iter_vector_exposes({"exposes": [expose]})):
+        return None
+    names = {_as_str(column.get("name")) for column in embeddable_columns(expose)}
+    key = _source_key(expose)
+    return names | {key, *(top_level_columns(expose, key) or ())} if names and key else names
 
 
 def _restriction_errors(expose: Mapping[str, Any]) -> List[str]:

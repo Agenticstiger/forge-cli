@@ -81,12 +81,9 @@ from typing import (
 
 import pytest
 
-try:  # Python 3.11+: the parser ``re`` itself uses
-    _sre = re._constants
-    _sre_parse = re._parser
-except AttributeError:  # Python 3.10, where ``re`` is one module
-    import sre_constants as _sre  # type: ignore[no-redef]
-    import sre_parse as _sre_parse  # type: ignore[no-redef]
+# The parser ``re`` itself uses.
+_sre = re._constants
+_sre_parse = re._parser
 
 pytestmark = [pytest.mark.unit]
 
@@ -1192,6 +1189,11 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
         r"(?:(?P<seconds>\d+(?:\.\d+)?)S)?)?$",
     ): "matches text.strip(); the span is built from the captured numbers",
     (
+        "fluid_build/observability/secret_redactor.py",
+        "_scan_sensitive_placeholders",
+        r"<run time: '(?ix)\\b(?:[A-Za-z0-9_]*_)?(?:' + _WIDER_KEY_WORDS + ')\\b\\s*[:=]\\s*$'>",
+    ): "finds a credential's name just before a placeholder; its argument is masked, not let through",
+    (
         "fluid_build/observability/spoken_names.py",
         "names_an_argument",
         "<run time: pattern>",
@@ -1486,6 +1488,11 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
 #: covers one. So a new call with a listed pattern in a listed function is reported.
 _ACCEPTED_CALLS: Dict[Tuple[str, str, str], int] = {
     ("fluid_build/util/prose_masking.py", "mask_prose", "<run time: pattern>"): 2,
+    (
+        "fluid_build/observability/secret_redactor.py",
+        "_scan_sensitive_placeholders",
+        r"<run time: '(?ix)\\b(?:[A-Za-z0-9_]*_)?(?:' + _WIDER_KEY_WORDS + ')\\b\\s*[:=]\\s*$'>",
+    ): 2,
     (
         "fluid_build/providers/odcs/mappers/sla.py",
         "_as_availability_pct",

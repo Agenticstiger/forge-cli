@@ -38,6 +38,8 @@ CLOSED_CALL = "x') }}{{ run_query('select 1') }}{{ ref('y"
 REFUSED = [
     pytest.param(CLOSED_CALL, id="closed-call"),
     pytest.param("a'b", id="quote"),
+    pytest.param('a"b', id="double-quote"),
+    pytest.param("a`b", id="backtick"),
     pytest.param("a\\b", id="backslash"),
     pytest.param("a{{b", id="expression-open"),
     pytest.param("a{%b", id="statement-open"),
@@ -72,7 +74,6 @@ COLUMNS_BARE = ["id", "_a1", "Order_Id", "caf\N{LATIN SMALL LETTER E WITH ACUTE}
 
 #: Names with characters that are only text to dbt: written as they are.
 KEPT = [
-    'a"b',
     "a b",
     "a#b",
     "a%b",
@@ -189,7 +190,7 @@ def select_statements(sql: str) -> list:
 @pytest.mark.parametrize("text", REFUSED)
 @pytest.mark.parametrize("position", sorted(POSITIONS))
 def test_a_name_dbt_would_read_as_code_is_refused(position: str, text: str) -> None:
-    with pytest.raises(UnsafeDbtName, match="cannot name a dbt node"):
+    with pytest.raises(UnsafeDbtName, match="cannot name a dbt node|cannot be quoted for every"):
         POSITIONS[position](text)
 
 

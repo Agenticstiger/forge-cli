@@ -12,7 +12,12 @@ read. ``lakeformation:ListPermissions`` on tables then fails the check when any 
 that principal's ``SELECT`` (or ``ALL``) permissions on this table reaches one of
 them: a table-level grant (every column), a column list naming it, or a column
 wildcard that does not exclude it. So a grant made outside the contract is caught
-too. A mismatch is CRITICAL; a check that could not run is an error.
+too. A permission held only with the grant option counts, as its holder can grant itself the rest.
+So does one of a set that may hold a denied or masked principal (its account, a SAML group),
+whoever made it: Lake Formation unions grants. What cannot be judged from here is a note, the
+status then ``warn``: a holder the contract cannot name, a grant with a condition, and two
+principals that one person can come in as. Grants by Lake Formation tag are not looked at. A
+mismatch is CRITICAL; a check that could not run is an error.
 
 A grant on a data cells filter (how a contract's ``policy.authz.rowFilters`` reach
 Lake Formation) counts too: ``ListPermissions`` with ``ResourceType: TABLE`` does not
@@ -25,7 +30,7 @@ check that cannot see it fails rather than passes.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set
+from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Set, Tuple
 
 LOG = logging.getLogger("fluid.cli.verify.lf_columns")
 
@@ -151,6 +156,86 @@ def _table_permissions(lf: Any) -> List[Mapping[str, Any]]:
     return entries
 
 
+def _reads(entry: Mapping[str, Any]) -> bool:
+    """Whether a live permission lets its holder read, in either of its lists."""
+    from fluid_build.iac.column_access import LF_READ_PERMISSIONS
+
+    held = {*(entry.get("Permissions") or ()), *(entry.get("PermissionsWithGrantOption") or ())}
+    return bool(LF_READ_PERMISSIONS & held)
+
+
+#: How to take back a grant the contract does not make.
+_TAKE_BACK = "to take it back, revoke it (aws lakeformation revoke-permissions)"
+#: For a principal of an account that is denied as a whole: it may be a role that builds the
+#: table, which a revoked grant would stop.
+_NAME_IT = (
+    "if it may read the column, name it with access: allow in columnRestrictions; if not, revoke "
+    "the grant (aws lakeformation revoke-permissions)"
+)
+#: The same for the grant that lets IAM alone decide.
+_TAKE_BACK_DEFAULT = (
+    f"{_TAKE_BACK}; that also cuts off everyone who reads or writes the table through IAM alone, "
+    "pipelines included, so grant them in Lake Formation first"
+)
+
+
+def _live_sets(
+    rule: Any,
+    permissions: List[Mapping[str, Any]],
+    reach: Callable[[Mapping[str, Any]], List[str]],
+    named: Collection[Tuple[str, str]] = (),
+) -> Tuple[List[str], List[str]]:
+    """``(problems, notes)`` about the live grants through which someone could read a column the
+    contract withholds from them, one line for each holder.
+
+    A problem is a grant to a set that is certain to hold a withheld principal, or may as far as
+    the contract can say (its account, a SAML group), or one to a member of an account that is
+    denied as a whole. A note is what cannot be judged here: a holder of a form the contract
+    cannot name (an organization, an Identity Center or Quick Suite group), a grant with a
+    condition, and two principals of an identity provider that one person can come in as.
+    ``IAM_ALLOWED_PRINCIPALS`` is judged by name before, and ``named`` are the ``(holder,
+    column)`` pairs said already of a holder that reads too much itself.
+    """
+    from fluid_build.iac.column_access import lf_share_line
+    from fluid_build.iac.principals import (
+        HOLDS,
+        MAY_SHARE,
+        MEMBER,
+        aws_principal_account,
+        aws_principal_key,
+    )
+
+    problems: List[str] = []
+    notes: List[str] = []
+
+    def add(lines: List[str], line: str) -> None:
+        if line not in lines:
+            lines.append(line)
+
+    for entry in permissions:
+        holder = str((entry.get("Principal") or {}).get("DataLakePrincipalIdentifier") or "")
+        if not holder or holder == "IAM_ALLOWED_PRINCIPALS" or not _reads(entry):
+            continue
+        columns = [c for c in reach(entry) if (aws_principal_key(holder), c) not in named]
+        member = rule.reached_through(holder, columns, MEMBER)
+        held = {**rule.reached_through(holder, columns, HOLDS), **member}
+        if held:
+            who = " and ".join(
+                f"{one} could still read {', '.join(cs)}" for one, cs in held.items()
+            )
+            line = f"the grant to {holder} may reach further than the contract: {who}"
+            if entry.get("Condition"):
+                add(notes, f"{line}; it could not be judged, as it has a condition")
+            elif aws_principal_account(holder) is None:
+                unnamed = "it is to a principal the contract cannot name"
+                add(notes, f"{line}; it could not be judged, as {unnamed}")
+            else:
+                add(problems, f"{line}; {_NAME_IT if member else _TAKE_BACK}")
+        for identity, shared in rule.reached_through(holder, columns, MAY_SHARE).items():
+            add(notes, lf_share_line(identity, [holder], shared))
+    return problems, notes
+
+
 def column_restrictions_dimension(
     expose_id: str,
     expose: Mapping[str, Any],
@@ -161,7 +246,8 @@ def column_restrictions_dimension(
 ) -> Optional[Dict[str, Any]]:
     """The ``columnRestrictions`` dimension, or ``None`` when the expose declares none."""
     from fluid_build.iac.base import UnsupportedBindingError
-    from fluid_build.iac.column_access import LF_READ_PERMISSIONS, lf_expected_exclusions
+    from fluid_build.iac.column_access import lf_expected_exclusions, lf_withheld
+    from fluid_build.iac.principals import aws_principal_key
 
     exposure = {
         "exposeId": expose_id,
@@ -170,6 +256,7 @@ def column_restrictions_dimension(
     }
     try:
         expected = lf_expected_exclusions(exposure, binding)
+        rule = lf_withheld(exposure, binding, expected=expected)
     except UnsupportedBindingError as exc:
         return {"status": "error", "message": f"Column restrictions: {exc}"}
     if not expected:
@@ -223,39 +310,54 @@ def column_restrictions_dimension(
             ),
         }
     problems: List[str] = []
+    named: Set[Tuple[str, str]] = set()
     checked: Dict[str, List[str]] = {}
     for principal, forbidden in expected.items():
         leaked: List[str] = []
+        spelled: List[str] = []
         for entry in permissions:
-            holder = (entry.get("Principal") or {}).get("DataLakePrincipalIdentifier")
-            if holder != principal:
+            # By key: the listing has the role's real ARN, and the contract may leave out its path.
+            holder = str((entry.get("Principal") or {}).get("DataLakePrincipalIdentifier") or "")
+            if aws_principal_key(holder) != aws_principal_key(principal):
                 continue
-            if not LF_READ_PERMISSIONS & set(entry.get("Permissions") or ()):
+            if not _reads(entry):
                 continue
             readable = _readable(entry.get("Resource") or {}, database, table, lf, filters)
             if readable is None:
                 continue
-            leaked.extend(c for c in _leaks(readable, list(forbidden)) if c not in leaked)
+            hit = _leaks(readable, list(forbidden))
+            leaked.extend(c for c in hit if c not in leaked)
+            if hit and holder != principal and holder not in spelled:
+                spelled.append(holder)
         checked[principal] = list(forbidden)
         if leaked:
+            named.update((aws_principal_key(principal), column) for column in leaked)
+            who = f"{principal} ({', '.join(spelled)})" if spelled else principal
             problems.append(
-                f"{principal} can read {', '.join(leaked)} of {database}.{table} through "
+                f"{who} can read "
+                f"{', '.join(leaked)} of {database}.{table} through "
                 "Lake Formation, which the contract's column restrictions do not allow"
+                + (f"; {_TAKE_BACK_DEFAULT}" if principal == "IAM_ALLOWED_PRINCIPALS" else "")
             )
+    withheld = sorted({c for columns in expected.values() for c in columns})
+
+    def reach(entry: Mapping[str, Any]) -> List[str]:
+        readable = _readable(entry.get("Resource") or {}, database, table, lf, filters)
+        return [] if readable is None else _leaks(readable, withheld)
+
+    more, notes = _live_sets(rule, permissions, reach, named)
+    problems.extend(more)
     LOG.info(
         "verify_lf_columns expose=%s principals=%d problems=%d",
         expose_id,
         len(checked),
         len(problems),
     )
+    clean = "no principal the contract names can read a column restricted from it"
     return {
-        "status": "fail" if problems else "pass",
+        "status": "fail" if problems else "warn" if notes else "pass",
         "checked": checked,
-        "message": (
-            "Column restrictions: " + "; ".join(problems)
-            if problems
-            else "Column restrictions: no principal can read a column restricted from it"
-        ),
+        "message": "Column restrictions: " + "; ".join([*(problems or [clean]), *notes]),
     }
 
 

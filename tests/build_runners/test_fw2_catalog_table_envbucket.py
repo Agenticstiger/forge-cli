@@ -33,7 +33,7 @@ from fluid_build.build_runners.kafka_connect.iceberg_sink_validation import (
 )
 from fluid_build.providers._iceberg_catalog import resolve_iceberg_catalog, unset_bucket_env_vars
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 _VAR = "FW2_DATA_LAKE_BUCKET"
 _TEMPLATE = "{{ env.%s }}" % _VAR

@@ -20,6 +20,8 @@ The policy, chosen by the founder on 2026-10-27 after the options were laid out:
   is the ordinary deployment, and a credential that stays inside the
   organisation is not the leak this closes. Refusing it would have broken every
   working install on upgrade for no gain.
+* An IPv6 address that stands for an IPv4 address (NAT64, 6to4, Teredo) is public when that one
+  is (``_net.leads_to_public_address``).
 * **Link-local and unspecified are refused outright**, allowlist or not. That is
   where cloud instance metadata lives (169.254.169.254), and it is never a
   legitimate orchestrator. So are the metadata endpoints outside link-local,
@@ -67,16 +69,20 @@ matches; the refusal says so.
 from __future__ import annotations
 
 import os
+import re
+import socket
 from dataclasses import dataclass
-from typing import Any, Callable, List, Literal, Mapping, Optional
+from typing import Any, Callable, List, Literal, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build._net import (
+    _addresses,
     _hostname_is_link_local,
     _is_metadata_address,
     hostname_scope,
     is_public_address,
+    leads_to_public_address,
     parsed_address,
 )
 
@@ -130,7 +136,16 @@ def is_listed(host: Optional[str], environ: Optional[Mapping[str, str]] = None) 
 
 
 VerdictCode = Literal[
-    "missing", "scheme", "no-host", "bad-name", "not-pinned", "link-local", "mixed", "public"
+    "missing",
+    "scheme",
+    "no-host",
+    "bad-name",
+    "not-pinned",
+    "link-local",
+    "mixed",
+    "public",
+    "not-public",
+    "unresolved",
 ]
 
 
@@ -189,7 +204,7 @@ def host_verdict(
         return HostVerdict("link-local", host, scheme)
     if operator_supplied or _on_allowlist(host, allowlist(environ)):
         return None
-    scope = hostname_scope(host)
+    scope = hostname_scope(host, is_public=leads_to_public_address)
     if scope == "non_public":
         return None
     if scope == "mixed":
@@ -245,9 +260,69 @@ def pinned_verdict(
         return None
     if address is None:
         return HostVerdict("not-pinned", host or pinned, pinned=pinned)
-    if not is_public_address(pinned):
+    if not leads_to_public_address(pinned):
         return None
     return HostVerdict("public", host or pinned, pinned=pinned)
+
+
+#: An address that every client reads alike: no user part, no backslash, and a host of letters,
+#: digits, '.', '-' and '_', or an IPv6 address in brackets.
+_PLAIN_URL = re.compile(
+    r"https?://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]{1,5})?(?:[/?#][^\s\\]*)?",
+    re.IGNORECASE,
+)
+
+#: The last label of a host that is read as a number, so the host as an IPv4 address (WHATWG URL).
+_NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*", re.IGNORECASE)
+
+
+def caller_named_host(url: str) -> Optional[str]:
+    """The host of ``url``, or ``None`` when two clients could read it as two hosts. So can they
+    ``0177.0.0.1``, which is 127.0.0.1 to one system and 177.0.0.1 to another: an IPv4 address
+    has to be in its plain form."""
+    match = _PLAIN_URL.fullmatch(url)
+    if match is None:
+        return None
+    host = match.group(1)
+    if host.startswith("["):
+        host = host.strip("[]")
+        return host if ":" in host else None
+    if _NUMBER.fullmatch(host.rstrip(".").rpartition(".")[2]) and parsed_address(host) is None:
+        return None
+    return host
+
+
+def caller_named_verdict(
+    host: str, *, environ: Optional[Mapping[str, str]] = None, pinned: Optional[str] = None
+) -> Tuple[Optional[HostVerdict], Tuple[str, ...]]:
+    """Whether a login that somebody else brought, with ``host``, may go there; and to which
+    addresses.
+
+    The other way round than :func:`host_verdict`. There a contract names the host and the
+    operator's credential goes with it, so a public host is the question. Here the credential is
+    the caller's own, and the question is whether this machine knocks on a door inside the network
+    for them: an address that is not public needs the operator's entry, in the same list. A
+    metadata address is refused with one too, and so is a name with no answer.
+
+    ``host`` is looked up once, and the addresses of that answer are returned, for a connection to
+    exactly them. ``pinned`` is the one address a client has chosen already, and nothing is looked
+    up. Refused are all of them if one is: a decoy beside a public address changes nothing.
+    """
+    if pinned is not None:
+        found: Tuple[str, ...] = (pinned,)
+    else:
+        try:
+            found = tuple(dict.fromkeys(str(entry[4][0]) for entry in _addresses(host)))
+        except (socket.gaierror, UnicodeError):
+            found = ()
+    read = [parsed_address(address) for address in found]
+    if not read or None in read:
+        return HostVerdict("unresolved", host), ()
+    if any(address is not None and _is_metadata_address(address) for address in read):
+        return HostVerdict("link-local", host), ()
+    if is_listed(host, environ) or all(is_public_address(address) for address in found):
+        return None, found
+    return HostVerdict("not-public", host), ()
 
 
 def host_refusal(

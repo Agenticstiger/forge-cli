@@ -1,11 +1,12 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""A ``workspaces[].endpoint`` names a place, never a password.
+"""A ``workspaces[].endpoint`` names a place, never a login.
 
 ``federation/upstreams.yaml`` is a committed file, so an endpoint whose userinfo holds a
-password is refused when the manifest loads. The message names the workspace and
-``auth.secret_ref``, and never quotes the endpoint. A user name alone is allowed.
+password is refused when the manifest loads, and so is a user name, which can be a token. The
+message names the workspace and ``auth.secret_ref``, and never quotes the endpoint. An ssh
+endpoint keeps its ``user@``.
 """
 
 from __future__ import annotations
@@ -132,20 +133,18 @@ class TestAnEndpointWithoutAPasswordIsKeptAsWritten:
         [
             "https://library.example/mesh",
             "https://library.example:8443/mesh",
-            f"https://reader@{_HOST}/mesh",
-            f"https://reader:@{_HOST}/mesh",
             f"ssh://git@{_HOST}/org/mesh.git",
+            f"git+ssh://reader@{_HOST}/org/mesh.git",
             f"ssh://git@{_HOST}:org/mesh.git",
             f"ssh://git@{_HOST}:2222/org/mesh.git",
             "git://127.0.0.1:19418/mesh",
             "https://library.example/mesh@v1",
             "https://library.example:8443/mesh@v1",
-            f"https://reader@{_HOST}:8443/mesh@v1",
             f"ssh://git@{_HOST}:org/mesh@v1",
             "https://library.example/a:b@c",
             "https://library.example:8443/mesh%40v1",
             "https://library.example/a%3Ab@c",
-            f"https://reader%40gym.example@{_HOST}/mesh@v1",
+            "https://library.example?login=x@y",
             "https://[2001:db8::1]:8443/mesh",
         ],
     )
@@ -153,13 +152,61 @@ class TestAnEndpointWithoutAPasswordIsKeptAsWritten:
         assert FederatedWorkspace.from_dict(_row(endpoint)).endpoint == endpoint
 
 
+class TestAnEndpointWithAUserNameIsRefused:
+    @pytest.mark.parametrize("kind", ["git_registry", "catalog", "http_registry"])
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            *(f"{s}://{_PW}@{_HOST}/mesh" for s in ("https", "http", "git", "git+https", "HTTPS")),
+            f"https://{_PW}:@{_HOST}/mesh",
+            f"https://{_PW}@{_HOST}:8443/mesh@v1",
+            f"https://{_PW}%40gym.example@{_HOST}/mesh@v1",
+            f"https://{_PW}%40{_HOST}/mesh",
+            f"https://{_PW}%2540{_HOST}/mesh",
+            f"https:///{_PW}@{_HOST}/mesh",
+            f"https://{_PW}@[2001:db8::1]:8443/mesh",
+            f"https://@{_HOST}/mesh",
+        ],
+    )
+    def test_the_message_names_both_ways_out_and_shows_nothing(self, kind: str, endpoint: str):
+        with pytest.raises(ValueError) as caught:
+            FederatedWorkspace.from_dict({**_row(endpoint), "kind": kind})
+        message = str(caught.value)
+        assert "'library'" in message and "holds a user name" in message
+        assert message.index("delete") < message.index("auth.secret_ref")
+        assert "without a mode nothing is sent" in message
+        assert _PW not in message and _HOST not in message
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        ["https://", "https:///", "https://./mesh", f"https://\t/{_PW}@{_HOST}/mesh"]
+        + [f"https://{_PW}\uff20{_HOST}/mesh", "https://[beds/mesh"],
+    )
+    def test_an_endpoint_without_a_host_is_refused(self, endpoint: str):
+        """With ``https://`` a product id ``/token@host`` became the login of the request."""
+        message = _refusal(endpoint)
+        assert "names no host" in message and _PW not in message
+
+    def test_no_request_leaves_with_a_name_as_its_login(self, tmp_path: Path, monkeypatch):
+        """httpx sends ``https://name@host`` as an Authorization header, over http too."""
+        monkeypatch.setattr("fluid_build.forge.federation._hostname_is_private", lambda host: False)
+        row = {**_row(f"http://{_PW}@{_HOST}/api"), "kind": "http_registry"}
+        _write_manifest(tmp_path, {"workspaces": [row]})
+        with respx.mock(assert_all_called=False) as net:
+            route = net.get(url__regex=".*").mock(return_value=httpx.Response(200, text="x"))
+            (finding,) = validate_federated_consumes(_CONTRACT, workspace_root=tmp_path)
+        assert not route.called
+        assert finding.kind == "unknown-workspace" and "holds a user name" in finding.reason
+        assert _PW not in finding.reason
+
+
 class TestTheOtherRefusalsQuoteOnlyAPlainEndpoint:
     @pytest.mark.parametrize(
         "endpoint, expected",
         [
             ("ftp://library.example/mesh", "scheme 'ftp' not allowed"),
-            (f"ftp://reader@{_HOST}/mesh", "scheme 'ftp' not allowed"),
             ("library.example/mesh", "must use an explicit URL scheme"),
+            ("library.example:org/mesh", "must use an explicit URL scheme"),
             (f"git@{_HOST}:org/mesh", "must use an explicit URL scheme"),
             ("--upload-pack=x", "must not start with '-'"),
         ],
@@ -182,12 +229,31 @@ class TestTheOtherRefusalsQuoteOnlyAPlainEndpoint:
             (f"reader:{_PW}/x@{_HOST}/mesh", "must use an explicit URL scheme"),
             (f"ftp:/reader:{_PW}@{_HOST}/mesh", "must use an explicit URL scheme"),
             (f"reader:{_PW}%40{_HOST}/mesh", "must use an explicit URL scheme"),
+            # A user name can be a token.
+            (f"ftp://{_PW}@{_HOST}/mesh", "scheme 'ftp' not allowed"),
+            (f"ftp://{_PW}%40{_HOST}/mesh", "scheme 'ftp' not allowed"),
+            (f"ftp://{_PW}%2540{_HOST}/mesh", "scheme 'ftp' not allowed"),
+            (f"ftp://{_PW}\uff20{_HOST}/mesh", "scheme 'ftp' not allowed"),
+            (f"ftp://{_HOST}/mesh?login={_PW}@x", "scheme 'ftp' not allowed"),
+            (f"-https://{_PW}@{_HOST}/mesh", "must not start with '-'"),
+            (f"{_PW}@{_HOST}:org/mesh", "must use an explicit URL scheme"),
+            (f"git@{_HOST}:org/{_PW}@x", "must use an explicit URL scheme"),
+            (f"git%40{_PW}@{_HOST}:org/mesh", "must use an explicit URL scheme"),
         ],
     )
-    def test_a_value_that_may_hold_a_password_is_not(self, endpoint: str, expected: str):
+    def test_a_value_that_may_hold_a_login_is_not(self, endpoint: str, expected: str):
         message = _refusal(endpoint)
         assert expected in message
+        assert "value not shown" in message
         assert _PW not in message
+
+    def test_neither_the_log_nor_the_finding_of_apply_shows_it(self, tmp_path: Path, caplog):
+        _write_manifest(tmp_path, {"workspaces": [_row(f"ftp://{_PW}@{_HOST}/mesh")]})
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            (finding,) = validate_federated_consumes(_CONTRACT, workspace_root=tmp_path)
+        assert "scheme 'ftp' not allowed" in finding.reason
+        assert "federation_workspace_rejected: id=library" in caplog.text
+        assert _PW not in finding.reason + caplog.text
 
 
 class TestARefusedRowIsReportedAsRefused:

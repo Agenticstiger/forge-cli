@@ -18,6 +18,8 @@ _MOST_SQL = 200_000
 _DIALECTS = frozenset({"bigquery", "databricks", "snowflake"})
 #: What stands in the SQL for an expression that dbt fills in, and for ``{{ this }}``.
 _OPEN, _THIS, _ENV = "dbt_fills_in_", "dbt_this_model", "dbt_env_var_"
+#: ``do``, and ``break`` and ``continue`` (``dbt_common/clients/jinja.py``).
+_DBT_TAGS = ("jinja2.ext.do", "jinja2.ext.loopcontrols")
 #: A setting whose value only dbt knows.
 UNKNOWN = "{{ }}"
 
@@ -34,23 +36,41 @@ class ModelSql:
 
 
 def read_model(sql: str, adapter: Optional[str]) -> ModelSql:
-    from jinja2 import Environment, TemplateError
-
-    if not sql or len(sql) > _MOST_SQL:
+    tree = _tree(sql)
+    if tree is None:
         return ModelSql()
     try:
-        # Only parsed. dbt has the "do" tag, too.
-        tree = Environment(autoescape=True, extensions=["jinja2.ext.do"]).parse(sql)
         config = _config(tree)
         paths = {_text(tree.body, path) for path in range(_paths(tree))}
         found = [_tables(text, adapter) for text in paths]
-    except (TemplateError, RecursionError):
+    except RecursionError:
         return ModelSql()
     # A path that is no SQL is none that dbt takes: two ``{% if %}where ...{% endif %}``, say.
     reads = [each for each in found if each is not None]
     always: Set[Relation] = set.intersection(*reads) if reads else set()
     this = Relation(None, None, _THIS)
     return ModelSql(config, frozenset(always - {this}), this in always)
+
+
+def config_of(sql: str) -> Dict[str, Any]:
+    """The settings that the SQL of a model makes itself in its ``config()``."""
+    tree = _tree(sql)
+    try:
+        return _config(tree) if tree is not None else {}
+    except RecursionError:
+        return {}
+
+
+def _tree(sql: str) -> Any:
+    """The parsed Jinja, ``None`` where there is none to read, with the tags that dbt adds."""
+    from jinja2 import Environment, TemplateError
+
+    if not sql or len(sql) > _MOST_SQL:
+        return None
+    try:
+        return Environment(autoescape=True, extensions=_DBT_TAGS).parse(sql)
+    except (TemplateError, RecursionError):
+        return None
 
 
 def _config(tree: Any) -> Dict[str, Any]:
@@ -67,6 +87,8 @@ def _config(tree: Any) -> Dict[str, Any]:
             for item in node.items:
                 if isinstance(item.key, nodes.Const):
                     found[str(item.key.value)] = value(item.value)
+        elif isinstance(node, nodes.Call) and getattr(node.node, "name", None) == "dict":
+            found.update({each.key: value(each.value) for each in node.kwargs})
 
     for call in tree.find_all(nodes.Call):
         to = call.node

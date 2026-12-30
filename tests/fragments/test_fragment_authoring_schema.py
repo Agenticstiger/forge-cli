@@ -898,11 +898,7 @@ def test_k09_the_file_is_shipped_in_the_package() -> None:
 
 def test_k09_the_wheel_and_the_sdist_include_the_file() -> None:
     import glob
-
-    try:
-        import tomllib
-    except ModuleNotFoundError:  # Python 3.10
-        tomllib = pytest.importorskip("tomli")
+    import tomllib
 
     config = tomllib.loads((_REPO / "pyproject.toml").read_text("utf-8"))
     patterns = config["tool"]["setuptools"]["package-data"]["fluid_build"]

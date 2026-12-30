@@ -614,7 +614,7 @@ def _every_refusal(ref_text: str):
 def test_every_refusal_survives_the_log_redactor(ref_text, monkeypatch):
     """``<ref>: the vault:// scheme ...`` lost ``the`` to the bare ``key: value`` rule.
 
-    The rule stays as it is (secret_redactor._ASSIGNMENT_RE is pinned): the
+    The rule stays as it is (``secret_redactor._assignment_pattern`` is pinned): the
     messages do not put a colon after a reference.
     """
     from fluid_build.observability import secret_redactor

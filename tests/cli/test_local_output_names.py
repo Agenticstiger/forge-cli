@@ -20,6 +20,7 @@ pytest.importorskip("duckdb")
 
 from fluid_build.cli._diff_live import ERROR, compare_live  # noqa: E402
 from fluid_build.cli.verify import _verify_local_file  # noqa: E402
+from fluid_build.providers._duckdb_names import PlainNames  # noqa: E402
 from fluid_build.providers._duckdb_sandbox import (  # noqa: E402
     DuckDBAllowlist,
     DuckDBSandboxError,
@@ -56,7 +57,7 @@ def _contract(path: str) -> Dict[str, Any]:
 
 def _seen(project: Path, path: str) -> List[Optional[List[str]]]:
     """The columns verify, test and diff each see for ``path``; ``None`` for one that says it
-    could not read the output."""
+    could not read the output. The rules of ``fluid test`` hold wherever the others can read it."""
     contract = _contract(path)
     expose = contract["exposes"][0]
     verify = _verify_local_file("loans", expose, "csv", project)
@@ -68,7 +69,7 @@ def _seen(project: Path, path: str) -> List[Optional[List[str]]]:
     (diff,) = compare_live(contract, project).exposes
     issues = provider.run_quality_checks(expose, [RULE])
     readable = verify["status"] == "match"
-    assert readable == (issues == []), issues
+    assert issues == [] or not readable, issues
     assert (verify["status"], diff.status == ERROR) in (("match", False), ("error", True))
     return [
         verify.get("actual_columns"),
@@ -95,10 +96,13 @@ def test_a_file_the_pattern_matches_is_not_checked_instead(
     project: Path, name: str, other: str, linked: bool
 ) -> None:
     (project / name).write_text("loan_id\n1\n")
-    (project / other).write_text("loan_id\n1\n")
+    (project / other).write_text("other\n1\n")
     if linked:
         (project / "loans.csv").symlink_to(project / name)
-    assert _seen(project, "loans.csv" if linked else name) == [None, None]
+    path = "loans.csv" if linked else name
+    assert _seen(project, path) == [None, None]
+    provider = LocalValidationProvider({"base_dir": str(project)})
+    assert provider.run_quality_checks(_contract(path)["exposes"][0], [RULE]) == []
 
 
 @_NAMES
@@ -123,6 +127,46 @@ def test_a_link_a_pattern_could_reach_opens_nothing(
     (project / spelled).symlink_to(tmp_path / "members.csv")
     for columns in _seen(project, "v[1].csv"):
         assert columns in (None, ["loan_id"])
+
+
+def test_a_plain_name_stays_and_another_gets_a_link_that_goes_again(project: Path) -> None:
+    plain, file = project.resolve() / "a.csv", project.resolve() / "v[1].csv.gz"
+    file.write_text("loan_id\n1\n")
+    with PlainNames() as names:
+        assert names.file(str(plain)) == str(plain)
+        assert names.pattern(str(project / "*.csv")) == str(project / "*.csv")
+        link = Path(names.file(str(file)))
+        assert not set("*?[") & set(str(link))
+        assert link.name.endswith(".csv.gz")  # DuckDB tells the compression by it
+        assert os.path.realpath(link) == str(file)
+    assert not link.parent.exists()
+    assert file.read_text() == "loan_id\n1\n"
+
+
+@_LINKS
+def test_the_name_that_is_given_tells_the_compression(project: Path) -> None:
+    stored = project / "stored"
+    stored.write_bytes(gzip.compress(b"loan_id\n1\n"))
+    (project / "x[1].csv.gz").symlink_to(stored)
+    with PlainNames() as names:
+        assert names.file(str(project / "x[1].csv.gz")).endswith(".csv.gz")
+
+
+def test_without_a_link_only_a_file_that_is_read_alone_keeps_its_name(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError("no right to make a link")
+
+    monkeypatch.setattr(os, "symlink", refused)
+    file = str(project / "v[1].csv")
+    with PlainNames() as names:
+        assert names.file(file, alone=True) == file
+        with pytest.raises(DuckDBSandboxError, match="alone"):
+            names.file(file)
+        (project / "d[1]").mkdir()
+        with pytest.raises(DuckDBSandboxError, match="alone"):
+            names.pattern(str(project / "d[1]" / "*.csv"))
 
 
 @_NAMES

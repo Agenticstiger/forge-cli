@@ -21,7 +21,7 @@ import contextlib
 import contextvars
 import ipaddress
 import socket
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 # CIDR ranges ``ipaddress.is_private`` does NOT flag but which are nonetheless
 # non-routable / not safe to fetch from. Borrowed from requests-hardened
@@ -123,6 +123,48 @@ def is_public_address(addr: str) -> bool:
     return True
 
 
+#: IPv6 ranges in which an address stands for an IPv4 address, and where its four bytes are. The
+#: local-use NAT64 range is not here: see :func:`_local_use_nat64_addresses`.
+_CARRYING_NETWORKS = tuple(
+    (ipaddress.ip_network(cidr), first)
+    for cidr, first in (
+        ("64:ff9b::/96", 12),  # RFC 6052: Well-Known NAT64
+        ("2002::/16", 2),  # RFC 3056: 6to4
+        ("::ffff:0:0:0/96", 12),  # RFC 2765: IPv4-translated
+        ("::/96", 12),  # RFC 4291: IPv4-compatible (deprecated); ``::1`` reads as 0.0.0.1
+    )
+)
+
+
+def _carried_addresses(ip: ipaddress.IPv6Address) -> Tuple[ipaddress.IPv4Address, ...]:
+    """The IPv4 addresses that a packet to ``ip`` may end at, through a gateway or a tunnel."""
+    if ip.teredo is not None:  # RFC 4380: the server, and the client behind it
+        return ip.teredo
+    if ip in _NAT64_LOCAL_USE:
+        return _local_use_nat64_addresses(ip)
+    return tuple(
+        ipaddress.IPv4Address(ip.packed[first : first + 4])
+        for network, first in _CARRYING_NETWORKS
+        if ip in network
+    )
+
+
+def leads_to_public_address(addr: str) -> bool:
+    """Whether a connection to ``addr`` can end at a public address: ``addr`` itself, or an IPv4
+    address it carries.
+
+    For a gate that lets hosts through which are NOT public. A gate that refuses those asks
+    :func:`is_public_address`, for which every address of such a range is not public. Each gate
+    gets the answer that is safe for it.
+    """
+    if is_public_address(addr):
+        return True
+    ip = parsed_address(addr)
+    return isinstance(ip, ipaddress.IPv6Address) and any(
+        is_public_address(str(four)) for four in _carried_addresses(ip)
+    )
+
+
 #: Every host resolves into exactly one of these.
 #:
 #: ``"public"``     — resolved, and EVERY address is publicly routable.
@@ -183,8 +225,8 @@ def _addresses(hostname: str) -> List[Any]:
         raise
 
 
-def hostname_scope(hostname: str) -> str:
-    """Which of :data:`HOST_SCOPES` ``hostname`` falls into.
+def hostname_scope(hostname: str, *, is_public: Callable[[str], bool] = is_public_address) -> str:
+    """Which of :data:`HOST_SCOPES` ``hostname`` falls into, each address judged by ``is_public``.
 
     EVERY address in the answer is examined, and a mixed answer is reported as
     such. :func:`_hostname_is_private` cannot express that: it answers one
@@ -212,7 +254,7 @@ def hostname_scope(hostname: str) -> str:
             ipaddress.ip_address(ip_str.split("%", 1)[0])
         except ValueError:
             return "unresolved"
-        if is_public_address(ip_str):
+        if is_public(ip_str):
             saw_public = True
         else:
             saw_non_public = True
@@ -272,7 +314,8 @@ def _is_metadata_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
     An IPv4-mapped address (``::ffff:169.254.169.254``) reaches the IPv4
     address from a dual-stack socket, and a NAT64 one (``64:ff9b::a9fe:a9fe``,
     or the local-use ``64:ff9b:1::/48``) reaches it through the gateway, so
-    each is judged by the address it carries. ``is_link_local`` unwraps the mapped form only on interpreters with
+    each is judged by the address it carries, and so is one of the other ranges
+    (:func:`_carried_addresses`). ``is_link_local`` unwraps the mapped form only on interpreters with
     the CPython backport, so it is not relied on.
     """
     if isinstance(ip, ipaddress.IPv6Address):
@@ -286,6 +329,11 @@ def _is_metadata_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
                 four.is_link_local or four in CLOUD_METADATA_ADDRESSES
                 for four in _local_use_nat64_addresses(ip)
             )
+        elif any(
+            four.is_link_local or four in CLOUD_METADATA_ADDRESSES
+            for four in _carried_addresses(ip)
+        ):
+            return True
     return ip.is_link_local or ip.is_unspecified or ip in CLOUD_METADATA_ADDRESSES
 
 

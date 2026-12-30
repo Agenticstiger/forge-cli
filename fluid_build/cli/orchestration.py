@@ -356,8 +356,11 @@ class FluidOrchestrationEngine:
                 await asyncio.sleep(min(2**attempt, 30))
 
     async def _execute_operation(self, provider: Any, action: ExecutionAction) -> Dict[str, Any]:
+        from fluid_build.providers._duckdb_sandbox import folders_may_have_changed
+
         operation = action.operation
         metadata = action.metadata
+        folders_may_have_changed()  # by the action before this one
         if hasattr(provider, operation):
             method = getattr(provider, operation)
             if asyncio.iscoroutinefunction(method):

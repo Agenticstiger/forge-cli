@@ -635,7 +635,7 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         [
             "Unpacking a release needs the extraction filter of PEP 706 in the standard "
             + "library's tarfile, and there is no fallback",
-            "Run fluid on Python 3.10.12, 3.11.4, 3.12 or later",
+            "Run fluid on Python 3.11.4, 3.12 or later",
         ],
         None,
     ),
@@ -1252,6 +1252,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "dbt_warehouse_refused": (
+        [
+            "Set builds[].execution.runtime.platform on the dbt build the message names to the "
+            + "warehouse it writes, or give each warehouse a build of its own with outputs",
+        ],
+        "validate",
+    ),
     "data_profile_binding_refused": (
         [
             "A kind data_profile expose stores JSON profile states, never rows: bind it to "
@@ -1269,6 +1276,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             + "derives; Kafka Connect's Iceberg sink appends every record",
         ],
         None,
+    ),
+    "masking_unapplied": (
+        [
+            "Land each output that declares policy.privacy.masking with an acquisition build on the "
+            + "duckdb engine of its own: it applies the rules of its first output to all its rows",
+            "Run 'fluid validate' on the contract; it names the build, the outputs and the columns",
+        ],
+        "validate",
     ),
     "product_add_data_profile": (
         [
@@ -2112,6 +2127,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dbt_warehouse": (
+        [
+            "Set builds[].execution.runtime.platform on the dbt build the message names to the "
+            + "warehouse it writes, or give each warehouse a build of its own with outputs",
+        ],
+        "validate",
+    ),
     "contract_dbt_runtime_platform": (
         [
             "Set builds[].execution.runtime.platform on the dbt build the message names: "
@@ -2166,6 +2188,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         [
             "Name a compute class that fluid.compute.yaml (at the workspace root) defines and "
             + "maps to a warehouse in each environment, or remove computeClass",
+        ],
+        "validate",
+    ),
+    "contract_shared_table_restrictions": (
+        [
+            "Restrict the column in every expose of the table, or bind the expose that stays open "
+            + "to a view without it",
         ],
         "validate",
     ),
@@ -2528,6 +2557,10 @@ _EXAMPLES: Dict[str, str] = {
         "- id: orders\n  engine: dbt-snowflake\n  pattern: embedded-logic\n  outputs: [orders]\n"
         "  properties:\n    sql: select * from sales.raw_orders\n"
     ),
+    "contract_dbt_warehouse": (
+        "# builds[]\n- id: loans_model\n  pattern: hybrid-reference\n  engine: dbt\n"
+        "  outputs: [loans]\n  execution:\n    runtime:\n      platform: snowflake\n"
+    ),
     "contract_dbt_runtime_platform": (
         "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
         "  outputs: [orders]\n  execution:\n    runtime:\n      platform: databricks\n"
@@ -2551,6 +2584,7 @@ _EXAMPLES: Dict[str, str] = {
         "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
         "  database: sales\n  table: orders\n  partitionBy: [order_date]\n"
     ),
+    "contract_shared_table_restrictions": _VERBOSE,
     "contract_vector_binding": _VERBOSE,
     "contract_continuous_trigger": _BUILD,
     "contract_env_placeholder_unset": (

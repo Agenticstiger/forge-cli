@@ -46,7 +46,7 @@ _spec.loader.exec_module(shards)
 
 #: The checks the repository's rules require. Branch protection and the merge queue name them,
 #: and only the repository owner changes those rules, so a change here is a change to them.
-REQUIRED_CHECKS = [f"Test (Python {minor})" for minor in ("3.10", "3.11", "3.12", "3.13", "3.14")]
+REQUIRED_CHECKS = [f"Test (Python {minor})" for minor in ("3.11", "3.12", "3.13", "3.14")]
 
 pytestmark = pytest.mark.unit
 
@@ -270,7 +270,7 @@ for entry in json.load(open(os.environ["STUB_JOBS"])):
 
 
 def _run_check(
-    tmp_path: Path, jobs: List[List[Any]], py: str = "3.10", fail: bool = False
+    tmp_path: Path, jobs: List[List[Any]], py: str = "3.11", fail: bool = False
 ) -> "subprocess.CompletedProcess[str]":
     """Run the check's script as a runner would, with ``jobs`` as the run's job list."""
     bin_dir = tmp_path / "bin"
@@ -321,7 +321,7 @@ def _shard_jobs(
 
 
 def test_the_check_passes_when_every_shard_passed(tmp_path: Path) -> None:
-    done = _run_check(tmp_path, _shard_jobs("3.10"))
+    done = _run_check(tmp_path, _shard_jobs("3.11"))
     assert done.returncode == 0, done.stdout + done.stderr
     calls = [json.loads(line) for line in (tmp_path / "calls.log").read_text().splitlines()]
     assert len(calls) == 1 and calls[0][0] == "api"
@@ -335,55 +335,55 @@ def test_the_check_fails_for_a_shard_that_did_not_pass(
     tmp_path: Path, which: str, bad: Optional[str]
 ) -> None:
     ok = {**{shard: "success" for shard in shards.SHARDS}, which: bad}
-    done = _run_check(tmp_path, _shard_jobs("3.10", **ok))
+    done = _run_check(tmp_path, _shard_jobs("3.11", **ok))
     assert done.returncode == 1, done.stdout + done.stderr
-    assert f"Test shard (Python 3.10, {which})" in done.stdout
+    assert f"Test shard (Python 3.11, {which})" in done.stdout
     assert "::error::" in done.stdout
 
 
 def test_the_check_of_one_version_does_not_read_the_shards_of_another(tmp_path: Path) -> None:
-    jobs = _shard_jobs("3.10", rest="failure") + _shard_jobs("3.11")
-    assert _run_check(tmp_path, jobs, py="3.11").returncode == 0
-    assert _run_check(tmp_path, jobs, py="3.10").returncode == 1
+    jobs = _shard_jobs("3.11", rest="failure") + _shard_jobs("3.12")
+    assert _run_check(tmp_path, jobs, py="3.12").returncode == 0
+    assert _run_check(tmp_path, jobs, py="3.11").returncode == 1
 
 
 def test_the_check_does_not_read_the_jobs_of_a_longer_version_name(tmp_path: Path) -> None:
-    # "3.1" is a prefix of "3.10": the shards of 3.10 must not count as shards of 3.1.
-    jobs = _shard_jobs("3.1") + _shard_jobs("3.10", rest="failure")
+    # "3.1" is a prefix of "3.11": the shards of 3.11 must not count as shards of 3.1.
+    jobs = _shard_jobs("3.1") + _shard_jobs("3.11", rest="failure")
     done = _run_check(tmp_path, jobs, py="3.1")
     assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_the_check_fails_for_a_shard_job_it_does_not_know(tmp_path: Path) -> None:
-    jobs = _shard_jobs("3.10") + [["Test shard (Python 3.10, third)", "success", "completed", 1]]
+    jobs = _shard_jobs("3.11") + [["Test shard (Python 3.11, third)", "success", "completed", 1]]
     done = _run_check(tmp_path, jobs)
     assert done.returncode == 1
     assert "third" in done.stdout
 
 
 def test_the_check_fails_when_a_shard_appears_twice(tmp_path: Path) -> None:
-    jobs = _shard_jobs("3.10") + [["Test shard (Python 3.10, first)", "success", "completed", 1]]
+    jobs = _shard_jobs("3.11") + [["Test shard (Python 3.11, first)", "success", "completed", 1]]
     assert _run_check(tmp_path, jobs).returncode == 1
 
 
 def test_a_shard_that_passed_on_a_re_run_counts_as_passed(tmp_path: Path) -> None:
     # Attempt 1: `first` failed. Attempt 2 ran `first` again and it passed; `rest` was not
     # run again (it passed in attempt 1, and the listing still holds that execution).
-    jobs = _shard_jobs("3.10", first="failure") + _shard_jobs("3.10", rest="-", attempt=2)
+    jobs = _shard_jobs("3.11", first="failure") + _shard_jobs("3.11", rest="-", attempt=2)
     done = _run_check(tmp_path, jobs)
     assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_shard_that_failed_on_a_re_run_counts_as_failed(tmp_path: Path) -> None:
-    jobs = _shard_jobs("3.10") + _shard_jobs("3.10", first="failure", rest="-", attempt=2)
+    jobs = _shard_jobs("3.11") + _shard_jobs("3.11", first="failure", rest="-", attempt=2)
     done = _run_check(tmp_path, jobs)
     assert done.returncode == 1
-    assert "Test shard (Python 3.10, first): failure" in done.stdout
+    assert "Test shard (Python 3.11, first): failure" in done.stdout
 
 
 def test_two_jobs_of_one_name_in_the_latest_attempt_fail_the_check(tmp_path: Path) -> None:
-    jobs = _shard_jobs("3.10") + _shard_jobs("3.10", first="failure", rest="-", attempt=2)
-    jobs += [["Test shard (Python 3.10, first)", "success", "completed", 2]]
+    jobs = _shard_jobs("3.11") + _shard_jobs("3.11", first="failure", rest="-", attempt=2)
+    jobs += [["Test shard (Python 3.11, first)", "success", "completed", 2]]
     assert _run_check(tmp_path, jobs).returncode == 1
 
 
@@ -394,7 +394,7 @@ def test_the_check_fails_when_the_run_lists_no_job_of_the_version(tmp_path: Path
 
 
 def test_the_check_fails_when_the_jobs_cannot_be_listed(tmp_path: Path) -> None:
-    done = _run_check(tmp_path, _shard_jobs("3.10"), fail=True)
+    done = _run_check(tmp_path, _shard_jobs("3.11"), fail=True)
     assert done.returncode == 1
     assert "could not list the jobs" in done.stdout
     assert len((tmp_path / "calls.log").read_text().splitlines()) == 3, "tries three times"

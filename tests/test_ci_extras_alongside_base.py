@@ -52,19 +52,9 @@ class TestBaseIsLean:
         assert _base_lines(package) == []
 
 
-class TestLitellmMarkerSplit:
-    def test_extra_keeps_both_marker_lines_verbatim(self):
-        assert sorted(EXTRAS["litellm"]) == sorted(
-            [
-                "litellm>=1.83.14,!=1.107.0,<2; python_version >= '3.11'",
-                "litellm>=1.83.14,!=1.107.0,<1.98; python_version < '3.11'",
-            ]
-        )
-
-    def test_python_310_keeps_the_cap(self):
-        capped = [r for r in EXTRAS["litellm"] if "python_version < '3.11'" in r]
-        assert len(capped) == 1
-        assert "<1.98" in capped[0]
+class TestLitellmRequirement:
+    def test_extra_is_one_line_with_both_bounds(self):
+        assert EXTRAS["litellm"] == ["litellm>=1.83.14,!=1.107.0,<2"]
 
 
 class TestFilledExtras:

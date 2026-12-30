@@ -86,6 +86,7 @@ def _unrecorded(command: str) -> List[str]:
 #: ``(workflow, job, text of the command)`` for each install that takes versions of its own.
 EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
     ("ci.yml", "mcp-sdk-drift", '"mcp==${{'): "one MCP SDK version of the matrix",
+    ("ci.yml", "test", '"${spec}"'): "DuckDB 1.5 on the one Python version that keeps it",
     ("ci.yml", "duckdb-floor", '"${SPEC}"'): "the DuckDB floor or line of the matrix",
     ("ci.yml", "live-databases", '"duckdb==${floor}"'): "the DuckDB floor leg",
     ("ci.yml", "sqlglot-floor", '"sqlglot==${floor}"'): "the sqlglot floor",
@@ -303,10 +304,8 @@ def test_the_action_sets_the_variables_unless_the_run_wants_the_newest(
 def test_the_constraints_cover_the_extras_the_jobs_install() -> None:
     """A project dependency the file does not name would float."""
     packaging = pytest.importorskip("packaging.requirements")
-    try:
-        import tomllib
-    except ModuleNotFoundError:  # Python 3.10
-        import tomli as tomllib
+    import tomllib
+
     project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     wanted = list(project["dependencies"])
     for extra in _compiled_extras():

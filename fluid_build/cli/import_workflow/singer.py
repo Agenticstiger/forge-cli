@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ._settings import connection_settings
 from .registry import Importer, ImportReport
 
 
@@ -76,7 +77,7 @@ class SingerImporter(Importer):
                     "properties": {
                         "source": {
                             "kind": tap_kind,
-                            "connection": _redact_secrets(tap_cfg),
+                            "connection": connection_settings(tap_cfg, report),
                             "mode": "full_refresh",
                         },
                         "sink": {"format": "parquet"},
@@ -98,14 +99,3 @@ class SingerImporter(Importer):
                 }
             ],
         }, report
-
-
-def _redact_secrets(config: Dict[str, Any]) -> Dict[str, Any]:
-    redacted = {}
-    for k, v in (config or {}).items():
-        lk = k.lower()
-        if any(s in lk for s in ("token", "password", "secret", "key", "credential")):
-            redacted[k] = f"{{{{ env.{k.upper()} }}}}"
-        else:
-            redacted[k] = v
-    return redacted

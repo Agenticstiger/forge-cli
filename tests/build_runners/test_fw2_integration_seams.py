@@ -35,7 +35,7 @@ from fluid_build.build_runners.kafka_connect.runner import execute_kafka_connect
 from fluid_build.cli import policy_compile
 from fluid_build.policy.compiler import compile_policy
 
-pytestmark = [pytest.mark.unit]
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("listed_catalogs")]
 
 _SOURCE = {
     "kind": "postgres",

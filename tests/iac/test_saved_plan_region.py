@@ -253,6 +253,7 @@ def test_the_policy_is_asked_before_the_state_is_moved(shell, monkeypatch):
     record(runner, "tofu_apply")
     for name in (
         "refuse_blocked_plan_region",
+        "_refuse_blocked_plan",
         "reconcile_state_key",
         "_refuse_stale_before_hooks",
         "_enforce_access",
@@ -264,7 +265,7 @@ def test_the_policy_is_asked_before_the_state_is_moved(shell, monkeypatch):
     assert before_init == "refuse_blocked_plan_region"  # the recorded region
     assert after[:6] == [
         "tofu_show_plan",
-        "refuse_blocked_plan_region",
+        "_refuse_blocked_plan",  # the recorded ones are not asked about again
         "reconcile_state_key",
         "_refuse_stale_before_hooks",
         "_enforce_access",

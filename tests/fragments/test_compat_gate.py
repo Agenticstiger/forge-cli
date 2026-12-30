@@ -1018,9 +1018,6 @@ def _odps41_without_moved_parts(text: Optional[str]) -> Optional[str]:
 # (registered below), and it names on stderr what it left out of the document and each required
 # value it wrote as a default. v0.24.0's output is rewritten by exactly these, then compared
 # byte for byte.
-_ODPS41_NO_DATE = "the ODPS export writes no date the contract does not state"
-_ODPS41_SAYS = "the ODPS export names on stderr what it left out and what it wrote as a default"
-_ODPS41_STATUS = "the ODPS export takes the status from lifecycle.state"
 _ODPS41_NAME = "Open Data Product Specification v4.1"
 _ODPS41_DATE_LINES = tuple(f'        "{key}": "<DATE>",\n' for key in ("created", "updated"))
 #: The contracts that state ``lifecycle.state: active``: ``production``, no default status.
@@ -2046,12 +2043,10 @@ class Spies(NamedTuple):
     opened: List[str]
     parsed: List[str]
     finder_calls: List[Any]
-    #: Whether patching ``io.open`` sees ``Path.read_text`` on this Python (3.10 binds it early).
-    opens_visible: bool
 
 
 @pytest.fixture
-def spies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Spies:
+def spies(monkeypatch: pytest.MonkeyPatch) -> Spies:
     import fluid_build.util.workspace_root as workspace_root
 
     opened: List[str] = []
@@ -2079,12 +2074,7 @@ def spies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Spies:
     monkeypatch.setattr(builtins, "open", open_spy)
     monkeypatch.setattr(loader, "_parse_file", parse_spy)
     monkeypatch.setattr(workspace_root, "find_workspace_root", find_spy)
-    canary = tmp_path / "io-spy-canary.txt"
-    canary.write_text("x", encoding="utf-8")
-    canary.read_text(encoding="utf-8")
-    visible = any(Path(p).name == canary.name for p in opened)
-    opened.clear()
-    return Spies(opened, parsed, finder_calls, visible)
+    return Spies(opened, parsed, finder_calls)
 
 
 def _no_ref_project(tmp_path: Path) -> Path:
@@ -2126,10 +2116,9 @@ def test_m16_a_contract_without_refs_reads_and_parses_only_its_own_files_once(
         expected
     ), "each file is parsed once, and none is the workspace's"
     assert spies.finder_calls == [], "the workspace file was looked for"
-    if spies.opens_visible:
-        read = [Path(p).name for p in spies.opened if str(p).startswith(str(path.parent.parent))]
-        assert sorted(read) == sorted(expected), "only the contract (and its overlay) is read"
-        assert "fluid.workspace.yaml" not in read
+    read = [Path(p).name for p in spies.opened if str(p).startswith(str(path.parent.parent))]
+    assert sorted(read) == sorted(expected), "only the contract (and its overlay) is read"
+    assert "fluid.workspace.yaml" not in read
 
 
 def test_m16_compile_contract_parses_a_contract_without_refs_once(

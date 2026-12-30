@@ -777,6 +777,7 @@ def _inspect_glue(
     base: ExposeLiveResult,
     contract: Mapping[str, Any],
 ) -> ExposeLiveResult:
+    from fluid_build.iac.providers import aws_redshift
     from fluid_build.iac.providers.aws import _glue_cataloged
     from fluid_build.providers._iceberg_catalog import (
         binding_catalog_kind,
@@ -804,6 +805,10 @@ def _inspect_glue(
         # database and a table; anything else is a bare bucket prefix.
         base.status = NOT_CHECKED
         base.detail = "no Glue table for this binding; the object store itself is not inspected"
+        return base
+    if aws_redshift.keeps_table(contract, expose):
+        base.status = NOT_CHECKED
+        base.detail = "table lives in Redshift Serverless, which is not inspected"
         return base
     region = _aws_region(contract)
     base.target = f"glue:{database}.{table}" + (f" ({region})" if region else "")

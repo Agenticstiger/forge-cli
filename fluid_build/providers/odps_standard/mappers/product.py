@@ -19,7 +19,7 @@ from fluid_build.forge.product_types import (
     ODPS_TYPE_TO_PRODUCT_TYPE,
     PRODUCT_TYPE_TO_ODPS_TYPE,
 )
-from fluid_build.providers._export_safety import carried_bucket
+from fluid_build.providers._export_safety import carried_bucket, carried_text
 from fluid_build.providers.base import ProviderError
 from fluid_build.util.contract import get_contract_version
 
@@ -201,15 +201,16 @@ def _description_object(
     fluid: Mapping[str, Any], metadata: Mapping[str, Any], pt: Mapping[str, Any]
 ) -> Optional[Dict[str, Any]]:
     """The ``description`` object a Bitol ODPS document gets: the object an import parked, else the
-    contract's own object, or its text as the ``purpose``. A credential in the object is left out
-    of it, and ``None`` is returned when nothing is left or there is none."""
+    contract's own object, or its text as the ``purpose``. What holds a credential is left out, a
+    text whole, and ``None`` is returned when nothing is left or there is none."""
     replay_empty = "description" in pt and not pt["description"]
     if "description" in pt:
         original = pt["description"]
     else:
         original = fluid.get("description") or metadata.get("description")
         if isinstance(original, str):
-            return {"purpose": original} if original else None
+            text = carried_text(original, fluid, where="ODPS export (description)")
+            return {"purpose": text} if text else None
         if not (isinstance(original, Mapping) and original):
             return None
     if isinstance(original, Mapping):
