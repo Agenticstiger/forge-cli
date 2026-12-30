@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://open-data-protocol.github.io/fluid/schema/fluid-authoring-schema-0.7.7.json",
-  "title": "FLUID 0.7.7 — Preview: recursive streaming types (authoring: fragments allowed)",
-  "description": "Generated from the canonical schema of the same version for editors: any value may also be a {$ref: ...} to a fragment. Commands validate the composed contract against the canonical schema. Opt-in preview. Adds recursive struct fields, array elements and map key/value types, the lakeflow build engine (Databricks Lakeflow Declarative Pipelines), and two semantics fields: named relationships between exposes, composite keys included (exposes[].semantics.relationships), and the validity window of a slowly changing dimension (dimensions[].typeParams.validityParams). For AWS streaming to Iceberg it adds one schemaRegistry definition (Glue or Confluent) at streamSource.registry, the stream's trigger, watermark, checkpoint and startingOffsets, an opt-in maskAtIngest hash on mapped columns, the Spark build's parameters.spark, and six AWS container kinds in packaging.containers. Also rules about valid data (RFC-data-rules.md): invariants written in FLUID SQL/1 (exposes[].contract.invariants), identifier formats, placeholder values and shared attributes (exposes[].contract.schema[].identifierFormat, .placeholders, .sharedAttribute) and columns copied through a relationship (relationships[].sharedColumns). Stable 0.7.6 is unchanged.",
+  "title": "FLUID 0.7.7: recursive streaming types (authoring: fragments allowed)",
+  "description": "Generated from the canonical schema of the same version for editors: any value may also be a {$ref: ...} to a fragment. Commands validate the composed contract against the canonical schema. Adds recursive struct fields, array elements and map key/value types, the lakeflow build engine (Databricks Lakeflow Declarative Pipelines), and two semantics fields: named relationships between exposes, composite keys included (exposes[].semantics.relationships), and the validity window of a slowly changing dimension (dimensions[].typeParams.validityParams). For AWS streaming to Iceberg it adds one schemaRegistry definition (Glue or Confluent) at streamSource.registry, the stream's trigger, watermark, checkpoint and startingOffsets, an opt-in maskAtIngest hash on mapped columns, the Spark build's parameters.spark, and six AWS container kinds in packaging.containers. Also rules about valid data (RFC-data-rules.md): invariants written in FLUID SQL/1 (exposes[].contract.invariants), identifier formats, placeholder values and shared attributes (exposes[].contract.schema[].identifierFormat, .placeholders, .sharedAttribute) and columns copied through a relationship (relationships[].sharedColumns). The schema of 0.7.6 is unchanged.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -127,7 +127,7 @@
           "0.7.6",
           "0.7.7"
         ],
-        "description": "Contract schema version. Accepts '0.7.3' (source-aligned data products + acquisition pattern + ingestion engines) or '0.7.4' (adds the MCP output-port gateway + runtime agentPolicy enforcement). 0.7.4 is fully backward-compatible with 0.7.3 — every 0.7.3 contract validates as 0.7.4 unchanged. '0.7.7' is the current preview.",
+        "description": "Contract schema version. Accepts '0.7.3' (source-aligned data products + acquisition pattern + ingestion engines) or '0.7.4' (adds the MCP output-port gateway + runtime agentPolicy enforcement). 0.7.4 is fully backward-compatible with 0.7.3 — every 0.7.3 contract validates as 0.7.4 unchanged. '0.7.7' is the version this schema describes.",
         "examples": [
           "0.7.4",
           "0.7.3"
@@ -1029,7 +1029,7 @@
       },
       "else": {
         "type": "array",
-        "description": "NEW in v0.7.6: Declared downstream consumers of this data product: the business artifacts built on it (dashboards, notebooks, analyses, ML apps). Shape follows dbt exposures so existing dbt exposure definitions map field-for-field. Declarative and additive: consumers never affect plan/apply, and are carried verbatim into plan.json and the contract COMMENT so they survive round-trip. NEW in v0.7.7 (preview): a consumer may state its audience and clearance, which `fluid profile --consumer`, `fluid mcp output-port serve --consumer` and `fluid validate` read to decide what the consumer may be served; every other key stays declarative, and a consumer that states neither is served as before.",
+        "description": "NEW in v0.7.6: Declared downstream consumers of this data product: the business artifacts built on it (dashboards, notebooks, analyses, ML apps). Shape follows dbt exposures so existing dbt exposure definitions map field-for-field. Declarative and additive: consumers never affect plan/apply, and are carried verbatim into plan.json and the contract COMMENT so they survive round-trip. NEW in v0.7.7: a consumer may state its audience and clearance, which `fluid profile --consumer`, `fluid mcp output-port serve --consumer` and `fluid validate` read to decide what the consumer may be served; every other key stays declarative, and a consumer that states neither is served as before.",
         "items": {
           "if": {
             "type": "object",
@@ -1088,7 +1088,7 @@
       },
       "else": {
         "$ref": "#/$defs/privacyPolicy",
-        "description": "NEW in v0.7.7 (preview): The owner's rules for any release of this product's records: the privacy unit, the most total privacy loss a release may state, whether a release must hold a formal differential privacy guarantee, the smallest cell an output-checked release may publish, and the columns no release may publish outside the formal guarantee. Every rule only tightens forge's own defaults, except `formalDpRequired: false`, the owner's explicit opt-in to an output-checked release. An ABSENT block leaves the defaults in force."
+        "description": "NEW in v0.7.7: The owner's rules for any release of this product's records: the privacy unit, the most total privacy loss a release may state, whether a release must hold a formal differential privacy guarantee, the smallest cell an output-checked release may publish, and the columns no release may publish outside the formal guarantee. Every rule only tightens forge's own defaults, except `formalDpRequired: false`, the owner's explicit opt-in to an output-checked release. An ABSENT block leaves the defaults in force."
       }
     }
   },
@@ -1318,7 +1318,7 @@
           "else": {
             "type": "object",
             "additionalProperties": false,
-            "description": "NEW in v0.7.6: Per-container-kind ownership overrides — each key wins over `mode` for that kind, yielding hybrid tiers. Kind↔platform mapping: bucket → aws_s3_bucket / google_storage_bucket; database → snowflake_database AND aws_glue_catalog_database; dataset → google_bigquery_dataset; schema → snowflake_schema; warehouse → snowflake_warehouse; cluster → Confluent environment/cluster (v1: shared only). NEW in v0.7.7 (preview), AWS streaming kinds: lfTagVocabulary → aws_lakeformation_lf_tag (the domain's LF-tag keys and values); emrApplication → aws_emrserverless_application; schemaRegistry → aws_glue_registry; athenaWorkgroup → aws_athena_workgroup; kmsKey → aws_kms_key (the domain key); mwaaEnvironment → aws_mwaa_environment (shared only: the platform team owns it, and a product ships DAG files into it). These kinds are not part of the blanket mode's plan summary; a product reads each one's decision explicitly.",
+            "description": "NEW in v0.7.6: Per-container-kind ownership overrides — each key wins over `mode` for that kind, yielding hybrid tiers. Kind↔platform mapping: bucket → aws_s3_bucket / google_storage_bucket; database → snowflake_database AND aws_glue_catalog_database; dataset → google_bigquery_dataset; schema → snowflake_schema; warehouse → snowflake_warehouse; cluster → Confluent environment/cluster (v1: shared only). NEW in v0.7.7, AWS streaming kinds: lfTagVocabulary → aws_lakeformation_lf_tag (the domain's LF-tag keys and values); emrApplication → aws_emrserverless_application; schemaRegistry → aws_glue_registry; athenaWorkgroup → aws_athena_workgroup; kmsKey → aws_kms_key (the domain key); mwaaEnvironment → aws_mwaa_environment (shared only: the platform team owns it, and a product ships DAG files into it). These kinds are not part of the blanket mode's plan summary; a product reads each one's decision explicitly.",
             "properties": {
               "bucket": {
                 "if": {
@@ -1422,7 +1422,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/packagingContainerMode",
-                  "description": "NEW in v0.7.7 (preview): Ownership of the Lake Formation tag vocabulary (aws_lakeformation_lf_tag). Shared: the domain defines the tag keys and values and the product only associates them."
+                  "description": "NEW in v0.7.7: Ownership of the Lake Formation tag vocabulary (aws_lakeformation_lf_tag). Shared: the domain defines the tag keys and values and the product only associates them."
                 }
               },
               "emrApplication": {
@@ -1437,7 +1437,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/packagingContainerMode",
-                  "description": "NEW in v0.7.7 (preview): Ownership of the EMR Serverless application (aws_emrserverless_application) a Spark build runs on."
+                  "description": "NEW in v0.7.7: Ownership of the EMR Serverless application (aws_emrserverless_application) a Spark build runs on."
                 }
               },
               "schemaRegistry": {
@@ -1452,7 +1452,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/packagingContainerMode",
-                  "description": "NEW in v0.7.7 (preview): Ownership of the Glue schema registry (aws_glue_registry) that holds produced subjects."
+                  "description": "NEW in v0.7.7: Ownership of the Glue schema registry (aws_glue_registry) that holds produced subjects."
                 }
               },
               "athenaWorkgroup": {
@@ -1467,7 +1467,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/packagingContainerMode",
-                  "description": "NEW in v0.7.7 (preview): Ownership of the Athena workgroup (aws_athena_workgroup) the product's queries and dbt builds run in."
+                  "description": "NEW in v0.7.7: Ownership of the Athena workgroup (aws_athena_workgroup) the product's queries and dbt builds run in."
                 }
               },
               "kmsKey": {
@@ -1482,7 +1482,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/packagingContainerMode",
-                  "description": "NEW in v0.7.7 (preview): Ownership of the KMS key (aws_kms_key) that encrypts the product's data, checkpoints and logs."
+                  "description": "NEW in v0.7.7: Ownership of the KMS key (aws_kms_key) that encrypts the product's data, checkpoints and logs."
                 }
               },
               "mwaaEnvironment": {
@@ -1497,7 +1497,7 @@
                 },
                 "else": {
                   "const": "shared",
-                  "description": "NEW in v0.7.7 (preview): The MWAA environment (aws_mwaa_environment) is the platform team's, so shared is the only value: a product ships its DAG files into the environment's bucket and never creates or changes the environment."
+                  "description": "NEW in v0.7.7: The MWAA environment (aws_mwaa_environment) is the platform team's, so shared is the only value: a product ships its DAG files into the environment's bucket and never creates or changes the environment."
                 }
               }
             }
@@ -2349,7 +2349,7 @@
           },
           "else": {
             "$ref": "#/$defs/exposeProfile",
-            "description": "NEW in v0.7.7 (preview): what a kind data_profile expose publishes about another expose of this contract: aggregate statistics only, never a row. Required on kind data_profile, which has no contract block, and refused on every other kind. The statistics themselves are written to the binding as profile states, never into the contract, so a refresh does not change the contract digest. See RFC-data-profile-port.md."
+            "description": "NEW in v0.7.7: what a kind data_profile expose publishes about another expose of this contract: aggregate statistics only, never a row. Required on kind data_profile, which has no contract block, and refused on every other kind. The statistics themselves are written to the binding as profile states, never into the contract, so a refresh does not change the contract digest. See RFC-data-profile-port.md."
           }
         }
       },
@@ -2911,7 +2911,7 @@
     "exposeProfile": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): the declaration of a data profile output port. It names the profiled expose, the columns and statistic families, the minimum cell size and any noise. fluid validate checks what the schema cannot: that every column it reads is in the source's schema and readable by the profile's readers, that edges increase and are multiples of the resolution, and that a profile which counts the same rows twice declares noise or accepts differencing.",
+      "description": "NEW in v0.7.7: the declaration of a data profile output port. It names the profiled expose, the columns and statistic families, the minimum cell size and any noise. fluid validate checks what the schema cannot: that every column it reads is in the source's schema and readable by the profile's readers, that edges increase and are multiples of the resolution, and that a profile which counts the same rows twice declares noise or accepts differencing.",
       "required": [
         "source",
         "window",
@@ -3964,7 +3964,7 @@
           },
           "else": {
             "type": "array",
-            "description": "NEW in v0.7.7 (preview): Rules about valid data (RFC-data-rules.md): checks, derived columns, summaries over child rows and functional dependencies, written in FLUID SQL/1, each with a band of violating rows. dbt, ODCS and FLUX consumers read them alike. contract.quality[] keeps free SQL in the warehouse's dialect, which FLUX never reads.",
+            "description": "NEW in v0.7.7: Rules about valid data (RFC-data-rules.md): checks, derived columns, summaries over child rows and functional dependencies, written in FLUID SQL/1, each with a band of violating rows. dbt, ODCS and FLUX consumers read them alike. contract.quality[] keeps free SQL in the warehouse's dialect, which FLUX never reads.",
             "items": {
               "if": {
                 "type": "object",
@@ -4623,7 +4623,7 @@
           "else": {
             "type": "array",
             "minItems": 1,
-            "description": "NEW in v0.7.7 (preview): The identifier formats of this string column (RFC-data-rules.md section 3), a list of alternatives. A value has the format when it is one of an alternative's prefixes followed by a string its mask matches. Alternatives must not overlap, a foreign-key column repeats its target column's format or declares none, and placeholders are exempt. Consumers match one anchored regex compiled from it; uniqueness comes from the column's key, not from the format.",
+            "description": "NEW in v0.7.7: The identifier formats of this string column (RFC-data-rules.md section 3), a list of alternatives. A value has the format when it is one of an alternative's prefixes followed by a string its mask matches. Alternatives must not overlap, a foreign-key column repeats its target column's format or declares none, and placeholders are exempt. Consumers match one anchored regex compiled from it; uniqueness comes from the column's key, not from the format.",
             "items": {
               "if": {
                 "type": "object",
@@ -4725,7 +4725,7 @@
           "else": {
             "type": "object",
             "additionalProperties": false,
-            "description": "NEW in v0.7.7 (preview): Placeholder values of this string column: stand-ins for a real value that is not known yet, such as TBD_0042 (RFC-data-rules.md section 4). A value is a placeholder when it equals one of values or starts with one of prefixes, case-sensitively; NULL never is. A placeholder is exempt from the column's own value checks (identifierFormat, validationRules, its enum) and an ordinary value everywhere else. One mustBe* operator with unit bounds the placeholder rows; without one they are declared and reported, never failed. A sentinel that stands for no value (UNKNOWN for NULL) is a quality[] missingValues rule instead.",
+            "description": "NEW in v0.7.7: Placeholder values of this string column: stand-ins for a real value that is not known yet, such as TBD_0042 (RFC-data-rules.md section 4). A value is a placeholder when it equals one of values or starts with one of prefixes, case-sensitively; NULL never is. A placeholder is exempt from the column's own value checks (identifierFormat, validationRules, its enum) and an ordinary value everywhere else. One mustBe* operator with unit bounds the placeholder rows; without one they are declared and reported, never failed. A sentinel that stands for no value (UNKNOWN for NULL) is a quality[] missingValues rule instead.",
             "properties": {
               "values": {
                 "if": {
@@ -4945,7 +4945,7 @@
           "else": {
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
-            "description": "NEW in v0.7.7 (preview): The attribute this column carries with every other column of the contract that names the same one (RFC-data-rules.md section 5). The owner is the member that every other member reaches through relationships, following to, on exactly one path; on every row whose path reaches an owner row, a member IS NOT DISTINCT FROM the owner. Never inferred from column names, and not semanticType, which stays a kind of value such as email."
+            "description": "NEW in v0.7.7: The attribute this column carries with every other column of the contract that names the same one (RFC-data-rules.md section 5). The owner is the member that every other member reaches through relationships, following to, on exactly one path; on every row whose path reaches an owner row, a member IS NOT DISTINCT FROM the owner. Never inferred from column names, and not semanticType, which stays a kind of value such as email."
           }
         },
         "protobuf": {
@@ -4987,7 +4987,7 @@
                 }
               }
             },
-            "description": "NEW in v0.7.7 (preview): How this column is written when the topic's value is Protobuf (binding.serialization.value: protobuf). Every column of such an expose, nested struct fields included, needs one."
+            "description": "NEW in v0.7.7: How this column is written when the topic's value is Protobuf (binding.serialization.value: protobuf). Every column of such an expose, nested struct fields included, needs one."
           }
         },
         "tags": {
@@ -5133,7 +5133,7 @@
     "streamSource": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): The Kafka records a streaming build reads, described apart from the engine that reads them: one topic, how its values are encoded, the value's fields, an optional key, and Kafka record metadata read as columns. The value and key schemas are lists of columns, the same shape as an expose's contract.schema, so one fragment can describe a topic and a table that lands it. Brokers and consumer groups are the engine's parameters, not part of the stream. NEW in v0.7.7 (preview): the registry that holds the value schema, and how the engine reads the topic (trigger, watermark, checkpoint, startingOffsets), are engine-neutral and live here.",
+      "description": "NEW in v0.7.7: The Kafka records a streaming build reads, described apart from the engine that reads them: one topic, how its values are encoded, the value's fields, an optional key, and Kafka record metadata read as columns. The value and key schemas are lists of columns, the same shape as an expose's contract.schema, so one fragment can describe a topic and a table that lands it. Brokers and consumer groups are the engine's parameters, not part of the stream. NEW in v0.7.7: the registry that holds the value schema, and how the engine reads the topic (trigger, watermark, checkpoint, startingOffsets), are engine-neutral and live here.",
       "required": [
         "kind",
         "topic",
@@ -5153,7 +5153,7 @@
           },
           "else": {
             "const": "kafka",
-            "description": "The streaming system. Only kafka in this preview."
+            "description": "The streaming system. Only kafka in 0.7.7."
           }
         },
         "topic": {
@@ -5276,7 +5276,7 @@
           },
           "else": {
             "$ref": "#/$defs/schemaRegistry",
-            "description": "NEW in v0.7.7 (preview): The registry that holds this topic's value schema. The topic belongs to its producer, so forge verifies the subject against schema and never registers it."
+            "description": "NEW in v0.7.7: The registry that holds this topic's value schema. The topic belongs to its producer, so forge verifies the subject against schema and never registers it."
           }
         },
         "trigger": {
@@ -5290,7 +5290,7 @@
             "$ref": "#/$defs/fragmentRef"
           },
           "else": {
-            "description": "NEW in v0.7.7 (preview): When the engine starts a micro-batch. processingTime: one every ISO-8601 duration. availableNow: true: read what the topic holds now, in as many batches as it takes, then stop (a scheduled catch-up run). Absent: derived from the expose's qos.freshnessSLO.",
+            "description": "NEW in v0.7.7: When the engine starts a micro-batch. processingTime: one every ISO-8601 duration. availableNow: true: read what the topic holds now, in as many batches as it takes, then stop (a scheduled catch-up run). Absent: derived from the expose's qos.freshnessSLO.",
             "oneOf": [
               {
                 "type": "object",
@@ -5358,7 +5358,7 @@
               "column",
               "delay"
             ],
-            "description": "NEW in v0.7.7 (preview): The event-time watermark: the timestamp column it follows and how late a record may arrive before stateful operators drop it.",
+            "description": "NEW in v0.7.7: The event-time watermark: the timestamp column it follows and how late a record may arrive before stateful operators drop it.",
             "properties": {
               "column": {
                 "if": {
@@ -5407,7 +5407,7 @@
           "else": {
             "type": "string",
             "pattern": "^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](?:/[^\\u0000-\\u001f\\u007f]*)?(?![\\s\\S])",
-            "description": "NEW in v0.7.7 (preview): Where the engine keeps its offsets and state, as an s3:// URI. Absent: derived from the product's Iceberg warehouse, one location per product and build. The checkpoint is the job's position in the topic: moving it starts the job again from startingOffsets."
+            "description": "NEW in v0.7.7: Where the engine keeps its offsets and state, as an s3:// URI. Absent: derived from the product's Iceberg warehouse, one location per product and build. The checkpoint is the job's position in the topic: moving it starts the job again from startingOffsets."
           }
         },
         "startingOffsets": {
@@ -5425,7 +5425,7 @@
               "earliest",
               "latest"
             ],
-            "description": "NEW in v0.7.7 (preview): Where a job with no checkpoint yet starts reading: earliest (all the topic retains) or latest (new records only). Absent: the engine's default, latest for a Spark stream. A job that has a checkpoint resumes from it."
+            "description": "NEW in v0.7.7: Where a job with no checkpoint yet starts reading: earliest (all the topic retains) or latest (new records only). Absent: the engine's default, latest for a Spark stream. A job that has a checkpoint resumes from it."
           }
         },
         "maxOffsetsPerTrigger": {
@@ -5442,7 +5442,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 9223372036854775807,
-            "description": "NEW in v0.7.7 (preview): The most Kafka records one micro-batch reads, split across the topic's partitions by their backlog (Spark's maxOffsetsPerTrigger). It bounds a batch's size and memory when a stream catches up: after a stop, or from earliest. Absent: no limit, so one batch reads everything waiting. A Spark stream only: managed Flink refuses the key."
+            "description": "NEW in v0.7.7: The most Kafka records one micro-batch reads, split across the topic's partitions by their backlog (Spark's maxOffsetsPerTrigger). It bounds a batch's size and memory when a stream catches up: after a stop, or from earliest. Absent: no limit, so one batch reads everything waiting. A Spark stream only: managed Flink refuses the key."
           }
         },
         "deadLetter": {
@@ -5458,7 +5458,7 @@
           "else": {
             "type": "object",
             "additionalProperties": false,
-            "description": "NEW in v0.7.7 (preview): Where records a stream job cannot land go. On Spark: records that fail to parse or fill a required column. On managed Flink: only `sink: topic` with `topic` is honoured, and the job sends there the rows that fail a declared column rule (error or critical severity), with the rule ids and the source topic, partition and offset; parse failures are not dead-lettered on Flink, and `sink: table`, `maxRecordsBeforeAbort` and `alertOn` are refused. On Spark, with deadLetter each such record goes to a dead-letter sink, with its raw bytes, the reason, and its topic, partition and offset, and the stream keeps running; without it, or with enabled: false, the first such record fails the stream (an Avro stream's dead letters are not supported yet). The keys follow the acquisition lane's dlq (enabled, maxRecordsBeforeAbort, alertOn).",
+            "description": "NEW in v0.7.7: Where records a stream job cannot land go. On Spark: records that fail to parse or fill a required column. On managed Flink: only `sink: topic` with `topic` is honoured, and the job sends there the rows that fail a declared column rule (error or critical severity), with the rule ids and the source topic, partition and offset; parse failures are not dead-lettered on Flink, and `sink: table`, `maxRecordsBeforeAbort` and `alertOn` are refused. On Spark, with deadLetter each such record goes to a dead-letter sink, with its raw bytes, the reason, and its topic, partition and offset, and the stream keeps running; without it, or with enabled: false, the first such record fails the stream (an Avro stream's dead letters are not supported yet). The keys follow the acquisition lane's dlq (enabled, maxRecordsBeforeAbort, alertOn).",
             "properties": {
               "enabled": {
                 "if": {
@@ -5617,7 +5617,7 @@
     "streamKey": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): The record key, read as columns next to the value's. A record without a key reads its key columns as null.",
+      "description": "NEW in v0.7.7: The record key, read as columns next to the value's. A record without a key reads its key columns as null.",
       "required": [
         "format",
         "schema"
@@ -5693,7 +5693,7 @@
     "streamMetadataColumn": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): One piece of Kafka record metadata, read as a column. Its type is fixed by what it reads: topic string, partition int, offset long, timestamp timestamp_ltz(3), timestamp-type string, headers map<string, binary> and leader-epoch int. leader-epoch is null when the broker does not report it; the others are never null.",
+      "description": "NEW in v0.7.7: One piece of Kafka record metadata, read as a column. Its type is fixed by what it reads: topic string, partition int, offset long, timestamp timestamp_ltz(3), timestamp-type string, headers map<string, binary> and leader-epoch int. leader-epoch is null when the broker does not report it; the others are never null.",
       "required": [
         "name",
         "from"
@@ -5757,7 +5757,7 @@
     "schemaRegistry": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): The schema registry that holds a topic's record schema, one definition for every engine. kind glue is the AWS Glue Schema Registry (IAM authentication, so no secret); kind confluent is the Confluent Schema Registry or a registry that serves its REST API. Who owns the subject decides what forge does with it: a stream a build reads (streamSource.registry) is the producer's, so its subject is verified against the declared schema and never written; a topic an expose produces has its subject registered with this compatibility. The two older spellings stay valid and read as this definition: an acquisition build's kafka-connect schema_registry {url, auth} is {kind: confluent, url, auth}, and a managed Flink build's parameters.flink.source.schemaRegistryUrl is {kind: confluent, url}.",
+      "description": "NEW in v0.7.7: The schema registry that holds a topic's record schema, one definition for every engine. kind glue is the AWS Glue Schema Registry (IAM authentication, so no secret); kind confluent is the Confluent Schema Registry or a registry that serves its REST API. Who owns the subject decides what forge does with it: a stream a build reads (streamSource.registry) is the producer's, so its subject is verified against the declared schema and never written; a topic an expose produces has its subject registered with this compatibility. The two older spellings stay valid and read as this definition: an acquisition build's kafka-connect schema_registry {url, auth} is {kind: confluent, url, auth}, and a managed Flink build's parameters.flink.source.schemaRegistryUrl is {kind: confluent, url}.",
       "required": [
         "kind"
       ],
@@ -6051,7 +6051,7 @@
     "recordMapping": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): How the stream's records become the output's rows. An output column the mapping does not list, nested fields included, is read from the stream column or field at the same path, and keeps its type: so a stream landed as it is, flat or nested, needs no mapping. forge-cli writes the query from the mapping and checks every output column's type and nullability against it before anything deploys; no contract text reaches the job's SQL.",
+      "description": "NEW in v0.7.7: How the stream's records become the output's rows. An output column the mapping does not list, nested fields included, is read from the stream column or field at the same path, and keeps its type: so a stream landed as it is, flat or nested, needs no mapping. forge-cli writes the query from the mapping and checks every output column's type and nullability against it before anything deploys; no contract text reaches the job's SQL.",
       "properties": {
         "explode": {
           "if": {
@@ -6102,7 +6102,7 @@
     "recordExplode": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): One output row per element of an array. A record whose array is null or empty produces no row.",
+      "description": "NEW in v0.7.7: One output row per element of an array. A record whose array is null or empty produces no row.",
       "required": [
         "path",
         "as"
@@ -6145,7 +6145,7 @@
     "recordMappingColumn": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): Where one output column, or one nested field of one, is read from.",
+      "description": "NEW in v0.7.7: Where one output column, or one nested field of one, is read from.",
       "required": [
         "name",
         "from"
@@ -6226,7 +6226,7 @@
             "enum": [
               "hash"
             ],
-            "description": "NEW in v0.7.7 (preview): Mask the value before it lands. hash = HMAC-SHA256 keyed by parameters.spark.maskKeySecretArn, lowercase hex; null stays null. The raw value never reaches the table, and a keyed digest cannot be reversed by hashing a dictionary of likely values. Opt-in: the default masking is a protected view derived from the table."
+            "description": "NEW in v0.7.7: Mask the value before it lands. hash = HMAC-SHA256 keyed by parameters.spark.maskKeySecretArn, lowercase hex; null stays null. The raw value never reaches the table, and a keyed digest cannot be reversed by hashing a dictionary of likely values. Opt-in: the default masking is a protected view derived from the table."
           }
         }
       }
@@ -6401,7 +6401,7 @@
               "drift_detection",
               "condition"
             ],
-            "description": "The kind of rule. NEW in v0.7.7 (preview): condition, a FLUID SQL/1 predicate (check) that each covered row, or each row against the rows of its group, must satisfy, and a share of satisfying rows (threshold, operator) that must hold (RFC-data-rules.md section 1.7)."
+            "description": "The kind of rule. NEW in v0.7.7: condition, a FLUID SQL/1 predicate (check) that each covered row, or each row against the rows of its group, must satisfy, and a share of satisfying rows (threshold, operator) that must hold (RFC-data-rules.md section 1.7)."
           }
         },
         "selector": {
@@ -6545,7 +6545,7 @@
           },
           "else": {
             "$ref": "#/$defs/fluidSqlText",
-            "description": "NEW in v0.7.7 (preview): Only on type condition, and required there. A FLUID SQL/1 predicate over the row (and the summaries of group, by name): a covered row satisfies the rule when it is TRUE, and FALSE and NULL violate it."
+            "description": "NEW in v0.7.7: Only on type condition, and required there. A FLUID SQL/1 predicate over the row (and the summaries of group, by name): a covered row satisfies the rule when it is TRUE, and FALSE and NULL violate it."
           }
         },
         "when": {
@@ -6560,7 +6560,7 @@
           },
           "else": {
             "$ref": "#/$defs/fluidSqlText",
-            "description": "NEW in v0.7.7 (preview): Only on type condition. A FLUID SQL/1 predicate over the row (no summary name): the rows the rule covers, every row of a group without it. A row on which a compared value is NULL is covered and violates the rule; write when to leave such rows out."
+            "description": "NEW in v0.7.7: Only on type condition. A FLUID SQL/1 predicate over the row (no summary name): the rows the rule covers, every row of a group without it. A row on which a compared value is NULL is covered and violates the rule; write when to leave such rows out."
           }
         },
         "group": {
@@ -6753,7 +6753,7 @@
         "by",
         "summaries"
       ],
-      "description": "NEW in v0.7.7 (preview): The groups a condition reads (RFC-data-rules.md section 1.7). The member rows of a group are the rows of the expose whose by and orderBy columns are all non-NULL and equal in by; any other row is in no group and is not judged. Each summary is computed for every row over the rows of its group, and check reads it by its name as a column of the row.",
+      "description": "NEW in v0.7.7: The groups a condition reads (RFC-data-rules.md section 1.7). The member rows of a group are the rows of the expose whose by and orderBy columns are all non-NULL and equal in by; any other row is in no group and is not judged. Each summary is computed for every row over the rows of its group, and check reads it by its name as a column of the row.",
       "properties": {
         "by": {
           "if": {
@@ -6785,7 +6785,7 @@
                 "minLength": 1
               }
             },
-            "description": "NEW in v0.7.7 (preview): The columns that make the group: rows that agree on all of them are one group. Plain scalar columns of the expose."
+            "description": "NEW in v0.7.7: The columns that make the group: rows that agree on all of them are one group. Plain scalar columns of the expose."
           }
         },
         "orderBy": {
@@ -6818,7 +6818,7 @@
                 "minLength": 1
               }
             },
-            "description": "NEW in v0.7.7 (preview): The columns that order the rows of a group, ascending (number, date and timestamp columns). A summary with rows before reads the rows that sort earlier. Rows tied on every orderBy column come in either order, so a verdict that depends on it needs enough columns to make the order total."
+            "description": "NEW in v0.7.7: The columns that order the rows of a group, ascending (number, date and timestamp columns). A summary with rows before reads the rows that sort earlier. Rows tied on every orderBy column come in either order, so a verdict that depends on it needs enough columns to make the order total."
           }
         },
         "summaries": {
@@ -6852,7 +6852,7 @@
                 "$ref": "#/$defs/dqSummary"
               }
             },
-            "description": "NEW in v0.7.7 (preview): The values check reads besides the row's own columns, by name. A name is a letter, then at most 63 letters, digits or underscores, and is never a column of the expose."
+            "description": "NEW in v0.7.7: The values check reads besides the row's own columns, by name. A name is a letter, then at most 63 letters, digits or underscores, and is never a column of the expose."
           }
         }
       }
@@ -6863,7 +6863,7 @@
       "required": [
         "function"
       ],
-      "description": "NEW in v0.7.7 (preview): One value over the rows of a group: SQL's aggregate, with SQL's null rules, over the group rows for which filter is TRUE. count has scale 0, sum its column's number type, min and max their column's type; sum, min and max of no row are NULL.",
+      "description": "NEW in v0.7.7: One value over the rows of a group: SQL's aggregate, with SQL's null rules, over the group rows for which filter is TRUE. count has scale 0, sum its column's number type, min and max their column's type; sum, min and max of no row are NULL.",
       "properties": {
         "function": {
           "if": {
@@ -6898,7 +6898,7 @@
           "else": {
             "type": "string",
             "minLength": 1,
-            "description": "NEW in v0.7.7 (preview): The column summarized: none for count, a number of bounded scale for sum, a number, string, date or timestamp column for min and max."
+            "description": "NEW in v0.7.7: The column summarized: none for count, a number of bounded scale for sum, a number, string, date or timestamp column for min and max."
           }
         },
         "filter": {
@@ -6913,7 +6913,7 @@
           },
           "else": {
             "$ref": "#/$defs/fluidSqlText",
-            "description": "NEW in v0.7.7 (preview): A FLUID SQL/1 predicate over the group row (no summary name): only rows for which it is TRUE count. All rows count without it."
+            "description": "NEW in v0.7.7: A FLUID SQL/1 predicate over the group row (no summary name): only rows for which it is TRUE count. All rows count without it."
           }
         },
         "rows": {
@@ -6933,7 +6933,7 @@
               "before"
             ],
             "default": "all",
-            "description": "NEW in v0.7.7 (preview): all reads the whole group, the row itself included. before reads the rows that sort earlier in orderBy, the row excluded, and needs orderBy; rows tied with the row on every orderBy column come in either order, so each of them may or may not count as before: list enough orderBy columns to make the order total when the verdict depends on it."
+            "description": "NEW in v0.7.7: all reads the whole group, the row itself included. before reads the rows that sort earlier in orderBy, the row excluded, and needs orderBy; rows tied with the row on every orderBy column come in either order, so each of them may or may not count as before: list enough orderBy columns to make the order total when the verdict depends on it."
           }
         }
       }
@@ -8885,7 +8885,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/schemaRegistry",
-                  "description": "NEW in v0.7.7 (preview): The registry a produced topic's subject is registered in, on a Kafka binding (platform: kafka, or platform: confluent with format: kafka_topic). The topic is this product's, so forge registers its value schema, derived from contract.schema, through OpenTofu with this compatibility: aws_glue_schema for kind glue, confluent_schema and confluent_subject_config for kind confluent. On any other platform nothing is registered and fluid validate warns; the value is still checked against this definition."
+                  "description": "NEW in v0.7.7: The registry a produced topic's subject is registered in, on a Kafka binding (platform: kafka, or platform: confluent with format: kafka_topic). The topic is this product's, so forge registers its value schema, derived from contract.schema, through OpenTofu with this compatibility: aws_glue_schema for kind glue, confluent_schema and confluent_subject_config for kind confluent. On any other platform nothing is registered and fluid validate warns; the value is still checked against this definition."
                 }
               }
             }
@@ -9330,7 +9330,7 @@
                       },
                       "else": {
                         "type": "object",
-                        "description": "NEW in v0.7.7 (preview): The Kafka topic this expose is, on a Kafka binding (platform: kafka, format: kafka_topic). `fluid apply --provider kafka` creates the topic through OpenTofu with these settings, the name being binding.location.topic (else the exposeId). partitions has no default: a topic created with one partition by omission is a production surprise. `lifecycle.retention` becomes the topic's retention.ms only with `lifecycle.expire: true`, the rule that decides when forge deletes data elsewhere. config holds any other topic setting as strings; the settings this block types (partitions, replication.factor, cleanup.policy, retention.ms) are refused there.",
+                        "description": "NEW in v0.7.7: The Kafka topic this expose is, on a Kafka binding (platform: kafka, format: kafka_topic). `fluid apply --provider kafka` creates the topic through OpenTofu with these settings, the name being binding.location.topic (else the exposeId). partitions has no default: a topic created with one partition by omission is a production surprise. `lifecycle.retention` becomes the topic's retention.ms only with `lifecycle.expire: true`, the rule that decides when forge deletes data elsewhere. config holds any other topic setting as strings; the settings this block types (partitions, replication.factor, cleanup.policy, retention.ms) are refused there.",
                         "required": [
                           "partitions"
                         ],
@@ -12963,7 +12963,7 @@
                 },
                 "else": {
                   "$ref": "#/$defs/sparkParameters",
-                  "description": "NEW in v0.7.7 (preview): Where and how a Spark build runs."
+                  "description": "NEW in v0.7.7: Where and how a Spark build runs."
                 }
               }
             }
@@ -12981,7 +12981,7 @@
           },
           "else": {
             "$ref": "#/$defs/streamSource",
-            "description": "NEW in v0.7.7 (preview): The stream the build reads. On a managed Flink build (parameters.flink.management) sql is optional, and on a Spark build (parameters.spark) with a mapping it is too: the lane writes the query from the mapping instead. Elsewhere the stream describes what the build's own sql reads."
+            "description": "NEW in v0.7.7: The stream the build reads. On a managed Flink build (parameters.flink.management) sql is optional, and on a Spark build (parameters.spark) with a mapping it is too: the lane writes the query from the mapping instead. Elsewhere the stream describes what the build's own sql reads."
           }
         },
         "mapping": {
@@ -12996,7 +12996,7 @@
           },
           "else": {
             "$ref": "#/$defs/recordMapping",
-            "description": "NEW in v0.7.7 (preview): How the stream's records become the output's rows. Requires stream, and replaces sql."
+            "description": "NEW in v0.7.7: How the stream's records become the output's rows. Requires stream, and replaces sql."
           }
         },
         "package": {
@@ -13011,7 +13011,7 @@
           },
           "else": {
             "$ref": "#/$defs/sparkPackage",
-            "description": "NEW in v0.7.7 (preview): A prebuilt PySpark package a batch Spark build runs by its sha256 digest, in place of sql, stream and mapping."
+            "description": "NEW in v0.7.7: A prebuilt PySpark package a batch Spark build runs by its sha256 digest, in place of sql, stream and mapping."
           }
         },
         "tags": {
@@ -13207,7 +13207,7 @@
     "sparkPackage": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): A prebuilt PySpark package a Spark build runs in place of sql or a mapping, at builds[].properties.package of an embedded-logic build with engine: spark and parameters.spark, a batch build. forge's runner reads the copy fluid apply made beside the job config, refuses it unless its sha256 is the pin, puts it on the Python path and calls the entry point as fn(spark, context), context.arguments holding arguments. The function returns a DataFrame and the runner writes it: the columns and their types must be the output's contract.schema, a row whose required value is null goes to the dead letters (without them it fails the run), and the run replaces the partitions its rows hold, as a SQL batch build does. While the function runs the session refuses writes, and a commit to the output or its dead letters that the runner did not make fails the run. Pure Python only: Python imports no compiled extension from a zip, so a dependency with one belongs in the runtime's image or environment.",
+      "description": "NEW in v0.7.7: A prebuilt PySpark package a Spark build runs in place of sql or a mapping, at builds[].properties.package of an embedded-logic build with engine: spark and parameters.spark, a batch build. forge's runner reads the copy fluid apply made beside the job config, refuses it unless its sha256 is the pin, puts it on the Python path and calls the entry point as fn(spark, context), context.arguments holding arguments. The function returns a DataFrame and the runner writes it: the columns and their types must be the output's contract.schema, a row whose required value is null goes to the dead letters (without them it fails the run), and the run replaces the partitions its rows hold, as a SQL batch build does. While the function runs the session refuses writes, and a commit to the output or its dead letters that the runner did not make fails the run. Pure Python only: Python imports no compiled extension from a zip, so a dependency with one belongs in the runtime's image or environment.",
       "required": [
         "uri",
         "sha256",
@@ -13317,7 +13317,7 @@
     "sparkPackageDeadLetter": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): What forge's Spark runner does with a row of a package's output that fails the contract's checks: a required value that is null, at any depth. With deadLetter, each such row goes to an Iceberg table beside the output, with the reason, the row as JSON, the run and the package's sha256, and the run writes the other rows; without it, or with enabled: false, any such row fails the run and nothing is written. The keys follow properties.stream.deadLetter.",
+      "description": "NEW in v0.7.7: What forge's Spark runner does with a row of a package's output that fails the contract's checks: a required value that is null, at any depth. With deadLetter, each such row goes to an Iceberg table beside the output, with the reason, the row as JSON, the run and the package's sha256, and the run writes the other rows; without it, or with enabled: false, any such row fails the run and nothing is written. The keys follow properties.stream.deadLetter.",
       "properties": {
         "enabled": {
           "if": {
@@ -13373,7 +13373,7 @@
     "sparkParameters": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): Where and how a Spark build runs, at builds[].properties.parameters.spark of an embedded-logic build with engine: spark. forge runs one versioned PySpark runner with a generated job config; the build declares what it computes: properties.stream with properties.mapping, properties.sql as Spark SQL, or properties.package, a prebuilt PySpark package whose output the runner checks and writes. The split with builds[].execution: this block says where Spark runs (runtime, application or cluster, release, role, Spark configuration); execution keeps when the build runs and what happens when it fails (trigger, retries, notifications). execution.runtime is the orchestrator's generic runtime (platform, image, resources) and does not choose a Spark runtime.",
+      "description": "NEW in v0.7.7: Where and how a Spark build runs, at builds[].properties.parameters.spark of an embedded-logic build with engine: spark. forge runs one versioned PySpark runner with a generated job config; the build declares what it computes: properties.stream with properties.mapping, properties.sql as Spark SQL, or properties.package, a prebuilt PySpark package whose output the runner checks and writes. The split with builds[].execution: this block says where Spark runs (runtime, application or cluster, release, role, Spark configuration); execution keeps when the build runs and what happens when it fails (trigger, retries, notifications). execution.runtime is the orchestrator's generic runtime (platform, image, resources) and does not choose a Spark runtime.",
       "required": [
         "runtime"
       ],
@@ -13914,7 +13914,7 @@
     "sparkRuntime": {
       "type": "object",
       "additionalProperties": false,
-      "description": "NEW in v0.7.7 (preview): The runtime that maintains an Iceberg table no forge build writes (exposes[].iceberg.maintenance.runtime, backend spark, in place of build), such as a table whose streams run on its team's own runner: an EMR runtime, or forge's local runtime, which maintains a table in an Iceberg REST catalog on platform local. Its keys are a build's parameters.spark keys, under the same operator lists (FLUID_SPARK_EXECUTION_ROLE_ALLOWLIST, FLUID_SPARK_TARGET_ALLOWLIST, FLUID_SPARK_CONF_ALLOWLIST). fluid apply uploads the runner and the maintenance job config under _fluid/spark/<product>/maintain_<expose>/ in the table's bucket, which the role must be able to read; forge provisions no runtime and no role for it. removeOrphanFiles then needs an explicit olderThan, longer than the writer's longest commit delay, which forge cannot see.",
+      "description": "NEW in v0.7.7: The runtime that maintains an Iceberg table no forge build writes (exposes[].iceberg.maintenance.runtime, backend spark, in place of build), such as a table whose streams run on its team's own runner: an EMR runtime, or forge's local runtime, which maintains a table in an Iceberg REST catalog on platform local. Its keys are a build's parameters.spark keys, under the same operator lists (FLUID_SPARK_EXECUTION_ROLE_ALLOWLIST, FLUID_SPARK_TARGET_ALLOWLIST, FLUID_SPARK_CONF_ALLOWLIST). fluid apply uploads the runner and the maintenance job config under _fluid/spark/<product>/maintain_<expose>/ in the table's bucket, which the role must be able to read; forge provisions no runtime and no role for it. removeOrphanFiles then needs an explicit olderThan, longer than the writer's longest commit delay, which forge cannot see.",
       "required": [
         "runtime"
       ],
@@ -19980,7 +19980,7 @@
           },
           "else": {
             "type": "object",
-            "description": "NEW in v0.7.7 (preview): Where this build's scheduled `fluid apply` task runs when `fluid generate schedule` (or `generate artifacts --emit schedule`) writes an Airflow DAG: `bash` (default) on the Airflow worker, `container` in a DockerOperator, `kubernetes` in a KubernetesPodOperator. `image` is the image that holds the checkout and `fluid`, pinned by digest (`name@sha256:<64 hex>`); a tag is refused. Read per build, so one DAG file set may mix kinds. A `--task-kind` or `--task-image` flag beats this block, and `--task-kind bash` turns it off. An image named here must be listed in the operator's FLUID_SCHEDULE_IMAGE_ALLOWLIST (deny unless listed); `--task-image` is exempt. The namespace, Secret, service account, user and variable names are never read from the contract: they stay `--task-*` flags, and `kubernetes` still needs `--task-namespace`. Only the Airflow `fluid apply` DAGs read it; generating for another scheduler is refused. An overlay may set a per-environment digest. `release` (container or kubernetes only) is the absolute path, inside the image, of a sealed release folder: the apply task then runs `fluid apply <release>` from that release instead of the project checkout, and a verify task (`fluid runs verify-release <release>`) runs before it; `fluid apply <release>` verifies the release again. How the release gets into the image (baked in, or mounted) is the operator's. A keepalive or maintenance task needs the checkout, so a release with one is refused. `--task-release` overrides it; it is a path, not a secret, and is not covered by the image allowlist.",
+            "description": "NEW in v0.7.7: Where this build's scheduled `fluid apply` task runs when `fluid generate schedule` (or `generate artifacts --emit schedule`) writes an Airflow DAG: `bash` (default) on the Airflow worker, `container` in a DockerOperator, `kubernetes` in a KubernetesPodOperator. `image` is the image that holds the checkout and `fluid`, pinned by digest (`name@sha256:<64 hex>`); a tag is refused. Read per build, so one DAG file set may mix kinds. A `--task-kind` or `--task-image` flag beats this block, and `--task-kind bash` turns it off. An image named here must be listed in the operator's FLUID_SCHEDULE_IMAGE_ALLOWLIST (deny unless listed); `--task-image` is exempt. The namespace, Secret, service account, user and variable names are never read from the contract: they stay `--task-*` flags, and `kubernetes` still needs `--task-namespace`. Only the Airflow `fluid apply` DAGs read it; generating for another scheduler is refused. An overlay may set a per-environment digest. `release` (container or kubernetes only) is the absolute path, inside the image, of a sealed release folder: the apply task then runs `fluid apply <release>` from that release instead of the project checkout, and a verify task (`fluid runs verify-release <release>`) runs before it; `fluid apply <release>` verifies the release again. How the release gets into the image (baked in, or mounted) is the operator's. A keepalive or maintenance task needs the checkout, so a release with one is refused. `--task-release` overrides it; it is a path, not a secret, and is not covered by the image allowlist.",
             "additionalProperties": false,
             "properties": {
               "kind": {
@@ -20034,7 +20034,7 @@
                   "type": "string",
                   "maxLength": 512,
                   "pattern": "^/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/?(?![\\s\\S])",
-                  "description": "NEW in v0.7.7 (preview): The sealed release folder inside the image, an absolute path whose segments hold only letters, digits, `_`, `.` and `-` and do not start with `.` or `-`. The apply task runs `fluid apply <release>` and a verify task runs first."
+                  "description": "NEW in v0.7.7: The sealed release folder inside the image, an absolute path whose segments hold only letters, digits, `_`, `.` and `-` and do not start with `.` or `-`. The apply task runs `fluid apply <release>` and a verify task runs first."
                 }
               }
             },
@@ -22021,7 +22021,7 @@
                       "type": "object",
                       "additionalProperties": false,
                       "minProperties": 1,
-                      "description": "NEW in v0.7.7 (preview): How the versions of this natural entity begin and end. Only on the natural entity of a model that declares a validity window.",
+                      "description": "NEW in v0.7.7: How the versions of this natural entity begin and end. Only on the natural entity of a model that declares a validity window.",
                       "properties": {
                         "activation": {
                           "if": {
@@ -22082,7 +22082,7 @@
                           "else": {
                             "type": "array",
                             "minItems": 1,
-                            "description": "NEW in v0.7.7 (preview): The moves a tracked categorical column may make from one version of an entity to the next, as allowed (from, to) pairs. A column named here moves only along a listed pair between consecutive versions, and staying at its value is always allowed. Every level named is a value of the column's enum, and each move is listed once.",
+                            "description": "NEW in v0.7.7: The moves a tracked categorical column may make from one version of an entity to the next, as allowed (from, to) pairs. A column named here moves only along a listed pair between consecutive versions, and staying at its value is always allowed. Every level named is a value of the column's enum, and each move is listed once.",
                             "items": {
                               "if": {
                                 "type": "object",
@@ -22173,7 +22173,7 @@
           },
           "else": {
             "type": "array",
-            "description": "NEW in v0.7.7 (preview): Named joins from this expose to an expose of the same contract, declared on the many side. Entities join by entity name only; a relationship names its target expose and the ordered key columns on both sides, so a composite key is one relationship. Names are unique within the expose.",
+            "description": "NEW in v0.7.7: Named joins from this expose to an expose of the same contract, declared on the many side. Entities join by entity name only; a relationship names its target expose and the ordered key columns on both sides, so a composite key is one relationship. Names are unique within the expose.",
             "items": {
               "if": {
                 "type": "object",
@@ -22573,7 +22573,7 @@
                           "else": {
                             "type": "object",
                             "additionalProperties": false,
-                            "description": "NEW in v0.7.7 (preview): Marks this time dimension as one bound of the validity window of a type II slowly changing dimension, field for field dbt's validity_params. A model with a window has exactly two such dimensions, one with isStart and one with isEnd, and one natural entity: the key whose versions the window separates.",
+                            "description": "NEW in v0.7.7: Marks this time dimension as one bound of the validity window of a type II slowly changing dimension, field for field dbt's validity_params. A model with a window has exactly two such dimensions, one with isStart and one with isEnd, and one natural entity: the key whose versions the window separates.",
                             "properties": {
                               "isStart": {
                                 "if": {
@@ -22959,7 +22959,7 @@
     },
     "semanticRelationship": {
       "type": "object",
-      "description": "NEW in v0.7.7 (preview): One foreign key, from the expose that declares it (the many side) to an expose of the same contract (the one side). fromColumns and toColumns are ordered and pair up by position, so they have the same length, and each names a column of its own expose's contract.schema. The shape is Apache Ossie's Relationship (from_columns, to_columns) plus the cardinality and join type Ossie leaves out.",
+      "description": "NEW in v0.7.7: One foreign key, from the expose that declares it (the many side) to an expose of the same contract (the one side). fromColumns and toColumns are ordered and pair up by position, so they have the same length, and each names a column of its own expose's contract.schema. The shape is Apache Ossie's Relationship (from_columns, to_columns) plus the cardinality and join type Ossie leaves out.",
       "additionalProperties": false,
       "required": [
         "name",
@@ -23127,7 +23127,7 @@
                 "minLength": 1
               }
             },
-            "description": "NEW in v0.7.7 (preview): Columns copied through this relationship (RFC-data-rules.md section 5): each is in both exposes' schemas under one name and of one type, and on every row whose link reaches a target row it IS NOT DISTINCT FROM the target's. Short for a derive of the column with expr <name>.<column> on the rows the link reaches. The relationship's own key columns are never listed: they agree by definition."
+            "description": "NEW in v0.7.7: Columns copied through this relationship (RFC-data-rules.md section 5): each is in both exposes' schemas under one name and of one type, and on every row whose link reaches a target row it IS NOT DISTINCT FROM the target's. Short for a derive of the column with expr <name>.<column> on the rows the link reaches. The relationship's own key columns are never listed: they agree by definition."
           }
         },
         "asOf": {
@@ -23160,7 +23160,7 @@
             "type": "integer",
             "minimum": 0,
             "default": 0,
-            "description": "NEW in v0.7.7 (preview): The least number of rows of the declaring expose (the many side) that each row of the target expose has. 0 (the default) allows a target row with none, 1 says every target row has at least one (every parent has a child). Against a target with a validity window the count is over the declaring rows linked to the entity. A one_to_one relationship takes at most 1."
+            "description": "NEW in v0.7.7: The least number of rows of the declaring expose (the many side) that each row of the target expose has. 0 (the default) allows a target row with none, 1 says every target row has at least one (every parent has a child). Against a target with a validity window the count is over the declaring rows linked to the entity. A one_to_one relationship takes at most 1."
           }
         }
       },
@@ -23199,7 +23199,7 @@
         "column",
         "value"
       ],
-      "description": "NEW in v0.7.7 (preview): A column of the expose and a literal of its type.",
+      "description": "NEW in v0.7.7: A column of the expose and a literal of its type.",
       "properties": {
         "column": {
           "if": {
@@ -23238,7 +23238,7 @@
     },
     "invariant": {
       "type": "object",
-      "description": "NEW in v0.7.7 (preview): A rule about valid data (RFC-data-rules.md section 1). Exactly one form: check, a predicate every covered row satisfies; derive with expr, the column's value from the row and the rows its links reach (a generated column in PostgreSQL's sense); derive with aggregate, the column's value as a summary over child rows; or dependency, equal from values meaning equal to values. when narrows the rows it covers. One mustBe* operator with unit bounds the violating rows, as ODCS writes it; without one the invariant holds only with no violating row (mustBe: 0). A covered row violates a check when the predicate is not TRUE, and a derive when the column IS DISTINCT FROM the value.",
+      "description": "NEW in v0.7.7: A rule about valid data (RFC-data-rules.md section 1). Exactly one form: check, a predicate every covered row satisfies; derive with expr, the column's value from the row and the rows its links reach (a generated column in PostgreSQL's sense); derive with aggregate, the column's value as a summary over child rows; or dependency, equal from values meaning equal to values. when narrows the rows it covers. One mustBe* operator with unit bounds the violating rows, as ODCS writes it; without one the invariant holds only with no violating row (mustBe: 0). A covered row violates a check when the predicate is not TRUE, and a derive when the column IS DISTINCT FROM the value.",
       "additionalProperties": false,
       "required": [
         "id"
@@ -23666,7 +23666,7 @@
     },
     "invariantAggregate": {
       "type": "object",
-      "description": "NEW in v0.7.7 (preview): A summary over child rows (RFC-data-rules.md section 1.2): SQL's aggregate, with SQL's null rules and its FILTER clause, declared on the parent expose. count has scale 0, sum its column's scale, min and max their column's type.",
+      "description": "NEW in v0.7.7: A summary over child rows (RFC-data-rules.md section 1.2): SQL's aggregate, with SQL's null rules and its FILTER clause, declared on the parent expose. count has scale 0, sum its column's scale, min and max their column's type.",
       "additionalProperties": false,
       "required": [
         "function",
@@ -23778,7 +23778,7 @@
     },
     "invariantDependency": {
       "type": "object",
-      "description": "NEW in v0.7.7 (preview): A functional dependency (RFC-data-rules.md section 1.2): equal values in from mean equal values in to. A row with a NULL from column is not covered; a NULL to value is a value. A key's violating rows are its covered rows minus those that carry its most common to values (the g3 measure). bothWays adds the reverse dependency, counted on its own, and takes one column a side.",
+      "description": "NEW in v0.7.7: A functional dependency (RFC-data-rules.md section 1.2): equal values in from mean equal values in to. A row with a NULL from column is not covered; a NULL to value is a value. A key's violating rows are its covered rows minus those that carry its most common to values (the g3 measure). bothWays adds the reverse dependency, counted on its own, and takes one column a side.",
       "additionalProperties": false,
       "required": [
         "from",
@@ -23867,12 +23867,12 @@
     "fluidSqlText": {
       "type": "string",
       "minLength": 1,
-      "description": "NEW in v0.7.7 (preview): A FLUID SQL/1 text (RFC-data-rules.md section 2): a closed SQL expression subset, with exact numbers and two-valued truth, at most 4,096 code points and 64 levels deep. DATE(ts) gives the calendar date of a timestamp without a time zone. fluid validate parses and type-checks it against the expose; SQL outside the subset can go in contract.quality[], which the simulator does not read."
+      "description": "NEW in v0.7.7: A FLUID SQL/1 text (RFC-data-rules.md section 2): a closed SQL expression subset, with exact numbers and two-valued truth, at most 4,096 code points and 64 levels deep. DATE(ts) gives the calendar date of a timestamp without a time zone. fluid validate parses and type-checks it against the expose; SQL outside the subset can go in contract.quality[], which the simulator does not read."
     },
     "violationBound": {
       "type": "number",
       "minimum": 0,
-      "description": "NEW in v0.7.7 (preview): A number of rows, or a percentage (unit), read as an exact decimal from its text: at most 15 significant digits, so the text survives a round trip through a double."
+      "description": "NEW in v0.7.7: A number of rows, or a percentage (unit), read as an exact decimal from its text: at most 15 significant digits, so the text survives a round trip through a double."
     },
     "exposeMcp": {
       "type": "object",
@@ -24712,7 +24712,7 @@
               "internal",
               "external"
             ],
-            "description": "NEW in v0.7.7 (preview): Who the consumer is relative to the organisation that owns the data. An external consumer is never served a sensitive column at full fidelity or left unmoved by a distorted tier, nor any tier of a Restricted expose. Absent = internal."
+            "description": "NEW in v0.7.7: Who the consumer is relative to the organisation that owns the data. An external consumer is never served a sensitive column at full fidelity or left unmoved by a distorted tier, nor any tier of a Restricted expose. Absent = internal."
           }
         },
         "clearance": {
@@ -24733,7 +24733,7 @@
               "confidential",
               "restricted"
             ],
-            "description": "NEW in v0.7.7 (preview): The highest classification the consumer is cleared to read (lower case, as metadata.classification spells them). An expose above it is refused at full fidelity; a coarse tier serves a Confidential expose as Internal and a Restricted one as Confidential, and a distorted tier alone does so only when the masking rules (scale, shift, permute) move every sensitive column of it. Absent = no limit from clearance."
+            "description": "NEW in v0.7.7: The highest classification the consumer is cleared to read (lower case, as metadata.classification spells them). An expose above it is refused at full fidelity; a coarse tier serves a Confidential expose as Internal and a Restricted one as Confidential, and a distorted tier alone does so only when the masking rules (scale, shift, permute) move every sensitive column of it. Absent = no limit from clearance."
           }
         }
       }
@@ -24783,7 +24783,7 @@
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
-      "description": "NEW in v0.7.7 (preview): The owner's privacy rules for releases of this product's records. Each member tightens a default, except `formalDpRequired: false`, which opts in to an output-checked release. The rules name exposes and columns only, never a count of records. fluid validate checks the exposes and columns the block names. fluid profile enforces it, refusing a release that breaks a rule before any record is read, and fluid privacy-audit holds an audit of the product to its default thresholds or stricter.",
+      "description": "NEW in v0.7.7: The owner's privacy rules for releases of this product's records. Each member tightens a default, except `formalDpRequired: false`, which opts in to an output-checked release. The rules name exposes and columns only, never a count of records. fluid validate checks the exposes and columns the block names. fluid profile enforces it, refusing a release that breaks a rule before any record is read, and fluid privacy-audit holds an audit of the product to its default thresholds or stricter.",
       "properties": {
         "unit": {
           "if": {
@@ -24801,7 +24801,7 @@
             "required": [
               "expose"
             ],
-            "description": "NEW in v0.7.7 (preview): The privacy unit, the entity whose presence a release hides. One row of `expose` is one entity; with `key`, an entity owns every row that holds its value of that column. A private release names this unit.",
+            "description": "NEW in v0.7.7: The privacy unit, the entity whose presence a release hides. One row of `expose` is one entity; with `key`, an entity owns every row that holds its value of that column. A private release names this unit.",
             "properties": {
               "expose": {
                 "if": {
@@ -24851,7 +24851,7 @@
             "type": "number",
             "exclusiveMinimum": 0,
             "maximum": 1,
-            "description": "NEW in v0.7.7 (preview): The most total privacy loss, zero-concentrated (rho), that one release may state. Above 0 and at most 1, the ceiling forge applies to every release; 0.25 or less is usual. Absent: the ceiling of 1."
+            "description": "NEW in v0.7.7: The most total privacy loss, zero-concentrated (rho), that one release may state. Above 0 and at most 1, the ceiling forge applies to every release; 0.25 or less is usual. Absent: the ceiling of 1."
           }
         },
         "formalDpRequired": {
@@ -24867,7 +24867,7 @@
           "else": {
             "type": "boolean",
             "default": true,
-            "description": "NEW in v0.7.7 (preview): Whether every release must hold a formal differential privacy guarantee. True (the default) refuses an output-checked release, which holds none. False lets the owner opt in to one, and its record and statement then say so."
+            "description": "NEW in v0.7.7: Whether every release must hold a formal differential privacy guarantee. True (the default) refuses an output-checked release, which holds none. False lets the owner opt in to one, and its record and statement then say so."
           }
         },
         "minimumCell": {
@@ -24884,7 +24884,7 @@
             "type": "integer",
             "minimum": 10,
             "default": 10,
-            "description": "NEW in v0.7.7 (preview): The fewest records a cell of an output-checked release may hold and still be published. At least 10, the default output check's threshold."
+            "description": "NEW in v0.7.7: The fewest records a cell of an output-checked release may hold and still be published. At least 10, the default output check's threshold."
           }
         },
         "sensitiveColumns": {
@@ -24914,7 +24914,7 @@
                 "$ref": "#/$defs/privacyColumn"
               }
             },
-            "description": "NEW in v0.7.7 (preview): Columns that leave only under the formal guarantee: an output-checked release publishes nothing about them, and a table that holds one is never copied whole. Each column is listed once."
+            "description": "NEW in v0.7.7: Columns that leave only under the formal guarantee: an output-checked release publishes nothing about them, and a table that holds one is never copied whole. Each column is listed once."
           }
         }
       }
