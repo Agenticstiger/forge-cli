@@ -198,6 +198,26 @@ def own_build_properties(ctx: Any, engine: str, *, blocks: Tuple[str, ...] = ())
     return props
 
 
+#: For an engine that writes a run's rows in place of the earlier ones: the modes that would
+#: then lose rows, and what cannot apply them. A DuckDB build reads only what is new in both.
+#: Meltano's local DuckDB writer replaces its table too, and gives the tap no position instead.
+_MODES_THAT_LOSE_ROWS = {
+    "duckdb": (("incremental_dedup", "incremental_merge"), "a DuckDB build"),
+}
+
+
+def refused_mode(engine: str, mode: str) -> str:
+    """Why an ``engine`` build in ``mode`` would lose rows that it has landed, else ``""``."""
+    modes, what = _MODES_THAT_LOSE_ROWS.get(engine, ((), ""))
+    if mode not in modes:
+        return ""
+    return (
+        f"the build's mode is {mode}, which {what} cannot apply: it writes the rows of a run "
+        "in place of those that are there, and merges none into them. Use full_refresh (each "
+        "run replaces the data) or incremental_append."
+    )
+
+
 def begin_acquisition_run(ctx: Any, runner: Any) -> Tuple[str, float]:
     """Open an acquisition run — timestamp, schema-policy gate, duration clock.
 

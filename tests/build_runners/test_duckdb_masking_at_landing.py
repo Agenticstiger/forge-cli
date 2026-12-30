@@ -234,7 +234,8 @@ def test_quality_gates_judge_the_source_value_not_the_treated_one(tmp_path):
 
     assert rc == 0, record
     rows = _landed(tmp_path / "out" / "subs.parquet")
-    assert [r["msisdn"] for r in rows] == [_sha("+46701234567"), _sha("+46709876543")]
+    # The two rows without a number land as well: a NULL passes a regex gate.
+    assert [r["msisdn"] for r in rows] == [_sha("+46701234567"), _sha("+46709876543"), None, None]
 
 
 def test_sample_rows_still_lands_treated_rows(tmp_path):

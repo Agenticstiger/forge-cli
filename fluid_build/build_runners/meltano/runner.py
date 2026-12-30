@@ -528,7 +528,8 @@ def write_records_to_duckdb(
     """Write per-stream records to a DuckDB file under the given dataset.
 
     Returns a per-stream record-count dict. Each stream becomes a table
-    named ``<dataset>.<stream>`` (DuckDB schemas).
+    named ``<dataset>.<stream>`` (DuckDB schemas), replaced by the run's records, with the
+    columns of every record. The run is one transaction: a failed one keeps the tables.
 
     All identifiers (``dataset``, table name derived from stream, column
     names) are validated via ``validate_ident`` so a malicious stream name
@@ -542,6 +543,7 @@ def write_records_to_duckdb(
     # Records arrive as values, so the database file is all this touches.
     con = secure_duckdb_connect(duckdb_path, allow=DuckDBAllowlist.none())
     try:
+        con.execute("BEGIN TRANSACTION")  # without the COMMIT below, nothing is kept
         con.execute(f"CREATE SCHEMA IF NOT EXISTS {dataset}")
         counts: Dict[str, int] = {}
         for stream, rows in records.items():
@@ -557,20 +559,47 @@ def write_records_to_duckdb(
             con.execute(f"DROP TABLE IF EXISTS {dataset}.{table}")
             # Validate every column name as an identifier; double-quoted
             # column literals are emitted verbatim only after validation.
-            cols = list(rows[0].keys())
+            # The keys of every record, in the order they first appear, so none is left out.
+            cols = list(dict.fromkeys(k for r in rows for k in r))
             for c in cols:
                 validate_ident(c)
             col_list = ", ".join(f'"{c}"' for c in cols)
+            # A key that the first record lacks is text where nothing else holds its values.
+            writes = [
+                (
+                    _text_literal
+                    if c not in rows[0] and _only_text_holds([r.get(c) for r in rows])
+                    else _sql_literal
+                )
+                for c in cols
+            ]
             values_sql = ", ".join(
-                "(" + ", ".join(_sql_literal(r.get(c)) for c in cols) + ")" for r in rows
+                "(" + ", ".join(w(r.get(c)) for w, c in zip(writes, cols, strict=True)) + ")"
+                for r in rows
             )
             con.execute(
                 f"CREATE TABLE {dataset}.{table} AS SELECT * FROM (VALUES {values_sql}) t({col_list})"
             )
             counts[stream] = len(rows)
+        con.execute("COMMIT")
         return counts
     finally:
         con.close()
+
+
+def _only_text_holds(values: List[Any]) -> bool:
+    """Whether ``values`` share no type but text: one is text (or a list or an object), or
+    flags stand beside fractions."""
+    given = [v for v in values if v is not None]
+    if any(not isinstance(v, (bool, int, float)) for v in given):
+        return True
+    return any(isinstance(v, bool) for v in given) and any(isinstance(v, float) for v in given)
+
+
+def _text_literal(v: Any) -> str:
+    if v is None or isinstance(v, str):
+        return _sql_literal(v)
+    return quote_ansi_string_literal(str(v).lower() if isinstance(v, bool) else str(v))
 
 
 def _sql_literal(v: Any) -> str:
@@ -586,6 +615,22 @@ def _sql_literal(v: Any) -> str:
 
 
 # ── Runner ───────────────────────────────────────────────────────────────
+
+
+#: The modes in which a tap is given the position of its last run.
+_POSITION_MODES = ("incremental_append", "incremental_dedup", "cdc")
+
+
+def whole_source_note(mode: str) -> str:
+    """What the built-in DuckDB writer does where ``mode`` asks for an increment, else ``""``."""
+    if mode not in _POSITION_MODES:
+        return ""
+    return (
+        f"mode {mode}: the built-in writer replaces its table, so a run reads the whole "
+        "source; rows that the source no longer has are not in the table. Write mode "
+        "full_refresh to say so, or load into a platform that a Singer target writes for "
+        "real increments."
+    )
 
 
 @dataclass
@@ -693,12 +738,17 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
         # Many taps accept ``selected_streams``; harmless for ones that don't.
         tap_config["selected_streams"] = list(ctx.source.streams)
 
-    # Restore state for incremental modes.
+    # Restore state for incremental modes, for a Singer target only. The built-in writer
+    # replaces its table: given a position, the tap would send a part of the source, and the
+    # table would hold nothing else.
     state: Optional[Dict[str, Any]] = None
-    if ctx.source.mode.value in ("incremental_append", "incremental_dedup", "cdc"):
+    note = whole_source_note(ctx.source.mode.value)
+    if note and not _has_a_target(expose.get("binding") or {}):
+        LOG.warning("meltano.whole_source build=%s %s", ctx.build_id, note)
+    elif note:
         cursor = ctx.state_store.get_cursor(ctx.product_id, ctx.build_id, "_singer")
-        if cursor is not None:
-            state = dict(cursor.value or {})
+        if cursor is not None and cursor.value:
+            state = dict(cursor.value)
 
     workdir = Path(ctx.workdir) / ".fluid" / "meltano" / ctx.product_id / ctx.build_id
     workdir.mkdir(parents=True, exist_ok=True)
@@ -881,12 +931,17 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
             return _failed(ctx, started_at, t_start, f"duckdb write failed: {exc}")
         destination_label = "duckdb"
 
-    # Persist new state.
-    if result["state"]:
+    # Persist new state. A run into the local DuckDB file leaves an empty one: a Singer target
+    # that the build is given later starts at the beginning, or its table would lack every row
+    # that the local file holds.
+    to_a_target = _has_a_target(binding)
+    position = result["state"] if to_a_target else {}
+    stored = ctx.state_store.get_cursor(ctx.product_id, ctx.build_id, "_singer")
+    if result["state"] or (stored is not None and not to_a_target):
         ctx.state_store.set_cursor(
             ctx.product_id,
             ctx.build_id,
-            Cursor(stream="_singer", value=result["state"], updated_at=utc_now_iso()),
+            Cursor(stream="_singer", value=position, updated_at=utc_now_iso()),
         )
 
     stream_results: List[StreamResult] = []
@@ -896,7 +951,7 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
                 name=stream,
                 state=RunState.SUCCEEDED,
                 records=n,
-                cursor_advanced=bool(result["state"]),
+                cursor_advanced=bool(position),
             )
         )
     records_total = sum(counts.values())

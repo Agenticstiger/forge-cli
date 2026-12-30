@@ -445,6 +445,57 @@ def _gate_databricks_sdk_for_apply(
         )
 
 
+def _gate_unwritten_job_models_for_apply(
+    contract: Dict[str, Any], contract_path: str, build_id: Optional[str]
+) -> None:
+    """Refuse, before anything is applied, a dbt build that runs as a Databricks job and would
+    build a model an earlier forge wrote and nobody has filled in: the workspace runs dbt, so
+    the runner's own check (``refuse_unwritten_models``) is never reached. Warn where the
+    files do not show it: a macro, a snapshot or a Python model can bring one in as well.
+
+    Raises:
+        CLIError: ``apply_dbt_unwritten_model``.
+    """
+    from fluid_build.iac.source import source_contract_file
+    from fluid_build.util.contract import is_databricks_job_build
+
+    jobs = [
+        build
+        for build in contract.get("builds") or []
+        if isinstance(build, dict)
+        and is_databricks_job_build(build)
+        and (not build_id or build.get("id") == build_id)
+    ]
+    source = source_contract_file(contract_path) if jobs else None
+    if source is None:
+        return
+    from fluid_build.build_runners.dbt.runner import build_selectors, resolve_dbt_project_path
+    from fluid_build.engines.dbt._old_project import (
+        surely_built,
+        unwritten_models,
+        unwritten_refusal,
+    )
+
+    for build in jobs:
+        project = resolve_dbt_project_path(source, build)
+        found = unwritten_models(project) if project else []
+        if not found:
+            continue
+        built = surely_built(project, found, build_selectors(build))
+        if built:
+            raise CLIError(
+                1,
+                "apply_dbt_unwritten_model",
+                {"error": unwritten_refusal(project, built) + " Nothing was applied."},
+            )
+        logging.getLogger("fluid.apply.gate").warning(
+            "dbt_unwritten_models build=%s: %s forge cannot see from here whether the job builds %s.",
+            build.get("id"),
+            unwritten_refusal(project, found),
+            "it" if len(found) == 1 else "them",
+        )
+
+
 def _gate_spark_builds_for_apply(contract: Dict[str, Any], build_id: Optional[str]) -> None:
     """Refuse, before anything is applied, a Spark build the build phase would refuse
     without starting it (``build_runners.spark._reconcile.run_refusal``): a contract before
@@ -3705,6 +3756,7 @@ def _run_in_project(args, logger: logging.Logger) -> int:
             _gate_build_ids_for_apply(source_contract)
             _gate_selected_build_for_apply(source_contract, resolved_build_id)
             _gate_spark_builds_for_apply(source_contract, resolved_build_id)
+            _gate_unwritten_job_models_for_apply(source_contract, args.contract, resolved_build_id)
             _gate_databricks_sdk_for_apply(
                 source_contract,
                 resolved_build_id,
