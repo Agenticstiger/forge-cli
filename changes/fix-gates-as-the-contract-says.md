@@ -20,6 +20,11 @@
   severity to `error`. A record that lands now can fail a later step that never saw it, such as a
   missing value in a column that is a required partition key.
 
+- **A contract of FLUID 0.7.7 or later whose `quality` names no `onError` follows FLUID's own
+  default, `route_to_dlq`.** A record that fails a gate of severity `error` goes to the dead-letter
+  file and a DuckDB run goes on. A contract of 0.7.1 to 0.7.6 keeps its result: both files are
+  written, then the run fails. Name `onError` to have the same in every version.
+
 ### Added
 
 - **A DuckDB build says which quality gates it does not check**, such as `unique`, `freshness` and

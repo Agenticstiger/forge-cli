@@ -55,6 +55,7 @@ from typing import (
 )
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._schema_versions import at_least
 from fluid_build.api.runner import (
     RunContext,
     RunnerCapability,
@@ -2039,7 +2040,8 @@ _INCREMENTAL_MODES = {
 # predicate (rows that pass every one) lands in the destination, and ``onError``
 # says what happens to the BAD rows. ``route_to_dlq`` and ``best_effort`` write
 # them to the DLQ via :class:`DLQWriter` and keep the run green; ``fail`` (also
-# when ``onError`` is missing) writes them and fails the run; ``abort_run`` fails
+# when a contract before 0.7.7 names no ``onError``: from 0.7.7 on that is
+# ``route_to_dlq``) writes them and fails the run; ``abort_run`` fails
 # the stream before anything is written. ``delivery.dlq.enabled: false`` fails it
 # too, except with ``best_effort``, which then drops the rows and counts them.
 
@@ -3131,7 +3133,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
 
     quality_config = build_props.get("quality") or {}
     quality_gates = quality_config.get("gates") or []
-    on_error = (quality_config.get("onError") or "fail").strip().lower()
+    # FLUID's own default holds from 0.7.7 on; an older contract keeps the result it had.
+    default = "route_to_dlq" if at_least(ctx.contract.get("fluidVersion"), "0.7.7") else "fail"
+    on_error = (quality_config.get("onError") or default).strip().lower()
     reported_gates: List[Tuple[int, Dict[str, Any]]] = []
     error_gates: List[Tuple[int, Dict[str, Any]]] = []
     for index, gate in enumerate(quality_gates):
@@ -3534,9 +3538,18 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # The DLQ records are still on disk (audit trail intact); the
     # caller's ``finalize_run_result`` surfaces the count.
     finished_at = utc_now_iso()
+    failed_by_gates: Optional[str] = None
     if failures == 0:
         if dlq_total_records > 0 and on_error == "fail":
             run_state = RunState.FAILED
+            failed_by_gates = (
+                f"{dlq_total_records} record(s) failed a quality gate of severity error and are in "
+                "the dead-letter file; the records that passed are written."
+            )
+            if not quality_config.get("onError"):
+                failed_by_gates += (
+                    " The contract names no quality.onError: route_to_dlq lets such a run go on."
+                )
         else:
             run_state = RunState.SUCCEEDED
     elif failures < len(streams_to_run):
@@ -3607,7 +3620,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         records_total=records_total,
         bytes_total=0,  # Not tracked at this layer; OTel observers can.
         dlq_records=int(dlq_total_records),
-        error=run_error,
+        error=run_error or failed_by_gates,
         facets=facets,
     )
 
