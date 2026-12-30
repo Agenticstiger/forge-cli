@@ -127,7 +127,7 @@ def _load(args: Any, log: logging.Logger, machine: bool) -> List[Dict[str, Any]]
         try:
             with stdout_to_stderr(machine):
                 contract = dmm.load_contract_with_overlay(
-                    label, getattr(args, "overlay", None), log
+                    label, getattr(args, "overlay", None), log, acts=False
                 )
         except Exception as exc:  # noqa: BLE001 - one unreadable contract is a row, not the end
             rows.append(

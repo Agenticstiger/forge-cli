@@ -1050,8 +1050,10 @@ def _run_version_diff(args, logger: logging.Logger) -> int:
     # Load both contracts the same way as the rest of the CLI does for
     # consistency (auto-bundle, alias normalization, etc.). ``env=None``
     # because environment overlays don't apply to a version compare.
-    baseline = load_contract_with_overlay(baseline_path, None, logger)
-    new = load_contract_with_overlay(new_path, None, logger)
+    # ``acts=False``: ``compare_contracts`` refuses a contract Forge does not know, as one it
+    # cannot compare (exit 2; 1 here means breaking changes).
+    baseline = load_contract_with_overlay(baseline_path, None, logger, acts=False)
+    new = load_contract_with_overlay(new_path, None, logger, acts=False)
 
     # Open a child span for the version-diff sub-mode so operators can
     # filter on ``fluid.diff.mode=version`` in OTel exporters. The outer

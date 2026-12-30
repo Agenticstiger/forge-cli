@@ -15,9 +15,11 @@ import json
 import subprocess
 import sys
 
-#: The forge modules the rules path may load: the language, its two leaves, and the rules.
+#: The forge modules the rules path may load: the language, its two leaves, the versions (which
+#: say whether a contract has rules), and the rules.
 ALLOWED = (
     "fluid_build",
+    "fluid_build._schema_versions",
     "fluid_build.fluid_sql",
     "fluid_build.providers",
     "fluid_build.providers._sql_safety",

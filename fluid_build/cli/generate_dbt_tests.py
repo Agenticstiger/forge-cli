@@ -378,10 +378,9 @@ def _check_coverage(contract: Any, args: Any, logger: logging.Logger) -> None:
 def _refuse_inert_rules(contract: Any) -> None:
     """A requirement on a contract that declares rules below 0.7.7, where they do not exist
     (and run nowhere), fails rather than pass with nothing tested."""
-    from ..data_rules import FIRST_VERSION, _version
+    from ..data_rules import FIRST_VERSION, rules_apply
 
-    version = _version(contract) if isinstance(contract, dict) else ()
-    if version and version >= FIRST_VERSION:
+    if rules_apply(contract):
         return
     keys = ("identifierFormat", "placeholders", "sharedAttribute")
     declared = False
@@ -397,15 +396,14 @@ def _refuse_inert_rules(contract: Any) -> None:
         declared = declared or any("sharedColumns" in r for r in links)
     if declared:
         shown = contract.get("fluidVersion") or "none"
-        first = ".".join(str(part) for part in FIRST_VERSION)
         raise CLIError(
             1,
             "dbt_tests_rules_need_preview",
             {
                 "detail": (
                     f"the contract declares rules about valid data, which exist from "
-                    f"fluidVersion {first}, and it declares {shown}: none of them runs, so no "
-                    f"requirement can be met. Declare fluidVersion {first} or later."
+                    f"fluidVersion {FIRST_VERSION}, and it declares {shown}: none of them runs, so "
+                    f"no requirement can be met. Declare fluidVersion {FIRST_VERSION} or later."
                 )
             },
         )

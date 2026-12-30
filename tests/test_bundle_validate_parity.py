@@ -39,7 +39,7 @@ import duckdb
 import pytest
 import yaml
 
-from fluid_build import _contract_loader, api
+from fluid_build import _contract_loader, _schema_versions, api
 from fluid_build.api import contract as contract_api
 from fluid_build.cli import _ship_table, main
 from fluid_build.cli import validate as validate_mod
@@ -235,7 +235,12 @@ def bundled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[Dict[s
         monkeypatch.delenv("FLUID_FLINK_CONTRACT_SQL_ALLOWLIST", raising=False)
         monkeypatch.chdir(tmp_path)
         Path("contract.fluid.yaml").write_text(yaml.safe_dump(contract), encoding="utf-8")
-        assert main(["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "b.tgz"]) == 0
+        with monkeypatch.context() as patched:
+            # ``fluid bundle`` refuses a version it has no schema for: the archive of such a
+            # contract is one a newer Forge wrote, and ``validate`` still reports on it.
+            patched.setattr(_schema_versions, "why_not_act", lambda _contract: None)
+            argv = ["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "b.tgz"]
+            assert main(argv) == 0
 
     return make
 

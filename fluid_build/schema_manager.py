@@ -672,22 +672,28 @@ class SchemaVersion:
     def __str__(self) -> str:
         return self.version
 
+    def _key(self) -> Tuple[Any, ...]:
+        """Where this version stands among all of them (``_schema_versions.order_key``): a
+        preview before the finished version of its number, and not equal to it."""
+        tag = f"-{self.prerelease}" if self.prerelease else ""
+        return _schema_versions.order_key(f"{self.major}.{self.minor}.{self.patch}{tag}") or ()
+
     def __lt__(self, other: SchemaVersion) -> bool:
-        return (self.major, self.minor, self.patch) < (other.major, other.minor, other.patch)
+        return self._key() < other._key()
 
     def __le__(self, other: SchemaVersion) -> bool:
-        return (self.major, self.minor, self.patch) <= (other.major, other.minor, other.patch)
+        return self._key() <= other._key()
 
     def __gt__(self, other: SchemaVersion) -> bool:
-        return (self.major, self.minor, self.patch) > (other.major, other.minor, other.patch)
+        return self._key() > other._key()
 
     def __ge__(self, other: SchemaVersion) -> bool:
-        return (self.major, self.minor, self.patch) >= (other.major, other.minor, other.patch)
+        return self._key() >= other._key()
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SchemaVersion):
             return False
-        return (self.major, self.minor, self.patch) == (other.major, other.minor, other.patch)
+        return self._key() == other._key()
 
 
 @dataclass

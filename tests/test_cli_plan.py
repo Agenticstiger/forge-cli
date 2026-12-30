@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 
 from fluid_build.cli.plan import (
     _display_plan_simple,
-    _parse_semver,
     _plan_legacy,
     _should_use_provider_actions,
     register,
@@ -74,28 +73,6 @@ def _minimal_contract(version="0.7.3"):
     contract["name"] = "Test Product"
     contract["fluidVersion"] = version
     return contract
-
-
-# ---------------------------------------------------------------------------
-# _parse_semver
-# ---------------------------------------------------------------------------
-
-
-class TestParseSemver(unittest.TestCase):
-    def test_parses_standard_version(self):
-        self.assertEqual(_parse_semver("1.2.3"), (1, 2, 3))
-
-    def test_parses_zero_version(self):
-        self.assertEqual(_parse_semver("0.5.7"), (0, 5, 7))
-
-    def test_parses_version_with_suffix(self):
-        self.assertEqual(_parse_semver("0.7.1-alpha"), (0, 7, 1))
-
-    def test_returns_zeros_on_invalid(self):
-        self.assertEqual(_parse_semver("not-a-version"), (0, 0, 0))
-
-    def test_parses_high_version(self):
-        self.assertEqual(_parse_semver("10.20.30"), (10, 20, 30))
 
 
 # ---------------------------------------------------------------------------

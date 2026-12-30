@@ -872,10 +872,10 @@ def workspace_reference_resolver(contract: Mapping[str, Any]) -> ReferenceResolv
                     ),
                 )
             else:
-                from ..._contract_loader import load_contract_with_overlay
+                from ..._contract_loader import read_upstream_contract
 
                 try:
-                    found = (load_contract_with_overlay(str(paths[0]), None, _LOG), "")
+                    found = (read_upstream_contract(str(paths[0]), None, _LOG), "")
                 except Exception as exc:  # noqa: BLE001 - reported as the refusal's reason
                     found = (None, f"{paths[0]} could not be read ({type(exc).__name__})")
         cache[product_id] = found

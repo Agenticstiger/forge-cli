@@ -402,6 +402,20 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Run 'fluid validate --list-versions' to see the versions this CLI has"],
         "schema-evolution",
     ),
+    "contract_version_unknown": (
+        [
+            "Upgrade data-product-forge to a version that knows the contract's fluidVersion",
+            "Run 'fluid validate --list-versions' to see the versions this CLI has",
+        ],
+        "schema-evolution",
+    ),
+    "contract_required_extension_unknown": (
+        [
+            "Upgrade data-product-forge to a version that knows the extension",
+            "Ask whoever wrote the contract before you take a requiredExtensions entry out",
+        ],
+        "schema-evolution",
+    ),
     "contract_version_unsupported": (
         [
             "Migrate the contract to the current 0.7.x schema",
@@ -2177,6 +2191,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_not_acted_on": (
+        [
+            "Upgrade data-product-forge to a version that knows what the message names",
+            "Run 'fluid validate --list-versions' to see the versions this CLI has",
+        ],
+        "schema-evolution",
+    ),
     "contract_semantic_view": (
         [
             "Change the semantics field the message names, so that the table gets its Snowflake "
@@ -2583,6 +2604,7 @@ _EXAMPLES: Dict[str, str] = {
         "  project: acme-analytics\n  dataset: sales_raw\n  table: orders\n"
     ),
     "contract_governance": _VERBOSE,
+    "contract_not_acted_on": "fluidVersion: {FLUID_VERSION}\n",
     "contract_semantic_view": _VERBOSE,
     "contract_credential_variable_in_a_label": (
         "# exposes[]\nlabels:\n  team: beds  # or {{ env.TEAM_NAME }}, not {{ env.TEAM_KEY }}\n"
@@ -2641,6 +2663,7 @@ _EXAMPLES: Dict[str, str] = {
     "invalid_schema_version": "fluidVersion: {FLUID_VERSION}\n",
     "schema_not_available": "fluidVersion: {FLUID_VERSION}\n",
     "contract_version_unsupported": "fluidVersion: {FLUID_VERSION}\n",
+    "contract_version_unknown": "fluidVersion: {FLUID_VERSION}\n",
     "validation_error": _VERBOSE,
     "optional_dependency_missing": "fluid doctor",
     "contract_file_not_found": "fluid validate contract.fluid.yaml --offline",

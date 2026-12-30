@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping, Optional, Tuple
 
+from .._schema_versions import names_a_patch, older_than
+
 APPEND = "append"
 APPLY = "apply"
 CHANGES = (APPEND, APPLY)
@@ -278,10 +280,4 @@ def _undeclared(bid: Any, key: Tuple[str, ...]) -> str:
 def _before_changes(version: str) -> bool:
     """Is ``version`` a schema older than the first that has ``sink.changes``? An unreadable
     version is not: it gets the 0.7.7 rules."""
-    try:
-        parts = tuple(int(p) for p in version.split("."))
-    except ValueError:
-        return False
-    if len(parts) != 3:
-        return False
-    return parts < tuple(int(p) for p in _CHANGES_SINCE.split("."))
+    return names_a_patch(version) and older_than(version, _CHANGES_SINCE)

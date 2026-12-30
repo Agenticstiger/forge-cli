@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._console import literal_error_text
+from fluid_build._contract_loader import refuse_unknown_contract
 from fluid_build._errors import FluidUserError
 from fluid_build.attribution.keys import environment_scoped, set_environment
 from fluid_build.cli.console import cprint, success, warning
@@ -604,6 +605,7 @@ def _load_apply_source(
                     ),
                 },
             )
+        refuse_unknown_contract(embedded)
         return embedded
     logger.info(f"Loading FLUID contract: {args.contract}")
     try:

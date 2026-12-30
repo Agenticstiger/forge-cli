@@ -284,12 +284,14 @@ def materialize_contract(
     :class:`RefResolutionError`, an ``OverlayMergeError`` naming the overlay,
     ...); the caller maps them to its exit codes.
     """
+    from .._contract_loader import refuse_unknown_contract
     from ..loader import compose_contract
 
     quiet = compile_logger or logger
     quiet.info("compile_start", extra={"path": str(contract_path)})
     composed = compose_contract(contract_path, env, logger=logger)
     quiet.info("compile_done", extra={"path": str(contract_path)})
+    refuse_unknown_contract(composed.document)
     return composed.document, composed.overlay
 
 
@@ -487,6 +489,8 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
     except RefResolutionError as e:
         sys.stderr.write(f"❌ $ref resolution error: {shown_error(e)}\n")
         return 2
+    except CLIError:
+        raise
     except Exception as e:
         sys.stderr.write(f"❌ Compilation failed: {shown_error(e)}\n")
         return 1

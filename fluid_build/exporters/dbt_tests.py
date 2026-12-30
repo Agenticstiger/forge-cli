@@ -271,10 +271,9 @@ def _nest_arguments(
 
 def _rule_tests(contract: Mapping[str, Any]) -> tuple[dict[str, list[Any]], list[Any]]:
     """The ``fluid_rule`` tests by model name, and the rules skipped (``data_rules._dbt``)."""
-    from ..data_rules import FIRST_VERSION, _version
+    from ..data_rules import rules_apply
 
-    version = _version(contract)
-    if not version or version < FIRST_VERSION:
+    if not rules_apply(contract):
         return {}, []
     from ..data_rules._dbt import rule_tests
 

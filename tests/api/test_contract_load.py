@@ -876,8 +876,10 @@ def _engine_post_load_effects(source: str = _ENGINE_SOURCE) -> Tuple[List[str], 
 
 # The engine composes (``load_with_overlay``, or ``load_contract`` for a loader
 # without it), then runs the rewrites.
-_EXPECTED_STEPS = [*contract_api._ENGINE_REWRITES]
-_EXPECTED_WRITES = ["load_with_overlay", "load_contract", *_EXPECTED_STEPS]
+#: ``refuse_unknown_contract`` is handed the contract and changes nothing: a check of the
+#: commands that act, which these forms, that only read, do not make.
+_EXPECTED_STEPS = [*contract_api._ENGINE_REWRITES, "refuse_unknown_contract"]
+_EXPECTED_WRITES = ["load_with_overlay", "load_contract", *contract_api._ENGINE_REWRITES]
 
 
 def test_in_memory_forms_replay_every_engine_loader_step() -> None:

@@ -129,7 +129,8 @@ def validate_contract_obj(contract: Dict[str, Any]) -> Tuple[bool, Optional[str]
 # Command implementations
 # -------------------------
 def cmd_validate_run(args: argparse.Namespace, logger: logging.Logger) -> int:
-    contract = load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
+    env = getattr(args, "env", None)
+    contract = load_contract_with_overlay(args.contract, env, logger, acts=False)
     ok, err = validate_contract_obj(contract)
     if not ok:
         logger.error("validate_failed", extra={"error": err})

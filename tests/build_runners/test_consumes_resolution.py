@@ -1768,3 +1768,86 @@ def test_sql_that_names_a_credential_is_refused_before_it_runs(
     assert not [line for line in printed if secret in line]
     assert secret not in caplog.text
     assert not (tmp_path / "runtime/out/local_apply_log.jsonl").exists()
+
+
+class TestAnUpstreamThisForgeDoesNotKnow:
+    """Another team's upgrade must not stop the builds behind it: the upstream is read for the
+    one expose as before, and one line says which file it is and what it declares."""
+
+    @staticmethod
+    def _products(root: Path, upstream_version: str, **upstream_extra: Any) -> Dict[str, Any]:
+        upstream = _bronze(root)
+        doc = yaml.safe_load(upstream.read_text(encoding="utf-8"))
+        doc.update(fluidVersion=upstream_version, **upstream_extra)
+        _dump(upstream, doc)
+        _parquet(upstream.parent / "out" / "customer_subscriptions.parquet")
+        contract = _silver(root)
+        contract["fluidVersion"] = "0.7.6"
+        _dump(_silver_dir(root) / "contract.fluid.yaml", contract)
+        return contract
+
+    def _table(self, root: Path, contract: Dict[str, Any]) -> List[tuple]:
+        assert _run(root, contract) == 0
+        return _read(_silver_dir(root) / "out" / "subscription_status_summary.parquet")
+
+    @pytest.mark.parametrize(
+        ("version", "extra"),
+        [
+            ("0.8.0-preview.1", {}),
+            ("0.7.6", {"requiredExtensions": ["com.example.costs"]}),
+        ],
+        ids=["version", "extension"],
+    )
+    def test_the_build_gives_the_same_table_with_one_warning(
+        self, version, extra, tmp_path, printed, caplog
+    ) -> None:
+        known = _workspace(tmp_path / "known")
+        expected = self._table(known, self._products(known, "0.7.6"))
+        newer = _workspace(tmp_path / "newer")
+        contract = self._products(newer, version, **extra)
+
+        with caplog.at_level(logging.WARNING):
+            assert self._table(newer, contract) == expected
+            resolve_consumes(contract, contract["builds"][0], _silver_dir(newer), env=None)
+
+        [line] = [r.getMessage() for r in caplog.records if "does not know" in r.getMessage()]
+        upstream = newer / "contracts" / "customer_subscriptions" / "contract.fluid.yaml"
+        assert str(upstream) in line and version in line
+
+    def test_a_missing_expose_is_todays_error(self, tmp_path) -> None:
+        root = _workspace(tmp_path / "ws")
+        contract = self._products(root, "0.8.0-preview.1")
+        contract["consumes"][0]["exposeId"] = "orders"
+        contract["builds"][0]["properties"]["sql"] = "SELECT COUNT(*) AS n FROM orders"
+
+        with pytest.raises(ConsumesResolutionError) as refused:
+            resolve_consumes(contract, contract["builds"][0], _silver_dir(root), env=None)
+
+        assert "has no expose 'orders'" in refused.value.what
+
+    def test_a_reference_rule_reads_it_too(self, tmp_path, caplog) -> None:
+        """The other reader of another product's contract: a reference rule on Databricks."""
+        from fluid_build.iac.providers.databricks_lakeflow import workspace_reference_resolver
+        from fluid_build.iac.source import contract_source
+
+        root = _workspace(tmp_path / "ws")
+        upstream = _bronze(
+            root,
+            {
+                "platform": "databricks",
+                "location": {"database": "shop", "schema": "bronze", "table": "subscriptions"},
+            },
+        )
+        doc = yaml.safe_load(upstream.read_text(encoding="utf-8"))
+        doc["fluidVersion"] = "0.8.0-preview.1"
+        doc["exposes"][0]["contract"] = {"schema": [{"name": "product_id", "type": "string"}]}
+        _dump(upstream, doc)
+        contract = _silver(root)
+
+        with caplog.at_level(logging.WARNING):
+            with contract_source(_silver_dir(root) / "contract.fluid.yaml"):
+                resolve = workspace_reference_resolver(contract)
+                table, why = resolve(BRONZE, "subscriptions", "product_id")
+
+        assert (table, why) == ("shop.bronze.subscriptions", None)
+        assert "does not know" in caplog.text

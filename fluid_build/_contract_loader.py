@@ -192,6 +192,14 @@ class CLIError(Exception):
         self.suggestions, self.docs_url = enrich(event, None, None)
 
 
+class _UnknownContract(CLIError):
+    """The refusal of a contract no command may act on. Several commands put a load error into
+    their own message (``f"Failed to load contract: {exc}"``), so it prints as what it says."""
+
+    def __str__(self) -> str:
+        return str(self.context["message"])
+
+
 def _imp(mod: str, attr: str | None = None):
     m = import_module(mod)
     return getattr(m, attr) if attr else m
@@ -370,9 +378,56 @@ def _load_bundle(
     return _as_loaded(contract), frozen
 
 
+def refuse_unknown_contract(contract: Any) -> None:
+    """Raise for a contract no command may act on (``_schema_versions.why_not_act``).
+
+    :func:`load_contract_with_overlay` does this for its callers. A command that reads a
+    contract another way calls it before its first action.
+
+    Raises:
+        CLIError: ``contract_version_unknown`` or ``contract_required_extension_unknown``.
+    """
+    from fluid_build import _schema_versions
+
+    found = _schema_versions.why_not_act(contract)
+    if found is not None:
+        event, reason = found
+        raise _UnknownContract(
+            1, event, {"message": f"{reason} Nothing was built. Upgrade data-product-forge."}
+        )
+
+
+def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger) -> Dict[str, Any]:
+    """Another product's contract, read for what a build here takes from one of its exposes.
+
+    A version or a required extension this Forge does not know is one warning and no refusal:
+    one team's upgrade must not stop the builds of the teams behind it.
+    """
+    contract = load_contract_with_overlay(path, env, logger, acts=False)
+    from fluid_build import _schema_versions
+
+    if _schema_versions.why_not_act(contract) is not None:
+        said = f"fluidVersion {str(contract.get('fluidVersion'))[:64]!r}"
+        if contract.get("requiredExtensions"):
+            said += f" and requiredExtensions {repr(contract.get('requiredExtensions'))[:200]}"
+        _imp("fluid_build.loader", "_log_warning_once")(
+            f"{path}, an upstream contract, says {said}, which this data-product-forge does not "
+            "know; it is read only for the expose this build names",
+            {"event": "upstream_contract_unknown"},
+        )
+    return contract
+
+
 def load_contract_with_overlay(
-    path: str, env: Optional[str], logger: logging.Logger
+    path: str, env: Optional[str], logger: logging.Logger, *, acts: bool = True
 ) -> Dict[str, Any]:
+    """The contract at ``path`` (a file or a bundle), with its ``env`` overlay.
+
+    A contract this Forge does not know is refused (:func:`refuse_unknown_contract`), so a new
+    command is covered without asking. A command that only reads and reports passes
+    ``acts=False``; one that builds, publishes, serves, gives access, deletes or gives a
+    verdict does not.
+    """
     # Bundle (.tgz / .tar.gz) input — extract the resolved contract from
     # inside the archive instead of handing gzip bytes to the text loader.
     # ``fluid bundle`` already resolved every $ref and applied the
@@ -388,7 +443,10 @@ def load_contract_with_overlay(
     # to be ignored, so ``fluid plan base.tgz --env aws`` planned the base
     # contract while the operator believed they were planning AWS.
     if _is_bundle_path(path):
-        return _load_bundle(path, env, logger)[0]
+        bundled = _load_bundle(path, env, logger)[0]
+        if acts:
+            refuse_unknown_contract(bundled)
+        return bundled
 
     try:
         loader = _imp("fluid_build.loader")
@@ -419,6 +477,8 @@ def load_contract_with_overlay(
     # (the runner logs "No builds defined in contract" and returns 0).
     # Coerce here so both schema forms behave identically end-to-end.
     contract = _normalize_singular_build_key(contract)
+    if acts:
+        refuse_unknown_contract(contract)
     return contract
 
 
