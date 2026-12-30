@@ -8,14 +8,16 @@ DuckDB acquisition runner masks, at landing, before the rows leave the machine
 (``build_runners/_masking.py``); a dbt model, another engine, or no build at all writes rows
 nothing masked. The Databricks and Snowflake emitters refuse an expose that declares masking nothing applies
 (``iac/providers/databricks.py``, ``iac/providers/snowflake_governance.py``); Databricks reads its
-reason from here, and Snowflake has no build that applies masking at all. AWS and GCP accept it,
-so ``fluid validate`` and ``fluid plan`` warn instead (:func:`masking_notes`): nothing breaks,
-and ``fluid verify`` checks the landed values. A local output is refused when it is certain that
-the build that writes it applies nothing (:func:`masking_errors`), and noted when the build may.
+reason from here, and Snowflake has no build that applies masking at all. On every other target an
+acquisition build that surely treats no column, of a loader or a connector, is refused too
+(:func:`masking_errors`). What may treat it (a dbt or SQL build, a setting of the connector,
+code of the author's own) is accepted, and ``fluid validate`` and ``fluid plan`` print a note
+(:func:`masking_notes`): ``fluid verify`` checks the landed values.
 """
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any, List, Mapping, Optional, Sequence, Tuple
 
@@ -30,7 +32,7 @@ from ..util.contract import (
 )
 from ..util.excerpt import excerpt
 
-#: The way on for :func:`masking_errors`.
+#: The way on for a masking rule that a DuckDB acquisition build would drop.
 MASKING_ERROR_FIX = "Give each masked output an acquisition build on DuckDB of its own."
 
 
@@ -72,36 +74,134 @@ def _rules_not_applied(build: Mapping[str, Any], contract: Any) -> str:
         return str(exc)
 
 
-#: The loaders whose rows reach a local output as the source has them, when forge configures the
-#: source: nothing in the build treats a column.
-_PLAIN_LOADERS = ("dlt", "meltano", "airbyte")
-
-#: Whether a local output with masking that such a loader writes is refused. ``False`` makes it a
-#: note, as on AWS and GCP.
+#: Whether an acquisition build that surely treats no column (:func:`_may_treat`) is refused
+#: when an output of it declares masking. ``False`` makes it a note.
 REFUSE_PLAIN_LOADERS = True
 
+#: The targets whose emitter refuses a declared mask nothing applies, in its own words.
+_REFUSING_CLOUDS = ("snowflake", "databricks")
 
-def _may_treat(build: Mapping[str, Any]) -> bool:
-    """Whether something in ``build`` can treat a column before it lands: anything but a plain
-    loader, a dlt source module of the author's own, and stream maps in the settings of a Singer
-    tap."""
+#: A connector setting that changes or leaves out a value: single message transforms; Debezium's
+#: column mask, truncate, include and exclude lists (``field.`` on MongoDB), custom converters,
+#: post processors and snapshot selects; the field list of a JDBC sink; the query or pipeline of
+#: a source; client interceptors and the field rules of a schema registry.
+_TREATING_SETTING = re.compile(
+    r"^(?:transforms|converters|post\.processors|snapshot\.select\.statement"
+    r"|column\.(?:mask|truncate|include|exclude|blacklist|whitelist)"
+    r"|field\.(?:exclude|renames|blacklist)|fields\.(?:whitelist|include)"
+    r"|(?:query|(?:copy\.existing\.)?pipeline)\Z)"
+    r"|interceptor\.classes|rule\.(?:executors|actions)"
+)
+
+
+def _mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _treats(settings: Any) -> bool:
+    """Whether a map of connector settings holds one that changes or leaves out a value."""
+    return any(
+        value not in (None, "") and _TREATING_SETTING.search(str(key))
+        for key, value in _mapping(settings).items()
+    )
+
+
+def _own_connector(name: Any) -> bool:
+    """Whether ``name`` is a connector class that forge-cli does not choose itself: what such a
+    class does to a column cannot be known."""
+    if not name:
+        return False
+    from ..build_runners.debezium.runner import SOURCE_CLASS_BY_KIND
+    from ..build_runners.kafka_connect.iceberg_sink import ICEBERG_SINK_CLASS
+    from ..build_runners.kafka_connect.runner import SINK_CONNECTOR_CLASS, SOURCE_CONNECTOR_CLASS
+
+    known = (SOURCE_CLASS_BY_KIND, SOURCE_CONNECTOR_CLASS, SINK_CONNECTOR_CLASS)
+    return str(name) not in {ICEBERG_SINK_CLASS, *(c for table in known for c in table.values())}
+
+
+def _derives_sink(properties: Mapping[str, Any]) -> bool:
+    """Whether the Kafka Connect runner derives an Iceberg sink for these ``properties``, which
+    is what takes ``iceberg_catalog_overrides``."""
+    from ..build_runners.kafka_connect.iceberg_sink_validation import iceberg_sink_plan
+
+    read = {key: _mapping(properties.get(key)) for key in ("sink", "kafka-connect")}
+    plan = iceberg_sink_plan({"engine": "kafka-connect", "properties": read})
+    return plan is not None and plan.derives
+
+
+def _dlt_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """A source module or a destination of the author's own."""
+    settings = _mapping(properties.get("dlt"))
+    destination = str(settings.get("destination") or "")
+    own = "." in destination and not destination.startswith("dlt.destinations.")
+    return bool(settings.get("source_module")) or own
+
+
+def _meltano_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """Stream maps of the tap, or of the Singer target that writes a platform."""
+    from ..providers.local.planner import _binding_is_local
+
+    connection = _mapping(_mapping(properties.get("source")).get("connection"))
+    target = _mapping(_mapping(properties.get("meltano")).get("target_config"))
+    return bool(connection.get("stream_maps")) or (
+        bool(target.get("stream_maps")) and not _binding_is_local(exposure)
+    )
+
+
+def _airbyte_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """A connector image of the author's own. The runner gives a connection no mappers."""
+    image = str(_mapping(properties.get("airbyte")).get("connector_image") or "")
+    return bool(image) and not re.match(r"(?:docker\.io/)?airbyte/", image)
+
+
+def _debezium_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """A treating setting or a connector of the author's own, on Kafka Connect. Debezium Server
+    (``embedded``) gets neither ``extra_config`` nor ``connector_class``."""
+    settings = _mapping(properties.get("debezium"))
+    if _mapping(settings.get("deployment")).get("mode") == "embedded":
+        return False
+    return _treats(settings.get("extra_config")) or _own_connector(settings.get("connector_class"))
+
+
+def _kafka_connect_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """A treating setting or a connector of the author's own, in what the runner sends: the sink
+    connector's settings, and the whole ``connection`` of a source that forge-cli builds no JDBC
+    or Debezium config for."""
+    from ..build_runners.kafka_connect.runner import _JDBC_KINDS
+
+    settings = _mapping(properties.get("kafka-connect"))
+    source = _mapping(properties.get("source"))
+    connector = settings.get("connector_class")
+    sink = _mapping(settings.get("sink_connector_config"))
+    sent: List[Any] = [sink]
+    if _derives_sink(properties):
+        sent.append(settings.get("iceberg_catalog_overrides"))
+    if source.get("kind") not in _JDBC_KINDS and not str(connector or "").startswith(
+        "io.debezium."
+    ):
+        sent.append(source.get("connection"))
+    own = _own_connector(connector) or _own_connector(sink.get("connector.class"))
+    return own or any(map(_treats, sent))
+
+
+#: The loaders and connectors that land rows as the source has them, each with what tells that
+#: a build of it may treat a column.
+_TREATS = {
+    "dlt": _dlt_treats,
+    "meltano": _meltano_treats,
+    "airbyte": _airbyte_treats,
+    "debezium": _debezium_treats,
+    "kafka-connect": _kafka_connect_treats,
+}
+
+
+def _may_treat(build: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """Whether something in ``build`` can treat a column of ``exposure`` before it lands: any
+    build but an acquisition build of :data:`_TREATS`, and one of those whose entry says so."""
     if str(build.get("pattern") or "").strip().lower() != "acquisition":
         return True
-    engine = str(get_build_engine(build) or "").strip().lower()
-    if engine not in _PLAIN_LOADERS:
-        return True
-    properties = build.get("properties")
-    properties = properties if isinstance(properties, Mapping) else {}
-    settings = properties.get(engine)
-    if engine == "dlt" and isinstance(settings, Mapping) and settings.get("source_module"):
-        return True
-    source = properties.get("source")
-    connection = source.get("connection") if isinstance(source, Mapping) else None
-    return (
-        engine == "meltano"
-        and isinstance(connection, Mapping)
-        and bool(connection.get("stream_maps"))
-    )
+    treats = _TREATS.get(str(get_build_engine(build) or "").strip().lower())
+    return treats is None or treats(_mapping(build.get("properties")), exposure)
 
 
 def _loads_locally(build: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
@@ -116,41 +216,189 @@ def _loads_locally(build: Mapping[str, Any], exposure: Mapping[str, Any]) -> boo
     )
 
 
-def plain_loader_problem(build: Mapping[str, Any], contract: Any) -> Optional[str]:
-    """Why ``build`` may not write its local outputs, or ``None``: it is a plain loader and one
-    of them declares masking, which nothing would apply. ``fluid validate``, the gate of the
-    commands that plan or apply, and the dispatcher of the acquisition runners ask here."""
-    if not REFUSE_PLAIN_LOADERS or _may_treat(build):
-        return None
-    named = []
-    for exposure in _landed_by(build, contract):
+def _outputs_of(build: Mapping[str, Any], contract: Any) -> List[Mapping[str, Any]]:
+    """The exposes ``build`` fills. The Debezium and Kafka Connect runners ask for no output, so
+    such a build that names none beside several exposes runs too: it may fill each expose that
+    no build names."""
+    landed = _landed_by(build, contract)
+    engine = str(get_build_engine(build) or "").strip().lower()
+    if landed or engine not in ("debezium", "kafka-connect") or build.get("outputs"):
+        return landed
+    builds = _mapping(contract).get("builds")
+    named = [
+        output
+        for other in (builds if isinstance(builds, list) else [])
+        if isinstance(other, Mapping) and isinstance(other.get("outputs"), list)
+        for output in other["outputs"]
+    ]
+    exposes = _mapping(contract).get("exposes")
+    return [
+        expose
+        for expose in (exposes if isinstance(exposes, list) else [])
+        if isinstance(expose, Mapping)
+        and expose.get("exposeId") not in named
+        and expose.get("kind") != "data_profile"
+    ]
+
+
+def _unmasked_outputs(
+    build: Mapping[str, Any], contract: Any
+) -> List[Tuple[Mapping[str, Any], List[str]]]:
+    """Each output of ``build`` whose declared masking it surely does not apply, with the
+    columns: on any target, for any ``fluidVersion``."""
+    exposes = _mapping(contract).get("exposes")
+    masked = isinstance(exposes, list) and any(
+        declared_masking_columns(_mapping(expose)) is not None for expose in exposes
+    )
+    # Without masking there is nothing to refuse, and nothing more is read of the build.
+    if not masked or not REFUSE_PLAIN_LOADERS or is_duckdb_acquisition_build(build):
+        return []
+    found = []
+    for exposure in _outputs_of(build, contract):
         columns = declared_masking_columns(exposure)
-        if columns is not None and _loads_locally(build, exposure):
-            named.append(f"{exposure.get('exposeId')} ({', '.join(columns)})")
-    if not named:
-        return None
+        if columns is None or declares_external_producer(exposure) or _may_treat(build, exposure):
+            continue
+        found.append((exposure, columns))
+    return found
+
+
+def _duckdb_can(build: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
+    """Whether an acquisition build on DuckDB can read what ``build`` reads, the way it reads
+    it, apply the rules of ``exposure`` and fill it."""
+    from ..build_runners._acquisition_destination import refused_destination
+    from ..build_runners._masking import MaskingPolicyError, masking_rules
+    from ..build_runners.duckdb.runner import _EXT_BY_KIND
+    from ..providers._iceberg_catalog import is_iceberg_format
+    from ..providers.local.planner import _binding_is_local
+
+    source = _mapping(_mapping(build.get("properties")).get("source"))
+    binding = _mapping(exposure.get("binding"))
+    if str(source.get("kind")) not in _EXT_BY_KIND or is_iceberg_format(binding.get("format")):
+        return False
+    # Appending is for a file on this machine and a BigQuery table: an object is replaced whole.
+    mode = str(source.get("mode") or "full_refresh")
+    appends = _binding_is_local(exposure) or binding.get("format") == "bigquery_table"
+    if mode != "full_refresh" and not (mode == "incremental_append" and appends):
+        return False
+    try:
+        masking_rules(exposure)
+    except MaskingPolicyError:
+        return False
+    # A platform or a bucket that is still a variable is told when the build runs.
+    named = f"{binding.get('platform')} {_mapping(binding.get('location')).get('bucket')}"
+    return "{{" in named or not refused_destination([exposure], 1)
+
+
+_DLT_SOURCE = "a source of your own (properties.dlt.source_module) that masks them"
+
+
+def _way_out(build: Mapping[str, Any], exposures: Sequence[Mapping[str, Any]]) -> str:
+    """What to change so that the columns of ``exposures`` are treated."""
+    if all(_duckdb_can(build, exposure) for exposure in exposures):
+        return (
+            "Land each masked output with an acquisition build on DuckDB of its own, which "
+            "masks at landing."
+        )
+    engine = str(get_build_engine(build) or "").strip().lower()
+    properties = _mapping(build.get("properties"))
+    how = f"land them with a dlt build with {_DLT_SOURCE}"
+    if engine == "dlt":
+        how = f"mask them in {_DLT_SOURCE}"
+    elif engine == "meltano":
+        how = (
+            "mask them with stream_maps in properties.source.connection (a tap built on the "
+            "Singer SDK reads them)"
+        )
+    elif engine == "debezium":
+        how = (
+            "mask them with column.mask... or column.truncate... in "
+            "properties.debezium.extra_config, which goes to Kafka Connect (deployment.mode "
+            "bring-your-own or managed; Debezium Server gets no extra_config)"
+        )
+    elif engine == "kafka-connect" and (
+        _derives_sink(properties)
+        or _mapping(properties.get("kafka-connect")).get("sink_connector_config")
+    ):
+        how = (
+            "mask them with transforms in properties.kafka-connect.sink_connector_config (with "
+            "iceberg_sink_enabled: true where forge-cli derives the sink)"
+        )
     return (
-        f"{describe_writer(build)} lands its rows as the source has them, and nothing would apply "
-        f"policy.privacy.masking of {', '.join(named)}. Land each masked output with an "
-        "acquisition build on DuckDB of its own, which masks at landing."
+        "An acquisition build on DuckDB cannot do that here. Keep policy.privacy.masking and "
+        f"{how}."
     )
 
 
-def masking_errors(contract: Any) -> List[str]:
-    """One line for each build that would drop a masking rule of one of its outputs, which its
-    runner refuses: ``fluid validate`` and every command that plans or applies say it before."""
+def _loader_problem(
+    build: Mapping[str, Any], contract: Any, left_to: Sequence[str] = ()
+) -> Optional[Tuple[str, str]]:
+    """``(why, way out)`` when ``build`` may not write its outputs: one of them declares masking
+    that nothing in it applies. Exposes on a cloud of ``left_to`` are not looked at."""
+    from .provider_match import is_cloud
+
+    found = [
+        (exposure, columns)
+        for exposure, columns in _unmasked_outputs(build, contract)
+        if not any(is_cloud(exposure.get("binding"), cloud) for cloud in left_to)
+    ]
+    if not found:
+        return None
+    named = ", ".join(f"{e.get('exposeId')} ({', '.join(columns)})" for e, columns in found)
+    why = (
+        f"{describe_writer(build)} lands its rows as the source has them, and nothing would apply "
+        f"policy.privacy.masking of {named}."
+    )
+    return why, _way_out(build, [exposure for exposure, _columns in found])
+
+
+def plain_loader_problem(build: Mapping[str, Any], contract: Any) -> Optional[str]:
+    """Why ``build`` may not run, or ``None``: it is a loader or a connector that treats no
+    column, and one of its outputs declares masking. The dispatcher of the acquisition runners
+    asks here, for every target."""
+    problem = _loader_problem(build, contract)
+    return " ".join(problem) if problem else None
+
+
+def _left_to_the_emitters(contract: Any, validating: bool) -> Tuple[str, ...]:
+    """The clouds whose emitter refuses the expose itself, so this gate says nothing about it.
+    ``fluid validate`` asks every emitter; plan and apply ask the one of the cloud they build
+    for, so a contract on two clouds is refused here."""
+    if validating:
+        return _REFUSING_CLOUDS
+    from .provider_match import canonical_cloud
+
+    exposes = _mapping(contract).get("exposes")
+    bound = {
+        canonical_cloud(_mapping(_mapping(expose).get("binding")).get("platform"))
+        for expose in (exposes if isinstance(exposes, list) else [])
+    } - {"", "local"}
+    return tuple(cloud for cloud in _REFUSING_CLOUDS if bound == {cloud})
+
+
+def masking_error_findings(contract: Any, *, validating: bool = False) -> List[Tuple[str, str]]:
+    """``(error, fix)`` for each build that would drop a masking rule of one of its outputs,
+    which its runner refuses: ``fluid validate`` (``validating``) and every command that plans
+    or applies say it before."""
     builds = contract.get("builds") if isinstance(contract, Mapping) else None
-    found: List[str] = []
+    left_to = _left_to_the_emitters(contract, validating)
+    found: List[Tuple[str, str]] = []
     for position, build in enumerate(builds if isinstance(builds, list) else []):
         if not isinstance(build, Mapping):
             continue
         reason = _rules_not_applied(build, contract)
         if reason:
-            found.append(f"builds[{position}]: build {str(build.get('id'))!r}: {reason}")
-        problem = plain_loader_problem(build, contract)
+            error = f"builds[{position}]: build {str(build.get('id'))!r}: {reason}"
+            found.append((error, MASKING_ERROR_FIX))
+        problem = _loader_problem(build, contract, left_to)
         if problem:
-            found.append(f"builds[{position}]: {problem}")
+            why, way = problem
+            found.append((f"builds[{position}]: {why} {way}", way))
     return found
+
+
+def masking_errors(contract: Any, *, validating: bool = False) -> List[str]:
+    """The error text of each :func:`masking_error_findings` entry."""
+    return [error for error, _fix in masking_error_findings(contract, validating=validating)]
 
 
 def masking_unapplied_reason(
@@ -272,7 +520,7 @@ def _local_finding(
         build
         for build in (builds if isinstance(builds, list) else [])
         if isinstance(build, Mapping)
-        and (_may_treat(build) or not REFUSE_PLAIN_LOADERS)
+        and (_may_treat(build, exposure) or not REFUSE_PLAIN_LOADERS)
         and _loads_locally(build, exposure)
         and any(landed is exposure for landed in _landed_by(build, contract))
     ]
@@ -298,10 +546,6 @@ def _hook_finding(index: int, build: Any) -> Optional[Tuple[str, str]]:
         f"data, in a sample of the landed rows. It changes no value. {fix}",
         fix,
     )
-
-
-#: The targets that refuse a declared mask nothing applies, so a note would say it twice.
-_REFUSING_CLOUDS = ("snowflake", "databricks")
 
 
 def _outside_producer(exposure: Mapping[str, Any]) -> Optional[str]:
@@ -372,9 +616,10 @@ def _expose_finding(
 
 
 def masking_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
-    """``(note, fix)`` for each AWS or GCP expose whose declared masking nothing applies, and for
+    """``(note, fix)`` for each AWS or GCP expose whose declared masking may go unapplied, and for
     each local one whose build may apply it itself. One on any other target gets a note too
-    (:func:`_elsewhere_finding`).
+    (:func:`_elsewhere_finding`). One that a build is refused for (:func:`masking_errors`) gets
+    none off this machine: the refusal says it.
 
     ``policy.privacy.masking`` holds on a cloud table only when forge-cli's DuckDB acquisition
     runner lands it. So an expose is reported when no build in the contract writes it, or when
@@ -385,10 +630,20 @@ def masking_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
     ``fluid validate --strict`` (which ``fluid ship`` runs) does not fail on a note. A build
     whose ``preLand`` names ``tokenize_pii`` gets one too: the hook changes no value.
     """
+    from ..providers.local.planner import _binding_is_local
+
     builds = contract.get("builds")
+    refused = {
+        id(exposure)
+        for build in (builds if isinstance(builds, list) else [])
+        if isinstance(build, Mapping)
+        for exposure, _columns in _unmasked_outputs(build, contract)
+        if not _binding_is_local(exposure)
+    }
     found = [
         _expose_finding(index, exposure, contract)
         for index, exposure in enumerate(contract.get("exposes") or [])
+        if id(exposure) not in refused
     ]
     found += [_hook_finding(index, build) for index, build in enumerate(builds or [])]
     return [finding for finding in found if finding is not None]

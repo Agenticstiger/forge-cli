@@ -1304,8 +1304,8 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     ),
     "masking_unapplied": (
         [
-            "Land each output that declares policy.privacy.masking with an acquisition build on the "
-            + "duckdb engine of its own: it applies the rules of its first output to all its rows",
+            "Change the build the error names so that the columns are treated, as the error says. "
+            + "A duckdb build applies the rules of its first output to all its rows",
             "Run 'fluid validate' on the contract; it names the build, the outputs and the columns",
         ],
         "validate",

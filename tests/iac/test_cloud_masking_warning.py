@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""``policy.privacy.masking`` on an AWS or GCP expose: a note, never a refusal.
+"""``policy.privacy.masking`` on an AWS or GCP expose that a dbt or SQL build writes: a note.
 
 Only forge-cli's DuckDB acquisition runner masks, at landing, before the rows leave the machine
 (``build_runners/_masking.py``). A dbt model or embedded SQL that writes an AWS or GCP expose

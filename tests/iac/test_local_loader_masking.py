@@ -3,8 +3,9 @@
 
 """``policy.privacy.masking`` on a local output that a build other than DuckDB's loads.
 
-A loader that lands the rows as the source has them is refused, and one whose job may treat the
-columns itself gets the note that AWS and GCP have.
+A loader that lands the rows as the source has them is refused, on this target and on every other
+one (``test_masking_nothing_applies.py``), and one whose job may treat the columns itself gets a
+note.
 """
 
 from __future__ import annotations
@@ -101,12 +102,11 @@ class TestALoaderThatTreatsNothing:
         contract = _contract(_build(engine), masked=False)
         assert masking_errors(contract) == [] and masking_notes(contract) == []
 
-    def test_on_a_cloud_it_stays_a_note(self, engine):
+    def test_on_a_cloud_it_is_refused_too(self, engine):
         contract = _contract(_build(engine), platform="aws")
-        assert masking_errors(contract) == []
-        assert (
-            "aws does not apply the declared policy.privacy.masking" in masking_notes(contract)[0]
-        )
+        (error,) = masking_errors(contract)
+        assert "of loans (email)" in error
+        assert masking_notes(contract) == []
 
     def test_the_refusal_is_one_switch(self, engine, monkeypatch):
         monkeypatch.setattr(masking_gate, "REFUSE_PLAIN_LOADERS", False)
@@ -120,7 +120,7 @@ class TestALoaderThatTreatsNothing:
     [
         _build("dlt", {"source_module": "sources/loans.py"}),
         _build("meltano", stream_maps={"loans": {"email": "md5(email)"}}),
-        _build("kafka-connect"),
+        _build("kafka-connect", {"sink_connector_config": {"transforms": "mask"}}),
         {"id": "load", "pattern": "hybrid-reference", "engine": "dbt", "outputs": ["loans"]},
     ],
     ids=["dlt source module", "Singer stream maps", "a sink", "dbt"],
@@ -148,8 +148,14 @@ class TestATargetForgeNeverMasksFor:
         assert f"applies the declared policy.privacy.masking (email) on {platform}." in note
         assert "exposes[port]" in note and "whatever delivers its rows" in note
 
-    def test_one_that_a_loader_writes_gets_a_note_and_no_refusal(self, platform):
+    def test_one_that_a_loader_writes_is_refused(self, platform):
         contract = _contract(_build("dlt"), platform=platform)
+        (error,) = masking_errors(contract)
+        assert "of loans (email)" in error
+        assert masking_notes(contract) == []
+
+    def test_one_that_a_loader_may_treat_gets_a_note(self, platform):
+        contract = _contract(_build("dlt", {"source_module": "loans.py"}), platform=platform)
         assert masking_errors(contract) == []
         (note,) = masking_notes(contract)
         assert "Treat these columns in the build that writes this expose" in note
