@@ -3978,7 +3978,7 @@ def _unwritten_model_check(
             list(errors),
             notes=list(notes),
             anchor="builds",
-            fix="Write the SQL of the model, or generate the project again into an empty folder.",
+            fix="Write the SQL of the model and delete its TODO lines.",
         )
     except Exception as exc:  # noqa: BLE001 - reported, never skipped
         _add_stopped_check(

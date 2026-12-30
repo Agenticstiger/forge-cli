@@ -705,6 +705,14 @@ def test_a_failed_step_gets_its_way_on_and_is_named(address: str, detail: str, w
     assert hint.startswith(f"{address}: ")
 
 
+class TestTheFreshnessTypeHintIsNotHalfFollowed:
+    def test_it_asks_for_the_rule_to_go_and_not_its_window(self) -> None:
+        """A freshness rule without a window is not checked by ``fluid test``."""
+        address = f"snowflake_execute.{TABLE_KEY}_dmf_freshness_0123456789ab"
+        hint = sq.apply_failure_hint(_diagnostic(address, _FRESHNESS_TYPE))
+        assert hint is not None and hint.endswith(", or remove the freshness rule")
+
+
 def test_a_code_in_the_summary_alone_is_read() -> None:
     """The provider puts some codes in the summary only."""
     hint = sq.apply_failure_hint(_diagnostic(_STEP, summary=_ANOTHER))

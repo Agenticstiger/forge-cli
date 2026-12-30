@@ -392,3 +392,29 @@ def test_a_watched_expose_still_hears_of_another_reason_a_rule_cannot_run():
 def test_no_selector_or_a_padded_star_is_judged_as_the_row_count(selector: str):
     problem, fix = qe.window_not_applied("anomaly_detection", selector, "P1D")
     assert "row count" in problem and "row count" in fix
+
+
+class TestAHintThatIsFollowedChecksTheRule:
+    """A hint of an ``anomaly_detection`` rule, followed word for word, ends in a check: never in
+    "not checked", which a row count without a threshold is."""
+
+    ASKS = 'threshold: 0 with operator ">"'
+
+    @pytest.mark.parametrize("rows, passed", [(3, True), (0, False)])
+    def test_the_window_hint_of_a_row_count(self, rows: int, passed: bool):
+        rule = {key: value for key, value in VOLUME.items() if key != "window"}
+        assert self.ASKS in _one(VOLUME).message
+        result = _one({**rule, "threshold": 0, "operator": ">"}, rows=rows)
+        assert (result.passed, result.not_checked) == (passed, False)
+
+    def test_the_hint_of_a_column_list(self):
+        rule = {"id": "runs_order", "type": "anomaly_detection", "selector": "run_row_id,loans"}
+        assert "with a threshold and an operator" in _one(rule).message
+        result = _one({**rule, "selector": "*", "threshold": 0, "operator": ">"})
+        assert (result.passed, result.not_checked) == (True, False)
+
+    def test_the_catalog_says_the_same(self):
+        from fluid_build._error_catalog import suggestions_for
+
+        said = " ".join(suggestions_for("contract_dq_rule_not_executed"))
+        assert self.ASKS in said and "with a threshold and an operator" in said

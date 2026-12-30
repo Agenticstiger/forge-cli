@@ -10,7 +10,7 @@
   `range` validation rule and no `labels.references`.
   The SodaCL export and the Databricks dbt job check such a rule too; the Snowflake data
   metric functions do not read the type.
-- **Exports of a rule with such a threshold.**
+- **Exports of a `valid_values` rule with a threshold below 1.**
   - `fluid generate dbt-tests` and the dbt engine write `fluid_accepted_share`, a test with its
     own macro, in place of `accepted_values`, and `fluid import dbt` reads it back. When
     `dbt-tests` finds no macro folder, the rule keeps `accepted_values`, which allows no other

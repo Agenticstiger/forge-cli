@@ -478,7 +478,7 @@ class SchemaBasedPolicyEngine:
                         severity=PolicySeverity.INFO,
                         message="QoS freshness SLO defined but no DQ freshness rule",
                         expose_id=expose_id,
-                        remediation="Add freshness rule to contract.dq.rules",
+                        remediation="Add a freshness rule with a selector and a window to contract.dq.rules",
                     )
                 )
             else:

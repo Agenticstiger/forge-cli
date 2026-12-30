@@ -491,7 +491,8 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     "apply_dbt_unwritten_model": (
         [
             "Write the SQL of the model the message names and delete its TODO lines",
-            "Or generate the project again into an empty folder, then apply again",
+            "A project that you generate again holds new placeholders only, and they stop "
+            + "too where the table has rows",
         ],
         "apply",
     ),
@@ -2010,10 +2011,12 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
             "Fix what the message names so the rule runs: list each key column once and only "
             + "columns the expose declares, write one rule per column for a freshness rule, "
             + "give an accuracy rule numeric columns only, and use '*' or one numeric column "
-            + "for an anomaly_detection rule (a column list is never read as a sequence)",
+            + "for an anomaly_detection rule, with a threshold and an operator (a column list "
+            + "is never read as a sequence)",
             "An anomaly_detection rule that names a window judges a load against earlier loads, "
             + "and forge keeps no record of them: remove window to check the row count or the "
-            + "column against threshold and operator alone",
+            + "column against threshold and operator alone (a row count without a threshold "
+            + 'needs one: threshold: 0 with operator ">" asks for rows)',
             "A rule on a warn or info severity is reported as a note and does not fail "
             + "--strict; an error or critical rule is a warning and does",
         ],
@@ -2149,7 +2152,7 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         "validate",
     ),
     "contract_dbt_unwritten_model": (
-        ["Write the SQL of the model, or generate the project again into an empty folder"],
+        ["Write the SQL of the model the message names and delete its TODO lines"],
         "validate",
     ),
     "contract_dbt_table": (
