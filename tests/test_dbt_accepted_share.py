@@ -50,7 +50,12 @@ def _contract(*rules: Dict[str, Any], **column: Any) -> Dict[str, Any]:
 
 
 def _column_tests(rendered_yaml: str) -> List[Any]:
-    return yaml.safe_load(rendered_yaml)["models"][0]["columns"][0]["tests"]
+    column = yaml.safe_load(rendered_yaml)["models"][0]["columns"][0]
+    # The key and the place of the arguments follow the dbt that is installed, if one is.
+    return [
+        {name: body.get("arguments", body) for name, body in test.items()}
+        for test in column.get("data_tests") or column["tests"]
+    ]
 
 
 @pytest.mark.parametrize(
