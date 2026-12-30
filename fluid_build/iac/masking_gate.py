@@ -149,9 +149,8 @@ def _meltano_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) 
 
 
 def _airbyte_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:
-    """A connector image of the author's own. The runner gives a connection no mappers."""
-    image = str(_mapping(properties.get("airbyte")).get("connector_image") or "")
-    return bool(image) and not re.match(r"(?:docker\.io/)?airbyte/", image)
+    """Never: the runner gives an Airbyte connection no mappers."""
+    return False
 
 
 def _debezium_treats(properties: Mapping[str, Any], exposure: Mapping[str, Any]) -> bool:

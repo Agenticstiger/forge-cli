@@ -75,10 +75,6 @@ SETTINGS: Dict[Tuple[str, str], Tuple[Dict[str, Any], bool]] = {
     ),
     ("meltano", "a tap"): ({"meltano": {"tap": "tap-postgres"}}, False),
     ("airbyte", "a connector image"): ({"airbyte": {"connector_image": "airbyte/x:1"}}, False),
-    ("airbyte", "own image"): (
-        {"airbyte": {"connector_image": "registry.example.com/members:1"}},
-        True,
-    ),
     ("airbyte", "destination config"): ({"airbyte": {"destination_config": {"a": "b"}}}, False),
     ("debezium", "column.mask"): ({"debezium": {"extra_config": _SALT}}, True),
     ("debezium", "column.truncate"): (
@@ -247,8 +243,8 @@ class TestEveryTargetAndVersion:
         refused = _problem(contract) is not None
         assert refused is not treats
         if _refused_before(engine, name, target):
-            # What loosens: a destination or a connector image of the author's own.
-            assert refused or name in ("own destination", "own image")
+            # The one result that loosens: a destination of the author's own.
+            assert refused or name == "own destination"
         assert bool(masking_errors(contract)) is (refused and target not in EMITTERS)
         if not refused and target not in EMITTERS:
             assert len(masking_notes(contract)) == 1
