@@ -3,7 +3,11 @@
 - **Breaking: a DuckDB build with `quality.onError: abort_run` now stops.** When a record fails a
   gate of severity `error`, the run fails before the table is written, the position does not move
   and no dead-letter file is made. Before, the record went to the dead-letter file and the run
-  ended with exit 0. To keep a run that goes on, set `onError: route_to_dlq`.
+  ended with exit 0. To keep a run that goes on, set `onError: route_to_dlq`. A partitioned table
+  and an object store are written without a temporary file: a failing record that arrives in the
+  source during the write fails the run after the other records are written. The position does not
+  move, so in `incremental_append` the next run adds them a second time: delete the files the
+  failed run wrote first. The message says so.
 - **Breaking: `delivery.dlq.enabled: false` is now read by a DuckDB build.** With the queue
   switched off, a record that fails a gate of severity `error` stops the run as `abort_run` does,
   also with `onError: route_to_dlq`. Before, the setting did nothing and the record went to the

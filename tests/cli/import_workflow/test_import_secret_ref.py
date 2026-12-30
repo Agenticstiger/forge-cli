@@ -177,6 +177,11 @@ def test_the_entry_is_the_one_the_secret_policy_takes(
         "tunnel": "PASSWORD@jump.example,PASSWORD@localhost",
     }.get(entry or "", entry)
     assert _allow_what_the_report_says(said, monkeypatch) == expected
+    words = " ".join(said.split())
+    assert ("a setting of the connection names several" in words) == (
+        entry == "PASSWORD" and "," in str(config)
+    )
+    assert ("the connection names none that can be checked" in words) == ("subdomain" in config)
     assert main(["validate", "library.fluid.yaml"]) == 0, capfd.readouterr().out
 
 

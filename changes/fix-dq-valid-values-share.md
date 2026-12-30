@@ -3,7 +3,8 @@
 - **A `valid_values` rule now uses its threshold.** With `>=` or `>` and a number from 0 to
   below 1, `fluid test` passes when that share of the rows with a value holds an allowed
   value, and the message of a failure names both numbers. Without such a threshold every
-  value has to be allowed, as before. Nothing has to be changed in a contract.
+  value has to be allowed, as before. A threshold of 0 with `>=` is such a case: every column
+  would meet it, so it is not read as a share. Nothing has to be changed in a contract.
 - **Allowed values can come from the column's type.** A rule that lists no values takes
   them from a type such as `enum('bike','car')`, when the column has no `enum`, `regex` or
   `range` validation rule and no `labels.references`.

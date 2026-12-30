@@ -1301,14 +1301,21 @@ def _commit_select(
 
 
 def _copy_to_file_atomically(
-    con: Any, out_path: str, fmt: str, select_sql: str, run_id: Optional[str] = None
+    con: Any,
+    out_path: str,
+    fmt: str,
+    select_sql: str,
+    run_id: Optional[str] = None,
+    before_publish: Optional[Callable[[], None]] = None,
 ) -> Any:
     """``COPY`` ``select_sql`` into one local file through a temp file beside it, renamed over
     ``out_path`` only once the write succeeded. A refusal or engine error part way through the
     rows leaves no file at ``out_path`` (a previous file stays as it was) and no temp behind.
     A run killed during the write leaves its temp, whose run id no later run reuses, so a
     temp of this target a day old is removed first, as :func:`_commit_select` does.
-    Returns the ``COPY`` answer (the rows written)."""
+    ``before_publish`` is called once the source has been read into the temp file and before the
+    rename: what it raises leaves ``out_path`` as it was. Returns the ``COPY`` answer (the rows
+    written)."""
     tmp = _append_tmp_path(out_path, run_id)
     _remove_stale_temps(out_path)
     _remove_quietly(tmp)
@@ -1320,6 +1327,8 @@ def _copy_to_file_atomically(
                 )
             )
         )
+        if before_publish is not None:
+            before_publish()
         os.replace(tmp, out_path)
     except BaseException:
         _remove_quietly(tmp)
@@ -1444,6 +1453,7 @@ def _append_to_file(
     cursor_field: Optional[str] = None,
     info: Optional[Dict[str, Any]] = None,
     lock_dir: Optional[str] = None,
+    before_publish: Optional[Callable[[], None]] = None,
 ) -> Tuple[int]:
     """Append the rows of ``landed_sel`` to the existing file; returns ``(rows appended,)``.
 
@@ -1458,6 +1468,8 @@ def _append_to_file(
     writes leaves the late rows in the side file of a failed run whose cursor did not move,
     so a retry appends them again: at-least-once, never a loss. ``info`` receives the
     split's counts and, when rows went to the side file, the newest cursor value landed.
+    ``before_publish`` is called once this run's rows have been read from the source and before
+    either file is written: what it raises leaves both as they were.
     """
     con.execute(f"CREATE OR REPLACE TEMP TABLE __fl_append_new AS {landed_sel}")
     try:
@@ -1485,6 +1497,8 @@ def _append_to_file(
                         )
                         info["cursor_max"] = top[0] if top else None
             main_select = _union_select(con, out_path, fmt, main_rows, json_columns)
+            if before_publish is not None:
+                before_publish()
             if side is not None:
                 with _target_lock(side, lock_dir):
                     select = (
@@ -2504,15 +2518,89 @@ class _GateStop(RuntimeError):
     """Rows failed an ``error`` gate and the contract lets none of them be left out."""
 
 
+#: What a run leaves that fails after a write no rename could hold back.
+_WRITTEN_ALL_THE_SAME = (
+    "The records that passed are written, and the position did not move: in incremental_append "
+    "the next run adds them a second time, so delete the files this run wrote first."
+)
+
+
 def _gate_stop_reason(
-    stream: str, rejected: int, failed: List[Dict[str, Any]], on_error: str
+    stream: str,
+    rejected: int,
+    failed: List[Dict[str, Any]],
+    on_error: str,
+    written: bool = False,
 ) -> str:
     named = "; ".join(f"{_gate_name(e)}: {e['records']}" for e in failed)
     why = "onError is abort_run" if on_error == "abort_run" else "delivery.dlq.enabled is false"
-    return (
-        f"{rejected} record(s) of stream '{stream}' failed a quality gate of severity error "
-        f"({named}). {why}, so nothing of the stream was written and its position did not move."
-    )
+    said = f"{rejected} record(s) of stream '{stream}' failed a quality gate of severity error"
+    if written:
+        return (
+            f"{said} ({named}). {why}, and such a record arrived while the run wrote. This "
+            f"destination is written without a temporary file. {_WRITTEN_ALL_THE_SAME}"
+        )
+    return f"{said} ({named}). {why}, so nothing of the stream was written and its position did not move."
+
+
+@dataclass
+class _StreamGates:
+    """What the gates make of one stream's records. :meth:`look` reads the source, so it is
+    asked after the records to write have been read: one that arrives in between is then
+    counted or dead-lettered, and never only left out of the write."""
+
+    con: Any
+    stream: str
+    sel: str
+    #: The rows that a dead-letter file takes, ``""`` where none takes any.
+    bad_sel: str
+    #: The ``error`` gates where no file takes what they reject.
+    left_out: List[Tuple[int, Dict[str, Any]]]
+    reported_gates: List[Tuple[int, Dict[str, Any]]]
+    reasons: Dict[str, str]
+    dead_letters: Callable[[], "DLQWriter"]
+    on_error: str
+    stops: bool
+    rows: List[Any] = dataclasses.field(default_factory=list)
+    columns: List[str] = dataclasses.field(default_factory=list)
+    dropped: int = 0
+    failed: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+    reported: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
+
+    def look(self, written: bool = False) -> None:
+        """Count or read what the gates reject and open the dead-letter file for it. Raises
+        when the run stops, or when the file cannot take the records. ``written`` says that
+        the records that passed are in the destination already."""
+        try:
+            self._look(written)
+        except _RejectedRowsUnread:
+            if not written:
+                raise
+            raise _RejectedRowsUnread(
+                f"the rows of stream '{self.stream}' that the quality gates rejected could not "
+                f"be read again after the write. {_WRITTEN_ALL_THE_SAME}"
+            ) from None
+
+    def _look(self, written: bool) -> None:
+        _, self.reported = _gate_failures(self.con, self.sel, self.reported_gates, self.stream)
+        if self.left_out:
+            self.dropped, self.failed = _gate_failures(
+                self.con, self.sel, self.left_out, self.stream
+            )
+            if self.dropped and self.stops:
+                raise _GateStop(
+                    _gate_stop_reason(
+                        self.stream, self.dropped, self.failed, self.on_error, written
+                    )
+                )
+        elif self.bad_sel:
+            self.rows, self.columns = _rejected_rows(self.con, self.bad_sel, self.stream)
+            if self.rows:
+                writer = self.dead_letters()
+                writer.open(self.stream)
+                if writer.overflows(len(self.rows)):
+                    # Writes up to the limit and raises.
+                    _dead_letter(writer, self.stream, self.rows, self.columns, self.reasons)
 
 
 def _stopped_by_gates(
@@ -3071,6 +3159,18 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # load. It is read before it, while the late rows are still in the file.
     cursors_after_load: Dict[str, Optional["Cursor"]] = {}
 
+    def dead_letter_writer() -> "DLQWriter":
+        nonlocal dlq_writer
+        if dlq_writer is None:
+            dlq_writer = DLQWriter(
+                config=DLQConfig.from_dict(quality_config.get("dlq")),
+                run_id=ctx.run_id,
+                default_root=Path(ctx.workdir) / ".fluid",
+                product_id=ctx.product_id,
+                build_id=ctx.build_id,
+            )
+        return dlq_writer
+
     try:
         con = secure_duckdb_connect(
             ":memory:",
@@ -3127,6 +3227,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 return refused
         for stream in streams_to_run:
             t_stream = time.time()
+            found: Optional[_StreamGates] = None
+            entries_before = len(gate_failures)
             try:
                 base_sel = _select_for_stream(con, ctx, stream)
                 # Apply incremental cursor filter if the contract asked for it.
@@ -3173,41 +3275,28 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # path follows it and may hold braces (as ``LocalProvider`` fills it).
                 copy_sql = copy_template.replace("{select}", landed_sel, 1)
                 LOG.info("duckdb.run stream=%s sql_chars=%d", stream, len(copy_sql))
-                # The rows the gates reject are read before anything is written: when they
-                # cannot be, the stream stops with its table and its position as they were.
-                bad_rows: List[Any] = []
-                bad_cols: List[str] = []
-                dropped = 0
-                _, reported = _gate_failures(con, sel, reported_gates, stream)
-                _log_gate_failures(reported)
-                gate_failures += reported
-                if good_where and (stops or drops):
-                    rejected, failed = _gate_failures(con, sel, error_gates, stream)
-                    if rejected and stops:
-                        raise _GateStop(_gate_stop_reason(stream, rejected, failed, on_error))
-                    dropped = rejected
-                elif good_where:
+                # What the gates reject is read once the records to write have been, and
+                # before they are published: when it cannot be, or the run stops, the table
+                # and the position stay as they were.
+                bad_sel = ""
+                if good_where and not (stops or drops):
                     bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
                     if masker is not None:
                         # The DLQ is on disk too: it gets treated rows, never
                         # the cleartext the landed file was spared.
                         bad_sel = masker.projection(bad_sel, masked_columns, con)
-                    bad_rows, bad_cols = _rejected_rows(con, bad_sel, stream)
-                # What the dead-letter file cannot take is found before the table is written:
-                # found afterwards, an append would add the same rows again in the next run.
-                if bad_rows:
-                    if dlq_writer is None:
-                        dlq_writer = DLQWriter(
-                            config=DLQConfig.from_dict(quality_config.get("dlq")),
-                            run_id=ctx.run_id,
-                            default_root=Path(ctx.workdir) / ".fluid",
-                            product_id=ctx.product_id,
-                            build_id=ctx.build_id,
-                        )
-                    dlq_writer.open(stream)
-                    if dlq_writer.overflows(len(bad_rows)):
-                        # Writes up to the limit and raises.
-                        _dead_letter(dlq_writer, stream, bad_rows, bad_cols, gate_reasons)
+                found = _StreamGates(
+                    con,
+                    stream,
+                    sel,
+                    bad_sel,
+                    error_gates if stops or drops else [],
+                    reported_gates,
+                    gate_reasons,
+                    dead_letter_writer,
+                    on_error,
+                    stops,
+                )
                 # ``COPY ... TO`` answers with the rows it wrote (its ``Count``
                 # column). That is what landed. A second ``COUNT(*)`` over the
                 # select re-reads the source, which a live database may have
@@ -3226,12 +3315,18 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         cursor_field=ctx.source.cursor_field,
                         info=append_info,
                         lock_dir=_lock_dir_for(ctx),
+                        before_publish=found.look,
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
                 elif partitioned is None and not _is_remote_uri(out_path):
                     written = _copy_to_file_atomically(
-                        con, out_path, sink_format, landed_sel, run_id=ctx.run_id
+                        con,
+                        out_path,
+                        sink_format,
+                        landed_sel,
+                        run_id=ctx.run_id,
+                        before_publish=found.look,
                     )
                 else:
                     # Not through a temp file: a remote object is replaced whole by the store
@@ -3239,7 +3334,12 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     # single rename can swap. DuckDB 2.0 removes what a failed COPY had begun
                     # to write (pinned for a partitioned distortion refusal in
                     # tests/build_runners/test_duckdb_partitioned_distortion_refusal.py).
+                    # With nothing to rename, the gates are asked before the write and again
+                    # after it, for a record that arrived in between.
+                    found.look()
                     written = first_row(con.execute(copy_sql))
+                    copy_written = True
+                    found.look(written=True)
                 copy_written = True
                 partition_facets.update(after_copy())
                 if written is not None and isinstance(written[0], int):
@@ -3258,15 +3358,19 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # Route bad rows to DLQ — only when gates declared AND
                 # the run actually rejected something.
                 bad_records_for_stream = 0
-                if bad_rows:
-                    _dead_letter(dlq_writer, stream, bad_rows, bad_cols, gate_reasons)
-                    bad_records_for_stream = len(bad_rows)
+                if found.rows:
+                    _dead_letter(
+                        dead_letter_writer(), stream, found.rows, found.columns, gate_reasons
+                    )
+                    bad_records_for_stream = len(found.rows)
                     dlq_total_records += bad_records_for_stream
-                if dropped:
-                    _log_gate_failures(failed)
-                    gate_failures += failed
-                    dropped_total += dropped
-                    LOG.warning("duckdb.quality.dropped stream=%s records=%d", stream, dropped)
+                if found.dropped:
+                    _log_gate_failures(found.failed)
+                    gate_failures += found.failed
+                    dropped_total += found.dropped
+                    LOG.warning(
+                        "duckdb.quality.dropped stream=%s records=%d", stream, found.dropped
+                    )
 
                 # Persist cursor for next run (none for full refresh).
                 cursor = _cursor_after_run(
@@ -3317,6 +3421,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         error=shown,
                     )
                 )
+            # Said for a stream that stopped too, ahead of what was left out of it.
+            if found is not None:
+                _log_gate_failures(found.reported)
+                gate_failures[entries_before:entries_before] = found.reported
     finally:
         con.close()
         # Flush + close the DLQ writer so consumers (verify probes,

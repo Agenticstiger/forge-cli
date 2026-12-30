@@ -22,6 +22,7 @@ import yaml
 
 from fluid_build import _schema_versions
 from fluid_build.cli import build_parser, main
+from fluid_build.forge.core.artifact_fanout import DEFAULT_EMIT, EMIT_KEYS
 from fluid_build.forge.core.plan_digest import inject_digests
 from fluid_build.schema_manager import SchemaCache, SchemaVersion
 
@@ -394,6 +395,35 @@ def test_a_command_that_acts_refuses(
     before = _files(work)
 
     code, said = _run([*command.split(), *args], capfd, caplog)
+
+    _assert_refused(code, said, kind)
+    assert _files(work) == before, "something was written before the refusal"
+
+
+#: ``--emit`` takes each of these through a reader of its own; ``odps`` is the old name of ``opds``.
+EMITS = [*EMIT_KEYS, "odps", ",".join(DEFAULT_EMIT)]
+
+
+@pytest.mark.parametrize("given", ["{b}", "{c}"], ids=["bundle", "contract"])
+@pytest.mark.parametrize("kind", sorted(UNKNOWN))
+@pytest.mark.parametrize("emit", EMITS)
+def test_every_emit_of_generate_artifacts_refuses(
+    emit: str,
+    kind: str,
+    given: str,
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    contract = _contract(kind)
+    contract["extensions"] = {"customScaffold": {"bundles": []}}
+    _write(contract)
+    source = _bundle_as_a_newer_forge_would(monkeypatch) if given == "{b}" else CONTRACT
+    before = _files(work)
+
+    argv = ["generate", "artifacts", source, "--out", "artifacts", "--emit", emit]
+    code, said = _run(argv, capfd, caplog)
 
     _assert_refused(code, said, kind)
     assert _files(work) == before, "something was written before the refusal"

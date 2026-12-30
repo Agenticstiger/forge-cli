@@ -292,3 +292,11 @@ def test_no_module_compares_versions_by_hand() -> None:
 )
 def test_the_scan_finds_a_comparison_by_hand(source) -> None:
     assert list(_by_hand(ast.parse(source)))
+
+
+class TestADigitThatIsNoNumber:
+    @pytest.mark.parametrize("tag", ["²", "rc.¹", "preview.②", "١"])
+    def test_a_preview_tag_is_ordered_as_text(self, tag: str) -> None:
+        key = versions.order_key(f"0.8.0-{tag}")
+
+        assert key is not None and key < versions.order_key("0.8.0")

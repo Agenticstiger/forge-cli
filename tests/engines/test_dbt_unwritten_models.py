@@ -13,8 +13,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
+import re
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -26,6 +29,8 @@ from fluid_build.cli._common import CLIError
 from fluid_build.engines.dbt._old_project import (
     DbtListError,
     UntiedModelError,
+    _jinja_blocks,
+    _without_comments,
     refuse_unwritten_models,
     surely_built,
     unwritten_models,
@@ -505,3 +510,26 @@ class TestApplyWithDbt:
         assert _apply(_contract(tmp_path, properties={"model": "stock"})) == 0
 
         assert _rows(dbt_duckdb) == (1, 1)
+
+
+class TestJinjaBlocks:
+    """The blocks a model's SQL holds, found in one pass over it."""
+
+    def test_as_the_lazy_patterns_read_them(self) -> None:
+        rng = random.Random(7)
+        comments = re.compile(r"\{#.*?#\}", re.DOTALL)
+        blocks = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+        for _ in range(5000):
+            text = "".join(rng.choice("{{}}%%##a \n") for _ in range(rng.randint(0, 40)))
+            without = _without_comments(text)
+
+            assert without == comments.sub("", text), repr(text)
+            assert list(_jinja_blocks(without)) == blocks.findall(without), repr(text)
+
+    @pytest.mark.parametrize("opener", ["{{", "{%", "{#"])
+    def test_many_openers_without_an_end(self, opener: str) -> None:
+        text = opener * 32 * 1024
+        started = time.perf_counter()
+
+        assert list(_jinja_blocks(_without_comments(text))) == []
+        assert time.perf_counter() - started < 2.0

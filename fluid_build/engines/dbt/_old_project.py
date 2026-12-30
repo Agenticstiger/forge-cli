@@ -551,8 +551,10 @@ def unwritten_models(project: Path) -> List[Path]:
     ]
 
 
-_JINJA_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
-_JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
+#: Every place a Jinja comment, or an expression or statement, may start.
+_COMMENT_STARTS = re.compile(r"(?=\{#)")
+_BLOCK_STARTS = re.compile(r"(?=\{\{|\{%)")
+_CLOSERS = {"{": "}}", "%": "%}", "#": "#}"}
 _REF_CALL = re.compile(r"""\bref\s*\(\s*(?:['"][^'"]*['"]\s*,\s*)?['"]([^'"]+)['"]""")
 #: ``enabled`` given to ``config(...)``, as an argument or as a key of a dict.
 _ENABLED_ARGUMENT = re.compile(
@@ -586,7 +588,7 @@ def _can_leave_a_model_out(project: Path) -> bool:
         if _has_an_enabled_key(document):
             return True
     return any(
-        _ENABLED_ARGUMENT.search(_JINJA_COMMENT.sub("", _text(path)))
+        _ENABLED_ARGUMENT.search(_without_comments(_text(path)))
         for path in (project / "models").rglob("*")
         if path.suffix in (".sql", ".py")
     )
@@ -608,6 +610,38 @@ def _has_an_enabled_key(document: Any) -> bool:
     return False
 
 
+def _spans(text: str, starts: "re.Pattern[str]") -> Iterator[Tuple[int, int]]:
+    """``(start, end)`` of each block of ``text`` that opens at one of ``starts``, ended by the
+    first closer after it. In one pass: an opener whose closer never comes is not looked for
+    again, where a lazy pattern searches to the end of the text from each of them."""
+    unclosed: Set[str] = set()
+    end = 0
+    for found in starts.finditer(text):
+        at = found.start()
+        closer = _CLOSERS[text[at + 1]]
+        if at < end or closer in unclosed:
+            continue
+        close = text.find(closer, at + 2)
+        if close < 0:
+            unclosed.add(closer)
+            continue
+        end = close + 2
+        yield at, end
+
+
+def _without_comments(text: str) -> str:
+    kept: List[str] = []
+    last = 0
+    for at, end in _spans(text, _COMMENT_STARTS):
+        kept.append(text[last:at])
+        last = end
+    return "".join([*kept, text[last:]])
+
+
+def _jinja_blocks(text: str) -> Iterator[str]:
+    return (text[at:end] for at, end in _spans(text, _BLOCK_STARTS))
+
+
 def _selected(project: Path, selectors: List[str]) -> Set[str]:
     """The model files, by name, that ``selectors`` choose, following ``ref()``."""
     files = {path.stem: path for path in (project / "models").rglob("*.sql")}
@@ -618,9 +652,9 @@ def _selected(project: Path, selectors: List[str]) -> Set[str]:
     builds_on: Dict[str, Set[str]] = {}
     used_by: Dict[str, Set[str]] = {}
     for stem, path in files.items():
-        text = _JINJA_COMMENT.sub("", _text(path))
+        text = _without_comments(_text(path))
         # Jinja runs inside a comment of SQL too, so a ref there counts; a bare one does not.
-        refs = (ref for block in _JINJA.findall(text) for ref in _REF_CALL.findall(block))
+        refs = (ref for block in _jinja_blocks(text) for ref in _REF_CALL.findall(block))
         builds_on[stem] = {found for ref in refs for found in named(ref)}
         for other in builds_on[stem]:
             used_by.setdefault(other, set()).add(stem)

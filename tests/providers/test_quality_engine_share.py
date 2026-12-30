@@ -66,7 +66,7 @@ class TestShare:
             (989, 11, 0.99, ">=", False),
             (990, 10, 0.99, ">", False),
             (991, 9, 0.99, ">", True),
-            (0, 5, 0, ">=", True),
+            (0, 5, 0, ">=", False),
             (0, 5, 0, ">", False),
         ],
     )
@@ -318,3 +318,29 @@ def test_a_rule_that_passed_still_passes(values: List[Optional[str]]) -> None:
             assert result.passed, (operator, threshold, more, columns)
         elif valid_values_share(rule) is None:
             assert not result.passed, (operator, threshold, more, columns)
+
+
+class TestAThresholdOfZero:
+    """``>= 0`` would hold whatever the column says, so it is no share: every value has to be
+    allowed. ``> 0`` still asks for one allowed value."""
+
+    @pytest.mark.parametrize("operator", [">=", "absent"])
+    @pytest.mark.parametrize("threshold", [0, 0.0, -0.0])
+    @pytest.mark.parametrize("values", TABLES, ids=lambda v: f"{len(v)}rows-{v.count('boat')}other")
+    def test_every_value_has_to_be_allowed(
+        self, values: List[Optional[str]], threshold: float, operator: str
+    ) -> None:
+        rule = _rule(description=LISTED, threshold=threshold)
+        if operator != "absent":
+            rule["operator"] = operator
+
+        result, _ = _garden(values, rule)
+
+        assert valid_values_share(rule) is None
+        assert result.passed == _passed_before(values, ("bike", "car"))
+
+    def test_more_than_zero_is_a_share(self) -> None:
+        rule = _rule(description=LISTED, threshold=0, operator=">")
+
+        assert _garden(["bike", "boat"], rule)[0].passed
+        assert not _garden(["boat"], rule)[0].passed

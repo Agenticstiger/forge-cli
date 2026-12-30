@@ -524,8 +524,10 @@ def _load_contract(contract_path: Path) -> Dict[str, Any]:
     A key written twice is refused, as ``validate``, ``plan`` and ``bundle``
     refuse it: read with PyYAML's last-wins, a second ``accessPolicy`` would be
     the one exported while every other command refused the file. The error is a
-    :class:`FanoutError` naming the line.
+    :class:`FanoutError` naming the line. A contract this Forge does not know is
+    refused as every command that acts refuses it.
     """
+    from fluid_build._contract_loader import refuse_unknown_contract
     from fluid_build.loader import compose_contract
 
     try:
@@ -547,6 +549,7 @@ def _load_contract(contract_path: Path) -> Dict[str, Any]:
         raise FanoutError(
             f"contract at {contract_path} did not parse as a mapping: it is empty", key=None
         )
+    refuse_unknown_contract(document)
     return document
 
 
