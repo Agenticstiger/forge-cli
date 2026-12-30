@@ -27,12 +27,21 @@ by ``repro/baseline/run_baseline.sh`` outside pytest.
 
 A test marked ``xfail(strict=True)`` pins the spec where the code disagrees;
 it turns into a failure the day the code is fixed, so the marker gets removed.
+
+The same run is made against the last release (``LAST_RELEASE_TAG``), for every
+contract that names FLUID 0.7.1 to 0.7.6: the examples and templates and those of
+``tests/fragments/release_contracts.py``, through validate, plan, bundle, the
+exports and ``fluid generate iac``. Such a contract gives the same bytes. A
+difference wanted on purpose stands in ``_WANTED_SINCE_LAST_RELEASE`` with its
+reason and its pull request, and an entry that no longer differs fails. After
+each release, raise ``LAST_RELEASE_TAG`` to it and empty the list.
 """
 
 from __future__ import annotations
 
 import ast
 import builtins
+import collections
 import difflib
 import inspect
 import io
@@ -50,9 +59,12 @@ import pytest
 import yaml
 
 from fluid_build import contract_refs, loader
+from tests.fragments import release_contracts
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TAG = "v0.24.0"
+#: The newest release. ci.yml reads this line to fetch the tag, so keep its shape.
+LAST_RELEASE_TAG = "v0.56.0"
 
 
 # ── fixtures ────────────────────────────────────────────────────────────
@@ -81,36 +93,27 @@ def _clear_registries() -> None:
     contract_refs._NOTED_REF_WARNINGS.clear()  # the resolver's registry: not a loader attribute
 
 
-@pytest.fixture(scope="session")
-def release_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """The ``fluid_build`` package of v0.24.0, extracted from git into a temp directory."""
+def _release_package(tag: str, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The ``fluid_build`` package of ``tag``, extracted from git into a temp directory."""
     git = shutil.which("git")
     if git is None:
-        pytest.skip("git is not installed, so v0.24.0 cannot be extracted")
+        pytest.skip(f"git is not installed, so {tag} cannot be extracted")
     probe = subprocess.run(
-        [
-            git,
-            "-C",
-            str(REPO_ROOT),
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            f"{RELEASE_TAG}^{{commit}}",
-        ],
+        [git, "-C", str(REPO_ROOT), "rev-parse", "--verify", "--quiet", f"{tag}^{{commit}}"],
         capture_output=True,
         text=True,
     )
     if probe.returncode != 0:
-        missing = f"{RELEASE_TAG} is not in this checkout's history (a shallow clone?)"
+        missing = f"{tag} is not in this checkout's history (a shallow clone?)"
         if os.environ.get("FLUID_COMPAT_GATE_REQUIRED") == "1":
             pytest.fail(f"{missing}; fetch the tag, the gate is required here", pytrace=False)
         pytest.skip(missing)
     archive = subprocess.run(
-        [git, "-C", str(REPO_ROOT), "archive", "--format=tar", RELEASE_TAG, "fluid_build"],
+        [git, "-C", str(REPO_ROOT), "archive", "--format=tar", tag, "fluid_build"],
         capture_output=True,
         check=True,
     )
-    dest = tmp_path_factory.mktemp("release_v0_24_0")
+    dest = tmp_path_factory.mktemp(f"release_{tag.replace('.', '_')}")
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         try:
             tar.extractall(dest, filter="data")
@@ -118,6 +121,18 @@ def release_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
             tar.extractall(dest)  # nosec B202 - a git archive of this repository
     assert (dest / "fluid_build" / "loader.py").is_file()
     return dest
+
+
+@pytest.fixture(scope="session")
+def release_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The ``fluid_build`` package of v0.24.0."""
+    return _release_package(RELEASE_TAG, tmp_path_factory)
+
+
+@pytest.fixture(scope="session")
+def last_release_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The ``fluid_build`` package of the last release."""
+    return _release_package(LAST_RELEASE_TAG, tmp_path_factory)
 
 
 # ── the differential run ────────────────────────────────────────────────
@@ -168,14 +183,16 @@ def run_job(argv, cwd):
     }
 
 
-def drive(jobs_file, results_file):
+def drive(jobs_file, results_file, as_v0_24_0):
     import fluid_build
 
-    # Added after v0.24.0 on purpose, and pinned on their own by
+    # For the comparison with v0.24.0 only. Added after it on purpose, and pinned on their own by
     # tests/cli/test_validate_issues.py: the authoring lint's warnings and the
     # issues[] list of validate --format json. Off on this side, so everything
     # else must still read as v0.24.0's did. v0.24.0 has neither module.
     try:
+        if not as_v0_24_0:
+            raise ImportError
         import fluid_build._validation_issues as issues
         import fluid_build.cli._authoring_lint as lint
     except ImportError:
@@ -193,7 +210,7 @@ def drive(jobs_file, results_file):
     json.dump(results, open(results_file, "w"))
 
 
-drive(sys.argv[1], sys.argv[2])
+drive(sys.argv[1], sys.argv[2], sys.argv[3:] == ["--as-v0.24.0"])
 """
 
 #: name -> (the file the command writes, argv with ``{c}`` the contract and ``{o}`` the out dir)
@@ -399,9 +416,8 @@ def _has_ref_key(node: Any) -> bool:
     return False
 
 
-def _corpus(source_root: Path) -> List[Path]:
-    """Every contract under ``examples/`` and ``templates/`` with no ``$ref``, sorted."""
-    found: List[Path] = []
+def _contract_files(source_root: Path) -> Iterator[Tuple[Path, Dict[str, Any]]]:
+    """Every contract under ``examples/`` and ``templates/``, sorted, with its document."""
     for top in ("examples", "templates"):
         for path in sorted((source_root / top).rglob("*")):
             if path.suffix not in (".yaml", ".yml", ".json") or not path.is_file():
@@ -410,9 +426,13 @@ def _corpus(source_root: Path) -> List[Path]:
                 doc = yaml.safe_load(path.read_text(encoding="utf-8"))
             except Exception:  # noqa: BLE001 - a template with placeholders is not a contract
                 continue
-            if isinstance(doc, dict) and "fluidVersion" in doc and not _has_ref_key(doc):
-                found.append(path)
-    return found
+            if isinstance(doc, dict) and "fluidVersion" in doc:
+                yield path, doc
+
+
+def _corpus(source_root: Path) -> List[Path]:
+    """Every contract under ``examples/`` and ``templates/`` with no ``$ref``, sorted."""
+    return [path for path, doc in _contract_files(source_root) if not _has_ref_key(doc)]
 
 
 def _opened_after(release_tree: Path, contract: Path) -> bool:
@@ -443,6 +463,8 @@ class Side:
         text = re.sub(r'("validation_time": )[0-9.eE+-]+', r"\1<SECONDS>", text)
         text = re.sub(r'("generated_at": )[0-9.eE+-]+', r"\1<TS>", text)
         text = re.sub(r'("time": ")\d{4}-\d{2}-\d{2}[T ][0-9:,.]+Z?(")', r"\1<TIME>\2", text)
+        # the planners' events, printed as Python writes a dict
+        text = re.sub(r"('timestamp': ')\d{4}-\d{2}-\d{2}T[0-9:.]+Z(')", r"\1<TIME>\2", text)
         return re.sub(r"completed in [0-9.]+s", "completed in <SECONDS>s", text)
 
     def job(self, name: str) -> Dict[str, Any]:
@@ -464,8 +486,8 @@ class Differential(NamedTuple):
     corpus: List[str]  # relative paths, index = the job prefix
 
 
-def _diff(a: str, b: str, limit: int = 12) -> str:
-    lines = list(difflib.unified_diff(a.splitlines(), b.splitlines(), "v0.24.0", "checkout", n=1))
+def _diff(a: str, b: str, limit: int = 12, release: str = RELEASE_TAG) -> str:
+    lines = list(difflib.unified_diff(a.splitlines(), b.splitlines(), release, "checkout", n=1))
     return "\n".join(lines[:limit]) or "(whitespace only)"
 
 
@@ -1376,12 +1398,18 @@ def _placeholder_values(root: Path) -> Dict[str, str]:
 
 
 def _run_side(
-    tag: str, tree: Path, base: Path, jobs: List[Dict[str, Any]], variables: Dict[str, str]
+    tree: Path,
+    base: Path,
+    jobs: List[Dict[str, Any]],
+    variables: Dict[str, str],
+    *,
+    as_v0_24_0: bool,
+    without: Tuple[str, ...] = (),
 ) -> "subprocess.Popen[str]":
     (base / "home").mkdir(exist_ok=True)
     (base / "driver.py").write_text(_DRIVER, encoding="utf-8")
     (base / "jobs.json").write_text(json.dumps(jobs), encoding="utf-8")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("FLUID_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("FLUID_", *without))}
     env.pop("PYTHON_DOTENV_DISABLED", None)
     env.update(variables)
     env.update(
@@ -1400,6 +1428,7 @@ def _run_side(
             str(base / "driver.py"),
             str(base / "jobs.json"),
             str(base / "results.json"),
+            *(["--as-v0.24.0"] if as_v0_24_0 else []),
         ],
         cwd=str(base),
         env=env,
@@ -1439,9 +1468,21 @@ def differential(release_tree: Path, tmp_path_factory: pytest.TempPathFactory) -
     for tag, tree in (("old", release_tree), ("new", REPO_ROOT)):
         bases[tag] = work / tag
         bases[tag].mkdir()
-        processes[tag] = _run_side(
-            tag, tree, bases[tag], _job_list(bases[tag], corpus, custom), variables
-        )
+        jobs = _job_list(bases[tag], corpus, custom)
+        processes[tag] = _run_side(tree, bases[tag], jobs, variables, as_v0_24_0=True)
+    sides = _sides(processes, bases)
+    assert sides["old"].loaded_from.is_relative_to(release_tree), sides["old"].loaded_from
+    assert sides["new"].loaded_from.is_relative_to(REPO_ROOT), sides["new"].loaded_from
+    assert _tree_state(corpus_root) == before, "a command wrote into the shared corpus"
+    return Differential(
+        sides["old"], sides["new"], [str(p.relative_to(corpus_root)) for p in corpus]
+    )
+
+
+def _sides(
+    processes: Dict[str, "subprocess.Popen[str]"], bases: Dict[str, Path]
+) -> Dict[str, Side]:
+    """The results of the drivers, once each has finished."""
     sides: Dict[str, Side] = {}
     for tag, process in processes.items():
         try:
@@ -1453,12 +1494,7 @@ def differential(release_tree: Path, tmp_path_factory: pytest.TempPathFactory) -
         if process.returncode != 0 or not (base / "results.json").is_file():
             pytest.fail(f"the {tag} driver failed ({process.returncode}):\n{stderr[-3000:]}")
         sides[tag] = Side(tag, base, json.loads((base / "results.json").read_text("utf-8")))
-    assert sides["old"].loaded_from.is_relative_to(release_tree), sides["old"].loaded_from
-    assert sides["new"].loaded_from.is_relative_to(REPO_ROOT), sides["new"].loaded_from
-    assert _tree_state(corpus_root) == before, "a command wrote into the shared corpus"
-    return Differential(
-        sides["old"], sides["new"], [str(p.relative_to(corpus_root)) for p in corpus]
-    )
+    return sides
 
 
 def _tree_state(root: Path) -> Dict[str, Tuple[int, int]]:
@@ -2186,3 +2222,304 @@ def test_m10_every_registered_difference_names_a_pinned_intentional_change() -> 
     for regs in _REGISTERED_DIFFERENCES.values():
         for reg in regs:
             assert reg.change in _INTENTIONAL_CHANGES, reg.change
+
+
+# ── since the last release ──────────────────────────────────────────────
+
+
+class _Wanted(NamedTuple):
+    pr: int  # the pull request that made the change
+    reason: str
+    contract: str  # as the comparison lists it: a path, or made/<cloud>-<form>-<version>
+    command: str  # a key of _RELEASE_COMMANDS
+    output: str  # "rc", "exc", "stdout", "stderr", or a file the command wrote
+    old: str  # exactly what the last release wrote there; "" when it wrote nothing
+    new: str  # what this tree writes instead
+    count: int = 1  # how many times the last release wrote ``old``
+
+
+#: Every difference from LAST_RELEASE_TAG that was wanted. Nothing is masked: what the last
+#: release wrote is rewritten by exactly these replacements and then compared byte for byte.
+_WANTED_SINCE_LAST_RELEASE: Tuple[_Wanted, ...] = ()
+
+#: name -> argv, with ``{c}`` the contract and ``{o}`` the job's own output folder.
+_RELEASE_COMMANDS: Dict[str, List[str]] = {
+    "validate": ["validate", "{c}", "--offline", "--format", "json"],
+    "validate-text": ["validate", "{c}", "--offline"],
+    "plan": ["plan", "{c}", "--out", "{o}/plan.json"],
+    "bundle": ["bundle", "{c}", "--out", "{o}/bundle.yaml"],
+    "odcs": ["generate", "standard", "{c}", "--format", "odcs", "--out", "{o}/odcs.yaml"],
+    "odcs32": ["generate", "standard", "{c}", "--format", "odcs", "--odcs-version", "3.2.0"]
+    + ["--out", "{o}/odcs.yaml"],
+    "odps": ["generate", "standard", "{c}", "--format", "odps", "--out", "{o}/odps.yaml"],
+    "odps41": ["generate", "standard", "{c}", "--format", "odps-v4.1"]
+    + ["--out", "{o}/odps-v4.1.json"],
+    "odps43": ["odps", "export", "{c}", "--spec", "odps-4.3-draft", "--out", "{o}/odps-4.3.yaml"],
+    "iac": ["generate", "iac", "{c}", "--out", "{o}"],
+}
+#: The commands run again with ``--env prod`` for a contract that has that overlay.
+_RELEASE_ENV_COMMANDS = ("validate", "plan", "bundle", "odcs", "iac")
+
+#: Variables that would let the two trees reach, or read, an account of whoever runs this.
+_CLOUD_ENV_PREFIXES = (
+    "ARM_",
+    "AWS_",
+    "AZURE_",
+    "CLOUDSDK_",
+    "CONFLUENT_",
+    "DATABRICKS_",
+    "GCLOUD_",
+    "GOOGLE_",
+    "KAFKA_",
+    "SCHEMA_REGISTRY_",
+    "SNOWFLAKE_",
+    "TF_",
+)
+#: What ``generate iac`` needs from the environment, the same for both trees; the addresses
+#: lead nowhere (port 9 of this machine).
+_CLOUD_ENV = {
+    "AWS_CONFIG_FILE": os.devnull,
+    "AWS_EC2_METADATA_DISABLED": "true",
+    "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+    "DATABRICKS_HOST": "https://127.0.0.1:9",
+    "DATABRICKS_WAREHOUSE_ID": "compat-warehouse",
+    "KAFKA_BOOTSTRAP_SERVERS": "127.0.0.1:9",
+}
+
+#: One output of one command on one contract.
+_Output = Tuple[str, str, str]  # (contract, command, output)
+
+
+def _as_wanted(before: Optional[str], entries: Sequence[_Wanted]) -> Tuple[Optional[str], str]:
+    """What the last release wrote with the listed replacements made, and what is wrong with
+    the first entry that does not fit it."""
+    for entry in entries:
+        found = (1 if not before else 0) if entry.old == "" else (before or "").count(entry.old)
+        if found != entry.count:
+            return before, (
+                f"#{entry.pr} ({entry.reason}) expects {entry.count} of {entry.old!r} in what "
+                f"{LAST_RELEASE_TAG} wrote, found {found}: update or remove the entry"
+            )
+        before = entry.new if entry.old == "" else (before or "").replace(entry.old, entry.new)
+    return before, ""
+
+
+def _release_difference(
+    before: Optional[str], after: Optional[str], entries: Sequence[_Wanted]
+) -> str:
+    """What is wrong about one output; "" when it is as the list says it should be. An
+    output one side lacks, such as a file it did not write, is a difference."""
+    what = ", ".join(f"#{e.pr} ({e.reason})" for e in entries)
+    if entries and before == after:
+        return f"{what} is on the list, but no longer differs: remove the entry"
+    wanted, problem = _as_wanted(before, entries)
+    if problem or wanted == after:
+        return problem
+    a = "<not written>" if wanted is None else wanted
+    b = "<not written>" if after is None else after
+    asked = f" after {what}" if entries else ""
+    return f"differs{asked}\n{_diff(a, b, release=LAST_RELEASE_TAG)}"
+
+
+def _release_differences(
+    old: Dict[_Output, str], new: Dict[_Output, str], wanted: Sequence[_Wanted]
+) -> Dict[_Output, str]:
+    """The outputs with something wrong: a difference nothing on the list asks for, or an
+    entry of the list that does not (or no longer does) describe one."""
+    entries: Dict[_Output, List[_Wanted]] = {}
+    for entry in wanted:
+        entries.setdefault((entry.contract, entry.command, entry.output), []).append(entry)
+    found = {
+        key: _release_difference(old.get(key), new.get(key), entries.get(key, []))
+        for key in sorted(set(old) | set(new) | set(entries))
+    }
+    return {key: why for key, why in found.items() if why}
+
+
+def _contracts_naming_a_release(root: Path) -> List[Path]:
+    """Every contract under ``examples/`` and ``templates/`` that names 0.7.1 to 0.7.6."""
+    return [
+        path
+        for path, doc in _contract_files(root)
+        if doc["fluidVersion"] in release_contracts.VERSIONS
+    ]
+
+
+class SinceRelease(NamedTuple):
+    old: Dict[_Output, str]
+    new: Dict[_Output, str]
+    contracts: List[str]
+
+
+def _outputs(side: Side, jobs: Dict[str, Tuple[str, str, Path]]) -> Dict[_Output, str]:
+    """Exit code, streams and every file each job wrote, masked."""
+    found: Dict[_Output, str] = {}
+    for job, (contract, command, out_dir) in jobs.items():
+        result = side.job(job)
+        for name in ("rc", "exc", "stdout", "stderr"):
+            found[contract, command, name] = str(result[name])
+        for path in sorted(out_dir.rglob("*")):
+            if path.is_file():
+                text = path.read_bytes().decode("utf-8", "surrogateescape")
+                found[contract, command, path.relative_to(out_dir).as_posix()] = side.mask(text)
+    return found
+
+
+@pytest.fixture(scope="module")
+def since_release(
+    last_release_tree: Path, tmp_path_factory: pytest.TempPathFactory
+) -> SinceRelease:
+    """Every contract that names a released 0.7, through the last release and this checkout,
+    both reading the same files."""
+    work = tmp_path_factory.mktemp("since_release")
+    corpus_root = work / "corpus"
+    shutil.copytree(REPO_ROOT / "examples", corpus_root / "examples")
+    shutil.copytree(REPO_ROOT / "fluid_build" / "templates", corpus_root / "templates")
+    contracts = {
+        path.relative_to(corpus_root).as_posix(): path
+        for path in _contracts_naming_a_release(corpus_root)
+    }
+    assert len(contracts) >= 40, f"the corpus shrank to {len(contracts)} contracts"
+    for name, files in release_contracts.made_contracts().items():
+        for relative, text in files.items():
+            target = corpus_root / name / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        contracts[name] = corpus_root / name / next(iter(files))
+    before = _tree_state(corpus_root)
+    variables = {**_placeholder_values(corpus_root), **_CLOUD_ENV}
+
+    processes: Dict[str, "subprocess.Popen[str]"] = {}
+    bases: Dict[str, Path] = {}
+    listed: Dict[str, Dict[str, Tuple[str, str, Path]]] = {}
+    for tag, tree in (("old", last_release_tree), ("new", REPO_ROOT)):
+        bases[tag] = work / tag
+        jobs: List[Dict[str, Any]] = []
+        listed[tag] = {}
+        for index, (name, contract) in enumerate(contracts.items()):
+            runs = [(command, argv) for command, argv in _RELEASE_COMMANDS.items()]
+            if (contract.parent / "overlays" / "prod.yaml").is_file():
+                runs += [
+                    (f"{command}-prod", [*_RELEASE_COMMANDS[command], "--env", "prod"])
+                    for command in _RELEASE_ENV_COMMANDS
+                ]
+            for command, argv in runs:
+                job = f"{index:03d}.{command}"
+                out_dir = bases[tag] / "out" / job
+                out_dir.mkdir(parents=True, exist_ok=True)
+                jobs.append(
+                    {
+                        "name": job,
+                        "cwd": str(bases[tag]),
+                        "argv": [a.format(c=str(contract), o=str(out_dir)) for a in argv],
+                    }
+                )
+                listed[tag][job] = (name, command, out_dir)
+        processes[tag] = _run_side(
+            tree, bases[tag], jobs, variables, as_v0_24_0=False, without=_CLOUD_ENV_PREFIXES
+        )
+    sides = _sides(processes, bases)
+    assert sides["old"].loaded_from.is_relative_to(last_release_tree), sides["old"].loaded_from
+    assert sides["new"].loaded_from.is_relative_to(REPO_ROOT), sides["new"].loaded_from
+    assert _tree_state(corpus_root) == before, "a command wrote into the shared corpus"
+    return SinceRelease(
+        _outputs(sides["old"], listed["old"]),
+        _outputs(sides["new"], listed["new"]),
+        list(contracts),
+    )
+
+
+_ALL_RELEASE_COMMANDS = (
+    *_RELEASE_COMMANDS,
+    *(f"{command}-prod" for command in _RELEASE_ENV_COMMANDS),
+)
+
+
+class TestSinceTheLastRelease:
+    """A contract that names FLUID 0.7.1 to 0.7.6 gives the bytes the last release gave."""
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("command", _ALL_RELEASE_COMMANDS)
+    def test_the_bytes_are_those_of_the_last_release(
+        self, since_release: SinceRelease, command: str
+    ) -> None:
+        old = {k: v for k, v in since_release.old.items() if k[1] == command}
+        new = {k: v for k, v in since_release.new.items() if k[1] == command}
+        assert old and new, f"`{command}` ran on no contract"
+        wanted = [e for e in _WANTED_SINCE_LAST_RELEASE if e.command == command]
+
+        problems = _release_differences(old, new, wanted)
+
+        shown = [f"[{c}] {command} {o}: {why}" for (c, _, o), why in problems.items()]
+        assert not shown, (
+            f"{len(shown)} difference(s) from {LAST_RELEASE_TAG}. A contract that names FLUID "
+            "0.7.1 to 0.7.6 gives the same bytes; a change wanted on purpose is listed in "
+            "_WANTED_SINCE_LAST_RELEASE.\n" + "\n\n".join(shown[:6])
+        )
+
+    @pytest.mark.slow
+    @pytest.mark.parametrize("cloud", sorted(release_contracts.CLOUDS))
+    def test_every_cloud_wrote_its_files_for_every_version(
+        self, since_release: SinceRelease, cloud: str
+    ) -> None:
+        """Else two refusals of the same words would pass as two equal outputs."""
+        versions = [v for v in release_contracts.VERSIONS if v >= release_contracts.CLOUDS[cloud]]
+        for version in versions:
+            for form in ("plain", "governed"):
+                name = release_contracts.name_of(cloud, form, version)
+                for side in (since_release.old, since_release.new):
+                    assert side[name, "iac", "rc"] == "0", side[name, "iac", "stderr"]
+                    assert '"resource"' in side[name, "iac", "main.tf.json"], name
+
+    @pytest.mark.slow
+    def test_most_contracts_ran_each_command(self, since_release: SinceRelease) -> None:
+        succeeded = collections.Counter(
+            command
+            for (_, command, output), rc in since_release.new.items()
+            if output == "rc" and rc == "0"
+        )
+        for command in _ALL_RELEASE_COMMANDS:
+            assert succeeded[command] >= 30, f"`{command}` succeeded on {succeeded[command]} only"
+
+    @pytest.mark.slow
+    def test_every_entry_of_the_list_is_about_a_compared_contract(
+        self, since_release: SinceRelease
+    ) -> None:
+        for entry in _WANTED_SINCE_LAST_RELEASE:
+            assert entry.contract in since_release.contracts, entry
+            assert entry.command in _ALL_RELEASE_COMMANDS, entry
+
+    def test_the_list_holds_a_reason_and_a_pull_request_for_each_entry(self) -> None:
+        for entry in _WANTED_SINCE_LAST_RELEASE:
+            assert entry.pr > 0 and entry.reason.strip() and entry.count > 0, entry
+
+    def test_an_unlisted_difference_fails(self) -> None:
+        key = ("a.yaml", "plan", "plan.json")
+        assert _release_differences({key: "x"}, {key: "x"}, []) == {}
+        assert "differs" in _release_differences({key: "x"}, {key: "y"}, [])[key]
+        for old, new in (({key: ""}, {}), ({}, {key: ""})):
+            assert "<not written>" in _release_differences(old, new, [])[key]
+
+    def test_a_listed_difference_passes_only_exactly_as_listed(self) -> None:
+        key = ("a.yaml", "plan", "stdout")
+        entry = _Wanted(1, "the banner names the shop", *key, old="Plan", new="Shop plan")
+        assert _release_differences({key: "a Plan\n"}, {key: "a Shop plan\n"}, [entry]) == {}
+        # Another change in the same output is not covered by the entry.
+        assert (
+            "after #1"
+            in _release_differences({key: "a Plan\n"}, {key: "a Shop plan!\n"}, [entry])[key]
+        )
+        # The last release wrote it twice, not once.
+        assert (
+            "found 2"
+            in _release_differences({key: "Plan Plan"}, {key: "Shop plan Shop plan"}, [entry])[key]
+        )
+        # A file only this tree writes.
+        added = _Wanted(2, "a lock file is written", *key, old="", new="lock")
+        assert _release_differences({}, {key: "lock"}, [added]) == {}
+
+    def test_an_entry_that_no_longer_differs_fails(self) -> None:
+        key = ("a.yaml", "plan", "stdout")
+        entry = _Wanted(1, "the banner names the shop", *key, old="Plan", new="Shop plan")
+        for old, new in (({key: "Plan"}, {key: "Plan"}), ({}, {})):
+            assert "no longer differs" in _release_differences(old, new, [entry])[key]
