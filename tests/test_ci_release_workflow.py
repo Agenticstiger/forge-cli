@@ -1095,9 +1095,11 @@ def test_the_pushed_image_is_checked_after_the_push_and_before_it_is_signed() ->
 def test_the_image_attestation_signs_the_digest_the_docker_job_pushed() -> None:
     docker = _jobs()["docker"]
     assert docker["outputs"]["digest"] == "${{ steps.push.outputs.digest }}"
-    (step,) = [s for s in _steps("attest-image") if "attest-build-provenance" in s.get("uses", "")]
-    assert step["with"]["subject-digest"] == "${{ needs.docker.outputs.digest }}"
-    assert step["with"]["push-to-registry"] is True
+    tries = [s for s in _steps("attest-image") if "attest-build-provenance" in s.get("uses", "")]
+    assert len(tries) == 3
+    for step in tries:
+        assert step["with"]["subject-digest"] == "${{ needs.docker.outputs.digest }}"
+        assert step["with"]["push-to-registry"] is True
 
 
 # --------------------------------------------------------------------------
@@ -1128,6 +1130,8 @@ def _step_runs(job: str, step: dict, *, dry: bool) -> bool:
     def lookup(path: str) -> object:
         if path in ("needs.quality-gate.outputs.publish", "steps.meta.outputs.publish"):
             return "false" if dry else "true"
+        if path.startswith("steps.") and path.endswith(".outcome"):
+            return "success"  # nothing fails, so no second try (test_ci_release_retry.py)
         raise AssertionError(f"{job}: step condition reads unmodelled `{path}`")
 
     fns = {"success": lambda: True, "always": lambda: True}
@@ -1157,7 +1161,9 @@ def test_a_dry_run_uploads_signs_pushes_and_announces_nothing(path: str) -> None
         # Not vacuous: the dry run reaches docker, whose login and push it skips.
         assert ran["docker"] == "success" and [n for n, _ in steps] == ["docker", "docker"]
     else:
-        assert len(running) == len(steps) > 0, running
+        # A signing or an upload that passes runs once: its two further tries do not.
+        further = [s for _, s in steps if ".outcome == 'failure'" in str(s.get("if", ""))]
+        assert len(running) == len(steps) - len(further) > 0, running
 
 
 def test_no_job_in_a_dry_run_holds_a_signing_token() -> None:
