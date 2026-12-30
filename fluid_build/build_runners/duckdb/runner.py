@@ -2867,7 +2867,7 @@ def _rejected_rows(con: Any, bad_sel: str, stream: str) -> Tuple[List[Any], List
     """The rows of ``bad_sel``, those the gates reject, and their column names."""
     # The query first: what is wrong with it, such as a gate that does not fit its column, is
     # said in DuckDB's own words, as the write of the table says it. Only the fetch hides them.
-    con.execute(f"DESCRIBE SELECT * FROM ({bad_sel})")  # nosec B608
+    con.execute(f"DESCRIBE SELECT * FROM ({bad_sel})").fetchall()  # nosec B608
     try:
         rows = con.execute(bad_sel).fetchall()
         return rows, [d[0] for d in con.description]
