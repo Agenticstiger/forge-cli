@@ -116,6 +116,9 @@ Examples:
 
   # One fragment on its own, as the expose it stands for
   fluid validate --fragment expose fragments/exposes/orders.yaml
+
+  # Only the rules of the FLUID specification, none of forge-cli's own
+  fluid validate contract.fluid.yaml --spec-only
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -146,6 +149,15 @@ Examples:
 
     # Validation options
     p.add_argument("--strict", action="store_true", default=False, help="Treat warnings as errors")
+    p.add_argument(
+        "--spec-only",
+        action="store_true",
+        default=False,
+        help=(
+            "Check only the rules of FLUID: the contract against the schema of the version it "
+            "names, with no rule of forge-cli's own and no network. --strict changes nothing"
+        ),
+    )
     p.add_argument(
         "--offline",
         action="store_true",
@@ -248,6 +260,9 @@ Examples:
 def run(args, logger: logging.Logger) -> int:
     """Enhanced validation command with comprehensive schema management."""
     start_time = time.time()
+    # --spec-only: the specification has no warning, so --strict has nothing to fail on.
+    if _spec_only(args):
+        args.strict = False
 
     try:
         # Log operation start
@@ -339,8 +354,12 @@ def run(args, logger: logging.Logger) -> int:
 
         contract_lower = str(contract_path).lower()
         if contract_lower.endswith(".tgz") or contract_lower.endswith(".tar.gz"):
+            _refuse_spec_only_bundle(args)
             _refuse_diagnostics_scope(args, "a .tgz bundle")
             return _run_bundle_validation(contract_path, args, schema_manager, logger, start_time)
+
+        if _spec_only(args):
+            return _run_spec_only(args, schema_manager, logger)
 
         # Load contract with overlay
         try:
@@ -515,6 +534,96 @@ def _check_contract(
     return target_version, result
 
 
+def _spec_only(args: Any) -> bool:
+    return getattr(args, "spec_only", False) is True
+
+
+#: What the summary of a --spec-only run calls what it validated.
+_SPEC_ONLY_SUBJECT = "FLUID contract, only the rules of FLUID checked"
+
+
+def _refuse_spec_only_bundle(args: Any) -> None:
+    """A bundle's validation is its manifest and Forge's own checks of its contract."""
+    if _spec_only(args):
+        raise CLIError(
+            1,
+            "validate_spec_only_scope",
+            {
+                "error": (
+                    "--spec-only checks a contract file, not a .tgz bundle: run it on the "
+                    "contract the bundle was made from"
+                )
+            },
+        )
+
+
+def _refuse_unknown_spec_version(version: str) -> None:
+    """Refuse a version whose schema this package does not ship, in the words of ``fluid
+    plan``, before anything looks for it in the cache or on the network."""
+    from fluid_build._contract_loader import refuse_unknown_contract
+    from fluid_build._schema_versions import is_known
+
+    if not is_known(version):
+        # Only the version: what else a contract may hold is the schema's to say.
+        refuse_unknown_contract({"fluidVersion": version})
+        # A version before 0.4, which plan reports as a schema it does not have.
+        message = f"Schema not available for version {version}"
+        raise CLIError(1, "schema_not_available", {"message": message})
+
+
+def _spec_only_result(
+    contract: Any,
+    args: Any,
+    schema_manager: FluidSchemaManager,
+    logger: logging.Logger,
+    locate: Optional[Callable[..., Optional[str]]] = None,
+) -> ValidationResult:
+    """``--spec-only``: ``contract`` against the schema of the version it names, and nothing
+    else. No check of the whole contract, lint, plugin, file beside it or variable."""
+    from fluid_build.schema_manager import SchemaVersion, ValidationResult
+
+    start = time.time()
+    _reject_pre_07_contract(contract)
+    result = ValidationResult(is_valid=True, subject=_SPEC_ONLY_SUBJECT)
+    version = str(args.schema_version or contract.get("fluidVersion") or "").strip()
+    if not version:
+        result.add_error(
+            "No fluidVersion specified in contract",
+            event="contract_schema_required",
+            pointer="/fluidVersion",
+        )
+        return result
+    _refuse_unknown_spec_version(version)
+    result.schema_version = SchemaVersion.parse(version)
+    try:
+        _validate_version_constraints(result.schema_version, args, logger)
+    except CLIError as exc:  # this run ends with 0 or 1
+        raise CLIError(1, exc.event, exc.context)
+    schema = schema_manager.get_schema(result.schema_version, offline_only=True)
+    schema_manager._validate_with_jsonschema(contract, schema, result, locate)
+    result.validation_time = time.time() - start
+    return result
+
+
+def _run_spec_only(args: Any, schema_manager: FluidSchemaManager, logger: logging.Logger) -> int:
+    """``fluid validate --spec-only`` of one contract file."""
+    try:
+        contract, overlay_warnings, locate, origins = _load_with_overlay_warnings(
+            args.contract, getattr(args, "env", None), logger, as_written=True
+        )
+    except Exception as e:
+        raise CLIError(1, "contract_load_failed", {"error": str(e)})
+    result = _spec_only_result(contract, args, schema_manager, logger, locate)
+    # An --env that names nothing is the user's slip, not a rule: said, and no failure.
+    _add_overlay_warnings(result, contract, overlay_warnings)
+    if args.show_schema:
+        _show_schema_info(result.schema_version, schema_manager, args, logger)
+    _print_quiet_overlay_warnings(args, overlay_warnings)
+    return _output_results(
+        result, args, logger, diagnostics=(contract, origins, contract.get("id"))
+    )
+
+
 def _checked_report_path(path: str, contract: Any = None) -> str:
     """The ``--report`` target, as a path this command may write: never ``contract``, the file
     the run reads, nor another contract that is there."""
@@ -534,7 +643,12 @@ def _checked_report_path(path: str, contract: Any = None) -> str:
 
 
 def _load_with_overlay_warnings(
-    contract_path: str, env: Optional[str], logger: logging.Logger, *, acts: bool = True
+    contract_path: str,
+    env: Optional[str],
+    logger: logging.Logger,
+    *,
+    acts: bool = True,
+    as_written: bool = False,
 ) -> tuple[dict, list[str], Optional[Callable[..., Optional[str]]], Any]:
     """Load a contract with its ``--env`` overlay, the overlay warnings to report,
     and where each part of it was written.
@@ -548,11 +662,18 @@ def _load_with_overlay_warnings(
     origins, so an error in a fragment or the overlay names that file and line;
     the last value is those origins themselves (``None`` when none were recorded),
     which ``--diagnostics`` reads for the line and column of every finding.
+
+    ``as_written`` composes the files and nothing more: none of the rewrites of
+    :func:`load_contract_with_overlay` (value aliases, the legacy ``build:``), which would
+    let ``--spec-only`` pass a value the schema refuses.
     """
-    from fluid_build.loader import collect_origins, collect_overlay_warnings
+    from fluid_build.loader import collect_origins, collect_overlay_warnings, load_with_overlay
 
     with collect_overlay_warnings() as overlay_warnings, collect_origins() as origins:
-        contract = load_contract_with_overlay(contract_path, env, logger, acts=acts)
+        if as_written:
+            contract = load_with_overlay(contract_path, env, logger)
+        else:
+            contract = load_contract_with_overlay(contract_path, env, logger, acts=acts)
     last = origins[-1] if origins else None
     locate = last.describe if last is not None else None
     return contract, [warning.message for warning in overlay_warnings], locate, last
@@ -705,6 +826,8 @@ def _run_fragment_validation(
     # The fragment is composed before a schema version is asked for: what is wrong with the file
     # itself (it cannot be read, its refs escape the root) is reported first.
     version = _fragment_schema_version(args.schema_version, fragment, contract)
+    if _spec_only(args):
+        _refuse_unknown_spec_version(version)
     schema_version = _parse_version(SchemaVersion.parse, version, "invalid_schema_version")
     schema = schema_manager.get_schema(schema_version, offline_only=True)
     if not schema:
@@ -729,9 +852,10 @@ def _run_fragment_validation(
             shown = str(found[0])
         return f"{shown}:{found[1]}" if found[1] else shown
 
-    result = ValidationResult(
-        is_valid=True, schema_version=schema_version, subject=f"{kind} fragment"
-    )
+    subject = f"{kind} fragment"
+    if _spec_only(args):
+        subject += ", only the rules of FLUID checked"
+    result = ValidationResult(is_valid=True, schema_version=schema_version, subject=subject)
     wrapper = {"$schema": schema.get("$schema"), "$defs": defs, "$ref": pointer}
     if not schema_manager._validate_with_jsonschema(document, wrapper, result, locate):
         result.is_valid = False
@@ -4943,6 +5067,8 @@ def _try_workspace_validate(
             f"\nValidating {len(products)} product{'s' if len(products) != 1 else ''} "
             f"in workspace '{ws_name}'...\n"
         )
+        if _spec_only(args):
+            cprint("Only the rules of FLUID are checked.\n")
 
     results: list[ValidationResult] = []
     documents: list[Dict[str, Any]] = []
@@ -5011,8 +5137,16 @@ def _check_workspace_product(
     product_args.contract = str(product.contract_path)
     try:
         contract, overlay_warnings, locate, _ = _load_with_overlay_warnings(
-            product_args.contract, getattr(args, "env", None), logger, acts=False
+            product_args.contract,
+            getattr(args, "env", None),
+            logger,
+            acts=False,
+            as_written=_spec_only(args),
         )
+        if _spec_only(args):
+            result = _spec_only_result(contract, product_args, schema_manager, logger, locate)
+            _add_overlay_warnings(result, contract, overlay_warnings)
+            return result
         return _check_contract(
             contract, overlay_warnings, locate, product_args, schema_manager, logger
         )[1]

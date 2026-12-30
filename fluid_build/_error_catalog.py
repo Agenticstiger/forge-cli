@@ -383,6 +383,10 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ["Give --report a file of its own, such as runtime/validate-report.json"],
         "validate",
     ),
+    "validate_spec_only_scope": (
+        ["Name the contract file: fluid validate <contract.fluid.yaml> --spec-only"],
+        "validate",
+    ),
     "validate_show_schema_scope": (
         ["Name one contract: fluid validate <contract.fluid.yaml> --show-schema"],
         "validate",
