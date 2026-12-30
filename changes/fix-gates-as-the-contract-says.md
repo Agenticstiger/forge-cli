@@ -15,10 +15,9 @@
   `onError: best_effort`: the failing records are then dropped, and the run says how many.
 - **Breaking: a gate of severity `info` or `warn` no longer keeps a record out of the table.** The
   record is stored, and the run says how many records failed each gate, in the log and in the run
-  record.
-  Before, such a record went to the dead-letter file. To keep it out of the table, set the gate's
-  severity to `error`. A record that lands now can fail a later step that never saw it, such as a
-  missing value in a column that is a required partition key.
+  record. Before, such a record went to the dead-letter file. To keep it out of the table, set the
+  gate's severity to `error`. A record that lands now can fail a later step that never saw it, such
+  as a missing value in a column that is a required partition key.
 
 - **A contract of FLUID 0.7.7 or later whose `quality` names no `onError` follows FLUID's own
   default, `route_to_dlq`.** A record that fails a gate of severity `error` goes to the dead-letter

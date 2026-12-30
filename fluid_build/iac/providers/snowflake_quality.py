@@ -897,7 +897,7 @@ def apply_failure_hint(diagnostic: Mapping[str, str]) -> Optional[str]:
         return (
             f"{address}: the column's type in the table is not one Snowflake's FRESHNESS takes "
             "(DATE, TIMESTAMP_LTZ or TIMESTAMP_TZ). Make the build create the type the contract "
-            "declares, or remove the freshness rule's window"
+            "declares, or remove the freshness rule"
         )
     if "003001" in text or "Insufficient privileges to operate on" in text:
         return (

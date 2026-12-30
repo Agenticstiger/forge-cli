@@ -388,7 +388,10 @@ def check_artifact_upload(build: Mapping[str, Any], project_config: Mapping[str,
     if not tenant or not os.environ.get("DBT_CLOUD_TOKEN"):
         return
     where = "dbt_project.yml: dbt-cloud.tenant_hostname"
-    text = str(tenant)
+    # dbt renders this key too, so a variable is judged as in a profile.
+    text, chosen = _rendered(str(tenant))
+    if chosen:
+        return
     # dbt puts it into ``https://<tenant_hostname>/api/...`` as it is.
     host = text.lower() if _HOST.fullmatch(text) else None
     _judge(

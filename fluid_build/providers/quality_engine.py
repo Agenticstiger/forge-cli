@@ -273,8 +273,8 @@ def bound_rule_columns(
         raise BoundRuleError(
             "is an anomaly_detection rule over a column list, and a column list has no meaning "
             "for it: a sequence check per key needs an order column the contract cannot declare",
-            "Use selector '*' for a row count or one numeric column for a bound, and check a "
-            "sequence in your own engine",
+            "Use selector '*' for a row count or one numeric column for a bound, with a "
+            "threshold and an operator, and check a sequence in your own engine",
         )
     names = rule_columns(text)
     if is_column_list(text):
@@ -751,8 +751,8 @@ def window_not_applied(rule_type: Any, selector: Any, window: Any) -> Optional[T
         return None
     if _judged(selector) == "row count":
         fix = (
-            "Remove window to check the row count against threshold and operator alone "
-            "(above 0 without a threshold)"
+            "Remove window to check the row count against threshold and operator alone (a rule "
+            'without a threshold needs one: threshold: 0 with operator ">" asks for rows)'
         )
     else:
         fix = "Remove window, and state threshold and operator, to check each value as a bound"
