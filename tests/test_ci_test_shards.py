@@ -170,7 +170,7 @@ def test_the_perf_budgets_run_once_per_version_and_not_under_a_shard_that_skips_
 
 
 def test_the_release_tag_of_the_compat_gate_is_fetched_by_both_shards() -> None:
-    fetch = _step(_jobs()["test"], "Fetch the compatibility gate's release tag")
+    fetch = _step(_jobs()["test"], "Fetch the compatibility gate's release tags")
     assert fetch["if"] == "matrix.python-version == '3.12'"
 
 

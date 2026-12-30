@@ -341,16 +341,19 @@ jobs:
           done
           python -c "import duckdb, sys; print('duckdb', duckdb.__version__); sys.exit(not duckdb.__version__.startswith('1.5.'))"
 
-      # tests/fragments/test_compat_gate.py compares this checkout's output with the
-      # v0.24.0 release, extracted with `git archive`. The checkout is shallow, so the
-      # tag is not there and the gate used to skip on every leg. One Python version
-      # fetches the tag alone (depth 1: its tree, no history) and makes the gate
-      # required, so a missing tag fails the leg instead of skipping it. Both shards
-      # of that version do it, so the gate does not depend on which shard holds it.
-      - name: Fetch the compatibility gate's release tag
+      # tests/fragments/test_compat_gate.py compares this checkout's output with two
+      # releases, extracted with `git archive`: v0.24.0, and the newest one, which the
+      # test names in LAST_RELEASE_TAG. The checkout is shallow, so the tags are not
+      # there and the gate used to skip on every leg. One Python version fetches the two
+      # tags alone (depth 1: their trees, no history) and makes the gate required, so a
+      # missing tag fails the leg instead of skipping it. All shards of that version do
+      # it, so the gate does not depend on which shard holds it.
+      - name: Fetch the compatibility gate's release tags
         if: matrix.python-version == '3.12'
         run: |
-          git fetch --no-tags --depth=1 origin +refs/tags/v0.24.0:refs/tags/v0.24.0
+          last="$(sed -n 's/^LAST_RELEASE_TAG = "\(v[0-9][0-9.]*\)"$/\1/p' tests/fragments/test_compat_gate.py)"
+          [ -n "$last" ] || { echo "::error::tests/fragments/test_compat_gate.py names no LAST_RELEASE_TAG"; exit 1; }
+          git fetch --no-tags --depth=1 origin +refs/tags/v0.24.0:refs/tags/v0.24.0 "+refs/tags/${last}:refs/tags/${last}"
           echo "FLUID_COMPAT_GATE_REQUIRED=1" >> "$GITHUB_ENV"
 
       # coverage.py picks its core when measurement starts, from COVERAGE_CORE and the
