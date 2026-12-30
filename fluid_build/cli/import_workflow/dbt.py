@@ -1144,7 +1144,7 @@ def _build_dq_rules(
                 if not values or valid_values_share(rule) is None:
                     report.unsupported.append(
                         f"dbt test {test['name']} on {model_name}.{column} has no values or "
-                        "no share from 0 to below 1; re-author it as a dq rule"
+                        "no share that fluid test reads; re-author it as a dq rule"
                     )
                     continue
         elif rule_type == "accuracy":

@@ -236,11 +236,12 @@ def _say_how_to_allow(connection: Mapping[str, Any], name: str, report: ImportRe
     if not entries:
         report.required_defaults.append(f"{said}. Set {name}")
         return
-    where_to = (
-        "any host, since the connection names none that can be checked"
-        if entries == [name]
-        else "the connection's host"
-    )
+    if entries != [name]:
+        where_to = "the connection's host"
+    elif any("," in (host or "") for host in connection_hosts(judged)):
+        where_to = "any host, since a setting of the connection names several"
+    else:
+        where_to = "any host, since the connection names none that can be checked"
     report.required_defaults.append(
         f"{said}. Set {name}, and allow it to be sent to {where_to}, where fluid validate and "
         "fluid apply run (add to the list if the variable is set already):"

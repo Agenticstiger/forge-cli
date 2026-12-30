@@ -5,7 +5,8 @@
 
 One row per test case of the run, the same cases ``--output junit`` reports
 (``_test_cases.py``): each data-quality rule that ran, then each structural
-check category (``rule_type = 'structure'``). The table is shared by every
+check category (``rule_type = 'structure'``). A rule that was not checked has
+no row, as it is neither passed nor failed. The table is shared by every
 product, so it lives in a schema the operator names, never in a product's own
 schema (``fluid apply`` owns those).
 
@@ -173,6 +174,10 @@ def results_rows(
     }
     rows: List[Dict[str, Any]] = []
     for check in rule_checks(report):
+        if check.not_checked:
+            # ``passed`` is NOT NULL, and the dashboard and the alert read FALSE as a failure:
+            # a rule that is neither has no row.
+            continue
         expose_id = check.expose_id or (check.name.rsplit(".", 1)[0] if "." in check.name else None)
         table = tables.get(expose_id or "")
         rows.append(

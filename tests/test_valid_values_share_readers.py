@@ -85,6 +85,8 @@ class TestSodacl:
         cases = 0
         looser = []
         for threshold, invalid, rows in _near_the_boundary():
+            if threshold == 0 and operator == ">=":
+                continue  # no share: every value has to be allowed
             rule = _rule(threshold=threshold, operator=operator)
             (result,) = execute_quality_checks([rule], "loans", lambda sql: [(invalid, rows)])
             soda = _soda_passes(rule, invalid, rows)

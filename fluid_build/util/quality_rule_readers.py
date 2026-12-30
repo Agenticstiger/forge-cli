@@ -93,15 +93,18 @@ def valid_values_share(rule: Mapping[str, Any]) -> Optional[Tuple[str, float]]:
 
     The rule then holds when, of the rows in which the column has a value, the share whose value
     is allowed meets the threshold; a column without any value passes. Only ``>=`` (also when the
-    rule names no operator) and ``>`` with a number from 0 to below 1 read as a share. With
-    anything else (no threshold, 1.0, another operator, a number outside that range, text, a
-    boolean) every value has to be allowed. Every reader of the rule asks here.
+    rule names no operator) with a number above 0 and below 1, and ``>`` with a number from 0 to
+    below 1, read as a share. With anything else (no threshold, 0 with ``>=``, which every column
+    would meet, 1.0, another operator, a number outside that range, text, a boolean) every value
+    has to be allowed. Every reader of the rule asks here.
     """
     operator = rule.get("operator", ">=")
     threshold = rule.get("threshold")
     if operator not in (">=", ">") or isinstance(threshold, bool):
         return None
     if not isinstance(threshold, (int, float)) or not 0 <= threshold < 1:
+        return None
+    if threshold == 0 and operator == ">=":
         return None
     return operator, threshold
 

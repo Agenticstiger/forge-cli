@@ -252,6 +252,39 @@ class TestAStopBeforeAnyStreamLands:
         assert safe_message(duck._GateStop(reason)) == reason
 
 
+class TestAContractThatNamesNoOnError:
+    """From 0.7.7 on FLUID's own default holds, ``route_to_dlq``. An older contract keeps the
+    result it had: both files are written, then the run fails."""
+
+    GATE = {"rule": "range", "column": "v", "max": 100, "severity": "error"}
+
+    def _run(self, root: Path, version: str, queue: Optional[bool]) -> int:
+        rows = [{"id": 1, "v": 5, "note": "a"}, {"id": 2, "v": 500, "note": "a"}]
+        _write_source(root, rows)
+        contract = _contract(root, [self.GATE], queue=queue)
+        contract["fluidVersion"] = version
+        return _run(root, contract)
+
+    @pytest.mark.parametrize(
+        "version, code",
+        [("0.7.1", 1), ("0.7.6", 1), ("0.7.7", 0)],
+    )
+    def test_the_run_goes_on_from_0_7_7(
+        self, tmp_path: Path, version: str, code: int, caplog
+    ) -> None:
+        assert self._run(tmp_path, version, None) == code
+        assert _ids(tmp_path / "out" / "stock.parquet") == [1]
+        assert _dead(tmp_path) == [2]
+        assert ("names no quality.onError" in caplog.text) is bool(code)
+
+    @pytest.mark.parametrize("version", ["0.7.6", "0.7.7"])
+    def test_with_the_queue_off_it_stops_in_every_version(
+        self, tmp_path: Path, version: str
+    ) -> None:
+        assert self._run(tmp_path, version, False) == 1
+        assert not list(tmp_path.glob("out/*"))
+
+
 class TestGatesThatAreNotChecked:
     GATES = [
         {"rule": "unique", "column": "id", "severity": "error"},

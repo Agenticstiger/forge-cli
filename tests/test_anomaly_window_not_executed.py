@@ -113,13 +113,14 @@ def test_a_rule_without_a_window_reads_as_before():
     )
     assert count.passed and count.actual == "100" and count.expected == ">= 50"
     assert bound.passed and bound.rule_type == "anomaly_detection"
-    assert positive.passed and positive.message == "Anomaly detection OK: row count = 100"
+    # Without a threshold nothing is asked of a table that has rows.
+    assert positive.not_checked and not positive.passed and positive.actual == "100"
 
 
 @pytest.mark.parametrize("window", [None, "", "   "])
 def test_an_empty_or_blank_window_is_no_window(window: Any):
     result = _one({**VOLUME, "window": window})
-    assert result.passed and result.actual == "100"
+    assert result.not_checked and result.actual == "100"
 
 
 def test_the_window_is_named_as_written_and_no_value_of_the_data_is(tmp_path: Path):

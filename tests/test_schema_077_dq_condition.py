@@ -343,9 +343,9 @@ def test_a_summary_refuses_what_it_does_not_take(
     assert not _validate(manager, contract).is_valid
 
 
-def test_the_new_definitions_carry_the_preview_marker_and_the_tie_rule() -> None:
+def test_the_new_definitions_say_since_when_and_the_tie_rule() -> None:
     defs = FluidSchemaManager()._bundled_schemas["0.7.7"]["$defs"]
-    marker = "NEW in v0.7.7 (preview)"
+    marker = "NEW in v0.7.7:"
     rule = defs["dqRule"]["properties"]
     for key in ("check", "when"):
         assert rule[key]["description"].startswith(marker), key

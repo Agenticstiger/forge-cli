@@ -80,7 +80,7 @@ def order_key(version: object) -> Optional[Tuple[Any, ...]]:
         return None
     major, minor, patch, tag = match.groups()
     parts = tuple(
-        (0, int(part), "") if part.isdigit() and len(part) < 10 else (1, 0, part)
+        (0, int(part), "") if part.isascii() and part.isdigit() and len(part) < 10 else (1, 0, part)
         for part in (tag.split(".") if tag else ())
     )
     return (int(major), int(minor), int(patch or 0), 0 if tag else 1, parts)

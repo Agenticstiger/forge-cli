@@ -111,7 +111,8 @@ class TestTwoBuildsOfOneEngine:
 
     @pytest.mark.parametrize("named", [True, False], ids=["with an id", "without one"])
     def test_the_second_is_held_to_its_own_gates(self, apply, named):
-        small = {"gates": [{"rule": "range", "column": "id", "max": 2, "severity": "error"}]}
+        gate = {"rule": "range", "column": "id", "max": 2, "severity": "error"}
+        small = {"gates": [gate], "onError": "abort_run"}
         builds = [
             _build("north", ["north"], id="one"),
             _build("south", ["south"], quality=small, **({"id": "two"} if named else {})),

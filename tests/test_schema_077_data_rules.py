@@ -190,17 +190,17 @@ class TestTheShape:
         target[key] = "x"
         assert not _validate(manager, contract, "0.7.7").is_valid
 
-    def test_the_definitions_carry_the_preview_marker(self, manager):
+    def test_the_definitions_say_since_when(self, manager):
         defs = manager._bundled_schemas["0.7.7"]["$defs"]
         for name in ("invariant", "invariantAggregate", "invariantDependency", "fluidSqlText"):
-            assert defs[name]["description"].startswith("NEW in v0.7.7 (preview)"), name
+            assert defs[name]["description"].startswith("NEW in v0.7.7:"), name
         column = defs["column"]["properties"]
         for key in ("identifierFormat", "placeholders", "sharedAttribute"):
-            assert column[key]["description"].startswith("NEW in v0.7.7 (preview)"), key
+            assert column[key]["description"].startswith("NEW in v0.7.7:"), key
         shared = defs["semanticRelationship"]["properties"]["sharedColumns"]
-        assert shared["description"].startswith("NEW in v0.7.7 (preview)")
+        assert shared["description"].startswith("NEW in v0.7.7:")
         contract = defs["exposeContract"]["properties"]["invariants"]
-        assert contract["description"].startswith("NEW in v0.7.7 (preview)")
+        assert contract["description"].startswith("NEW in v0.7.7:")
         assert defs["column"]["additionalProperties"] is False
         assert defs["invariant"]["additionalProperties"] is False
 

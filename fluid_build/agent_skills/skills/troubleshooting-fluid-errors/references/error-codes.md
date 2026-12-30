@@ -52,6 +52,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_FRAGMENT_HAS_POINTERS` | Validate the contract that uses the fragment: fluid validate contract.fluid.yaml. | advanced/production-troubleshooting.html |
 | `ERR_VALIDATE_PROBE_UNSUPPORTED` | Leave --probe out: fluid validate reads the contract only. Check that each secret exists with fluid secrets check <contract> --resolve. Check the identity and the state backend with fluid doctor --contract <contract> --operation apply --live. | cli/validate.html |
 | `ERR_VALIDATE_REPORT_IS_CONTRACT` | Give --report a file of its own, such as runtime/validate-report.json. | cli/validate.html |
+| `ERR_VALIDATE_SPEC_ONLY_SCOPE` | Name the contract file: fluid validate <contract.fluid.yaml> --spec-only. | cli/validate.html |
 | `ERR_VALIDATE_SHOW_SCHEMA_SCOPE` | Name one contract: fluid validate <contract.fluid.yaml> --show-schema. | cli/validate.html |
 | `ERR_DIAGNOSTICS_SCOPE_UNSUPPORTED` | Validate one contract at a time: fluid validate <product>/contract.fluid.yaml --format sarif. Or drop --diagnostics / --format sarif to validate the workspace or bundle as a whole. Run --list-versions or --show-schema without --format sarif. | cli/validate.html |
 | `ERR_SCHEMA_NOT_AVAILABLE` | Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
@@ -281,6 +282,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_GCP_BINDING` | Fix the GCP binding field the message names; its remediation is part of the message. | cli/validate.html |
 | `ERR_CONTRACT_STORAGE_LAYOUT` | Fix the binding.location.partitionBy or binding.properties.cluster_by field the message names; for a note, register the table's partitions or declare the key values Athena projects. | cli/validate.html |
 | `ERR_CONTRACT_GOVERNANCE` | Change the governance or access-policy field the message names, or bind the expose to a platform that enforces it. | cli/validate.html |
+| `ERR_CONTRACT_DQ_RULE_NOT_CHECKED` | State what the message names, such as a window or a threshold, so that the rule asks the data something. | cli/validate.html |
 | `ERR_CONTRACT_NOT_ACTED_ON` | Upgrade data-product-forge to a version that knows what the message names. Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_SEMANTIC_VIEW` | Change the semantics field the message names, so that the table gets its Snowflake semantic view, or leave it: the table is built without one. | cli/validate.html |
 | `ERR_CONTRACT_COMPUTE_CLASS` | Name a compute class that fluid.compute.yaml (at the workspace root) defines and maps to a warehouse in each environment, or remove computeClass. | cli/validate.html |

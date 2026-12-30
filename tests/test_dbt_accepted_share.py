@@ -143,8 +143,15 @@ def _sql(test: Dict[str, Any]) -> str:
     ],
     ids=len,
 )
-@pytest.mark.parametrize("operator", [">=", ">"])
-@pytest.mark.parametrize("threshold", [0, 0.5, 2 / 3, 0.99, 0.9999999])
+@pytest.mark.parametrize(
+    "threshold, operator",
+    [
+        (threshold, operator)
+        for threshold in (0, 0.5, 2 / 3, 0.99, 0.9999999)
+        for operator in (">=", ">")
+        if (threshold, operator) != (0, ">=")  # no share: see valid_values_share
+    ],
+)
 def test_fluid_test_and_the_dbt_test_give_one_answer(
     values: List[Optional[str]], operator: str, threshold: float
 ) -> None:
