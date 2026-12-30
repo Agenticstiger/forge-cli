@@ -2210,6 +2210,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_dq_rule_not_checked": (
+        [
+            "State what the message names, such as a window or a threshold, so that the rule "
+            + "asks the data something",
+        ],
+        "validate",
+    ),
     "contract_not_acted_on": (
         [
             "Upgrade data-product-forge to a version that knows what the message names",
@@ -2640,6 +2647,10 @@ _EXAMPLES: Dict[str, str] = {
         "  project: acme-analytics\n  dataset: sales_raw\n  table: orders\n"
     ),
     "contract_governance": _VERBOSE,
+    "contract_dq_rule_not_checked": (
+        "# exposes[].contract.dq\nrules:\n- id: loans_are_fresh\n  type: freshness\n"
+        "  selector: loaned_at\n  window: PT24H\n  severity: error\n"
+    ),
     "contract_not_acted_on": "fluidVersion: {FLUID_VERSION}\n",
     "contract_semantic_view": _VERBOSE,
     "contract_credential_variable_in_a_label": (

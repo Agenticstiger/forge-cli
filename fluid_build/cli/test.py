@@ -34,7 +34,7 @@ import os
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build.cli.console import cprint, cprint_literal, literal_text, success, warning
 from fluid_build.cli.console import error as console_error
@@ -583,25 +583,56 @@ def _output_rich(report, output_file: Optional[str] = None) -> None:
         console.print(f"\n[bold red]\u274c {body}[/bold red]")
 
     if getattr(report, "checks", None):
-        rules_passed = sum(1 for c in report.checks if c.passed)
-        console.print(f"[dim]Data-quality rules: {rules_passed}/{len(report.checks)} passed[/dim]")
+        console.print(f"[dim]Data-quality rules: {_rules_line(report.checks)}[/dim]")
 
     if output_file:
         write_report(output_file, rendered.getvalue())
         cprint(f"Report saved to: {output_file}")
 
 
+def _not_checked(checks: List[Any]) -> List[Any]:
+    """The rules that are neither passed nor failed (``CheckOutcome.not_checked``)."""
+    return [c for c in checks if c.not_checked]
+
+
+def _rules_line(checks: List[Any]) -> str:
+    """The count of rules under the table: ``k/n passed``, and, when some were not checked,
+    each result on its own."""
+    passed = sum(1 for c in checks if c.passed)
+    skipped = len(_not_checked(checks))
+    if not skipped:
+        return f"{passed}/{len(checks)} passed"
+    other = len(checks) - passed - skipped
+    return f"{passed} passed, {skipped} not checked" + (f", {other} not passed" if other else "")
+
+
+def _ids(checks: List[Any]) -> str:
+    """The first five rule ids of ``checks``."""
+    return ", ".join(str(c.rule_id) for c in checks[:5]) + (", ..." if len(checks) > 5 else "")
+
+
 def _unpassed_quality_row(executed: List) -> tuple:
     """The "Quality tests" row when every failure is below warning severity: a rule that did not
     run (or an info-severity failure) is never a pass."""
-    left = [c for c in executed if not c.passed]
-    shown = ", ".join(str(c.rule_id) for c in left[:5]) + (", ..." if len(left) > 5 else "")
-    return (
-        _WARN,
-        "Quality tests",
-        f"{len(left)} rule(s) not passed or not executed ({shown}); "
-        f"{len(executed) - len(left)} passed",
+    skipped = _not_checked(executed)
+    left = [c for c in executed if not c.passed and not c.not_checked]
+    detail = (
+        f"{len(left)} rule(s) not passed or not executed ({_ids(left)}); "
+        f"{len(executed) - len(left) - len(skipped)} passed"
     )
+    if skipped:
+        detail += f", {len(skipped)} not checked"
+    return (_WARN, "Quality tests", detail)
+
+
+def _passed_quality_row(executed: List[Any]) -> Tuple[str, str, str]:
+    """The "Quality tests" row when no rule failed. Nothing passed is no green row."""
+    skipped = _not_checked(executed)
+    passed = len(executed) - len(skipped)
+    detail = f"{passed} rule(s) passed"
+    if skipped:
+        detail += f", {len(skipped)} not checked ({_ids(skipped)})"
+    return (_PASS if passed else _SKIP, "Quality tests", detail)
 
 
 #: How many columns the Schema fields row names when types are accepted with a note.
@@ -806,10 +837,10 @@ def _build_check_rows(report) -> List[tuple]:
         rows.append((_FAIL, "Quality tests", detail))
     elif q_warns:
         rows.append((_WARN, "Quality tests", "; ".join(e.message for e in q_warns)))
-    elif any(not c.passed for c in executed):
+    elif any(not c.passed and not c.not_checked for c in executed):
         rows.append(_unpassed_quality_row(executed))
     elif executed:
-        rows.append((_PASS, "Quality tests", f"{len(executed)} rule(s) passed"))
+        rows.append(_passed_quality_row(executed))
     elif not data_checked:
         rows.append((_SKIP, "Quality tests", "not checked (--no-data)"))
     elif q_infos:
@@ -853,6 +884,8 @@ def _output_plain(report, output_file: Optional[str] = None) -> None:
             lines.append(f"         -> {issue.suggestion}")
 
     lines.append("-" * 60)
+    if _not_checked(getattr(report, "checks", [])):
+        lines.append(f"Data-quality rules: {_rules_line(report.checks)}")
     lines.append(
         f"{len(report.get_errors())} error(s), {len(report.get_warnings())} warning(s), {report.duration:.2f}s"
     )
@@ -916,10 +949,15 @@ def _output_json(report, output_file: Optional[str] = None) -> None:
                 "rule_id": getattr(c, "rule_id", None),
                 "rule_type": getattr(c, "rule_type", None),
                 "expose_id": getattr(c, "expose_id", None),
+                # Only on a rule that is neither passed nor failed.
+                **({"not_checked": True} if c.not_checked else {}),
             }
             for c in getattr(report, "checks", [])
         ],
     }
+    skipped = _not_checked(getattr(report, "checks", []))
+    if skipped:
+        data["summary"]["checks_not_checked"] = len(skipped)
     text = json.dumps(data, indent=2)
     if output_file:
         write_report(output_file, text)
@@ -965,6 +1003,9 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
         tc.set("name", check.name)
         tc.set("time", "0.000")
         if check.passed:
+            continue
+        if check.not_checked:
+            ET.SubElement(tc, "skipped").set("message", check.message)
             continue
         failures += 1
         fail = ET.SubElement(tc, "failure")
@@ -1017,6 +1058,8 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
 
     ts.set("tests", str(total))
     ts.set("failures", str(failures))
+    if _not_checked(rule_checks):
+        ts.set("skipped", str(len(_not_checked(rule_checks))))
     make_readable(ts)
 
     tree = ET.ElementTree(ts)

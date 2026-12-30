@@ -25,7 +25,7 @@ import logging
 import os
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
@@ -168,6 +168,9 @@ class CheckOutcome:
     rule_id: Optional[str] = None
     rule_type: Optional[str] = None
     expose_id: Optional[str] = None
+    #: The rule states nothing to compare the data with: neither passed (``passed`` is False)
+    #: nor failed.
+    not_checked: bool = False
 
 
 @dataclass
@@ -234,10 +237,17 @@ class ValidationReport:
         check lands in ``checks_failed`` exactly once.
         """
         self.checks.append(outcome)
+        if outcome.not_checked:
+            return
         if outcome.passed:
             self.checks_passed += 1
         elif not _is_error_severity(outcome.severity):
             self.checks_failed += 1
+
+    @property
+    def checks_not_checked(self) -> int:
+        """How many rules are neither passed nor failed (:attr:`CheckOutcome.not_checked`)."""
+        return sum(1 for c in self.checks if c.not_checked)
 
     def get_errors(self) -> List[ValidationIssue]:
         return [i for i in self.issues if _is_error_severity(i.severity)]
@@ -257,7 +267,10 @@ class ValidationReport:
         summary = f"{status}: {self.contract_id} v{self.contract_version}\n"
         summary += f"Validated {self.exposes_validated} exposed data product(s)\n"
         summary += f"Validated {self.consumes_validated} consumed data product(s)\n"
-        summary += f"{self.checks_passed} checks passed, {self.checks_failed} checks failed\n"
+        summary += f"{self.checks_passed} checks passed, {self.checks_failed} checks failed"
+        if self.checks_not_checked:
+            summary += f", {self.checks_not_checked} not checked"
+        summary += "\n"
         summary += f"{errors} error(s), {warnings} warning(s)\n"
         summary += f"Completed in {self.duration:.2f}s"
         return summary
@@ -870,7 +883,12 @@ class ContractValidator:
                 self.report.resources_compared += 1
             if schema_rules and self.validation_provider:
                 self._decide_schema_rules(
-                    expose_id, schema_rules, self.report.issues[first:], compared, path_prefix
+                    expose_id,
+                    schema_rules,
+                    self.report.issues[first:],
+                    compared,
+                    path_prefix,
+                    live,
                 )
 
     #: Why ``contract.quality[]`` expressions are not run on a platform whose own provider
@@ -1156,14 +1174,19 @@ class ContractValidator:
         resource_issues: List[ValidationIssue],
         compared: bool,
         path_prefix: str,
+        expose: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Decide each ``schema`` rule from the live column comparison.
 
         It passes when every contract column is in the table with its type
         (the comparison's errors are a missing column or a changed type; an
         extra column or a nullability difference does not break the rule). A
-        comparison that could not run is a failed rule, not a pass.
+        comparison that could not run is a failed rule, not a pass. With no contract column
+        there is nothing to compare, so a rule that would pass is not checked.
         """
+        from fluid_build.providers import quality_engine as engine
+
+        columns = engine.expose_columns(expose)
         missing_table = any(i.category == "missing_resource" for i in resource_issues)
         in_redshift = any(i.message == _KEPT_BY_REDSHIFT for i in resource_issues)
         # A schema --cache supplied can predate a change to the table: the outcome says so.
@@ -1208,8 +1231,11 @@ class ContractValidator:
             else:
                 passed, actual = True, "all contract columns match"
                 message = "Schema conforms to the contract"
+            skipped = engine.rule_not_checked(rule, columns) if passed else None
+            if skipped is not None:
+                passed, message = False, engine.not_checked_message(rule_id, *skipped)
             message += from_cache
-            if not passed:
+            if not passed and skipped is None:
                 self.report.add_issue(
                     severity,
                     "quality",
@@ -1223,6 +1249,7 @@ class ContractValidator:
                     name=f"{expose_id}.{rule_id}",
                     category="quality",
                     passed=passed,
+                    not_checked=skipped is not None,
                     severity=severity,
                     message=message,
                     expected=expected,
@@ -1261,6 +1288,8 @@ class ContractValidator:
         if results is not None:
             self._record_result_outcomes(expose_id, rules, results, path_prefix)
             return
+
+        from fluid_build.providers import quality_engine as engine
 
         by_rule: Dict[str, Any] = {}
         for issue in issues:
@@ -1303,6 +1332,15 @@ class ContractValidator:
                     rule_type=_rule_kind(rule) or None,
                     expose_id=expose_id,
                 )
+                # A provider that reports failures only raised none for a rule it did not check.
+                skipped = engine.rule_not_checked(rule)
+                if skipped is not None:
+                    outcome = replace(
+                        outcome,
+                        passed=False,
+                        not_checked=True,
+                        message=engine.not_checked_message(rule_id, *skipped),
+                    )
             else:
                 outcome = CheckOutcome(
                     name=f"{expose_id}.{rule_id}",
@@ -1369,6 +1407,7 @@ class ContractValidator:
                     name=f"{expose_id}.{rule['id']}",
                     category="quality",
                     passed=bool(result.passed),
+                    not_checked=bool(getattr(result, "not_checked", False)),
                     severity=result.severity or rule.get("severity", "error"),
                     message=result.message,
                     expected=result.expected,
@@ -2280,11 +2319,14 @@ def output_rich_report(report: ValidationReport, output_file: Optional[str] = No
     status_color = "green" if report.is_valid() else "red"
     status_icon = "✅" if report.is_valid() else "❌"
 
+    results_text = f"{report.checks_passed} passed, {report.checks_failed} failed"
+    if report.checks_not_checked:
+        results_text += f", {report.checks_not_checked} not checked"
     summary_text = Text.assemble(
         literal_text(f"{status_icon} Contract Validation: {report.contract_id}", "bold"),
         literal_text(f"\nVersion: {report.contract_version}"),
         f"\nValidated: {report.exposes_validated} exposed, {report.consumes_validated} consumed",
-        f"\nResults: {report.checks_passed} passed, {report.checks_failed} failed",
+        f"\nResults: {results_text}",
         f"\nDuration: {report.duration:.2f}s",
     )
 
@@ -2380,6 +2422,9 @@ def output_json_report(report: ValidationReport, output_file: Optional[str] = No
             for issue in report.issues
         ],
     }
+
+    if report.checks_not_checked:
+        report_dict["checks_not_checked"] = report.checks_not_checked
 
     json_output = json.dumps(report_dict, indent=2)
 

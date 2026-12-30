@@ -99,6 +99,33 @@ LINE_BREAK_HINT = " (it ends in a line break, which a YAML | or > block keeps an
 
 
 def format_schema_error(error: Any) -> str:
+    """:func:`_schema_error_text`, and how to write it where YAML made a boolean of a word the
+    schema wants as a text."""
+    text = _schema_error_text(error)
+    if _boolean_for_text(error):
+        return f'{text}. Write it in quotes, such as "NO"'
+    return text
+
+
+def _boolean_for_text(error: Any) -> bool:
+    """Whether ``error`` is a boolean standing where the schema wants a text (YAML reads ``NO``,
+    ``yes``, ``on`` and ``off`` written without quotes as booleans)."""
+    if not isinstance(error.instance, bool):
+        return False
+    wanted = error.validator_value
+    if error.validator == "type":
+        return "string" in ([wanted] if isinstance(wanted, str) else wanted)
+    if error.validator == "const":
+        return isinstance(wanted, str)
+    if error.validator == "enum":
+        # With a ``type`` beside it, the error about the type says it already.
+        return "type" not in error.schema and all(v is None or isinstance(v, str) for v in wanted)
+    if error.validator in ("anyOf", "oneOf"):
+        return any(not e.relative_path and _boolean_for_text(e) for e in error.context)
+    return False
+
+
+def _schema_error_text(error: Any) -> str:
     """``error.message``, without the failing value under :data:`_UNQUOTED_VALUE_PATHS`.
 
     Every path that reports a FLUID-contract schema error formats it here
@@ -1798,6 +1825,15 @@ class FluidSchemaManager:
             for j, rule in enumerate(rules):
                 found = _not_executed_reason(engine, expose, rule, columns)
                 if found is None:
+                    skipped = engine.rule_not_checked(rule, columns)
+                    if skipped is not None:
+                        # A note whatever the severity: the rule stops no run.
+                        result.add_note(
+                            f"exposes[{i}].contract.dq.rules[{j}]: rule {rule.get('id')!r} "
+                            f"{skipped[0]}, so fluid test reports it as not checked. {skipped[1]}.",
+                            event="contract_dq_rule_not_checked",
+                            pointer=json_pointer(["exposes", i, "contract", "dq", "rules", j]),
+                        )
                     continue
                 reason, fix = found
                 severity = rule.get("severity")

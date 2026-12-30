@@ -567,12 +567,17 @@ class DataMeshManagerProvider(_PublishFlowMixin, BaseProvider):
             )
 
         # If there are no issues, report a single "passed" result
+        skipped = sum(1 for c in getattr(report, "checks", []) if c.not_checked)
         if not results:
             results.append(
                 {
                     "check": "all",
                     "severity": "info",
-                    "message": "All checks passed",
+                    "message": (
+                        f"No check failed; {skipped} rule(s) were not checked"
+                        if skipped
+                        else "All checks passed"
+                    ),
                     "path": "",
                     "result": "passed",
                 }

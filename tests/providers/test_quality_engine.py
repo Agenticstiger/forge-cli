@@ -360,7 +360,7 @@ class TestFreshnessWindows:
         assert "window" in res.message.lower()
         assert bad in res.message
 
-    def test_no_window_still_reports_age_as_info(self):
+    def test_no_window_is_not_checked_and_still_reports_the_age(self):
         rule = {
             "id": "fresh",
             "type": "freshness",
@@ -368,9 +368,10 @@ class TestFreshnessWindows:
             "severity": "error",
         }
         (res,) = execute_quality_checks([rule], "t", self._executor_with_age(123.0))
-        assert res.passed is True
+        assert (res.passed, res.not_checked) == (False, True)
         assert res.severity == "info"
-        assert "no threshold" in res.message
+        assert res.actual == "123s"
+        assert "no window" in res.message
 
 
 # ---------------------------------------------------------------------------

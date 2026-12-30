@@ -20,7 +20,7 @@ import datetime
 import logging
 import numbers
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -457,6 +457,9 @@ class QualityCheckResult:
     message: str
     expected: Optional[Any] = None
     actual: Optional[Any] = None
+    #: The third result (:func:`rule_not_checked`): ``passed`` is then False, and no issue is
+    #: raised for it.
+    not_checked: bool = False
 
 
 # ------------------------------------------------------------------
@@ -831,6 +834,47 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
     return None
 
 
+def rule_not_checked(rule: Any, columns: Any = None) -> Optional[Tuple[str, str]]:
+    """``(reason, fix)`` when ``rule`` states nothing to compare the data with, else ``None``.
+
+    Such a rule is reported as not checked: never as passed, and never as a failure of its own.
+    The data can still fail it (a freshness rule over no values, a row-count rule on an empty
+    table). ``columns`` is the expose's ``contract.schema``, read for a ``schema`` rule.
+    """
+    if not isinstance(rule, dict):
+        return None
+    rule_type = str(rule.get("type") or "").lower()
+    selector = rule.get("selector")
+    window = rule.get("window", rule.get("freshness"))
+    if rule_type == "schema" and not columns:
+        return (
+            "has no contract column to compare the table with",
+            "Declare the columns in the expose's contract.schema",
+        )
+    if rule_type == "freshness" and selector and not window:
+        return (
+            "names no window, which leaves the age of the data without a limit",
+            "State a window, such as PT24H",
+        )
+    if (
+        rule_type == "anomaly_detection"
+        and selector == "*"
+        and rule.get("threshold") is None
+        and window_not_applied(rule_type, selector, window) is None
+    ):
+        return (
+            "states no threshold, which asks nothing of a table that has rows "
+            "(an empty table still fails)",
+            "State a threshold and an operator",
+        )
+    return None
+
+
+def not_checked_message(rule_id: Any, reason: str, fix: str) -> str:
+    """What a report says about a rule :func:`rule_not_checked` names."""
+    return f"Rule '{rule_id}' was not checked: it {reason}. {fix}."
+
+
 #: The engine's name in a message.
 ENGINE_NAMES: Dict[str, str] = {
     "ansi": "duckdb",
@@ -1019,6 +1063,15 @@ def execute_quality_checks(
                     execute_fn=execute_fn,
                     dialect=dialect,
                 )
+            # Only a pass can turn into "not checked": what failed stays failed.
+            skipped = rule_not_checked(rule) if result.passed else None
+            if skipped is not None:
+                result = replace(
+                    result,
+                    passed=False,
+                    not_checked=True,
+                    message=not_checked_message(rule_id, *skipped),
+                )
             results.append(result)
         except Exception as e:  # noqa: BLE001 - reported by class, never by the engine's text
             message = _failure_message(e, rule_id, dialect)
@@ -1045,7 +1098,7 @@ def quality_results_to_issues(
     """Convert QualityCheckResults into ValidationIssues for the report."""
     issues: List[ValidationIssue] = []
     for r in results:
-        if not r.passed:
+        if not r.passed and not r.not_checked:
             issues.append(
                 ValidationIssue(
                     severity=r.severity,
