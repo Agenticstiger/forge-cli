@@ -2377,6 +2377,14 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_quality_gate_unchecked": (
+        [
+            "A DuckDB build checks not_null with columns, range with a column and a min or max, "
+            + "and regex with a column and a pattern: no record is rejected or counted by "
+            + "another gate, so check that property where the data is read",
+        ],
+        "validate",
+    ),
     "contract_reference_unresolved": (
         [
             "Name the expose in the reference, <product id>.<expose id>.<column>, when the "
@@ -2674,6 +2682,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
+    "contract_quality_gate_unchecked": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
     "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,

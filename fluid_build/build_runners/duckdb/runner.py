@@ -2020,13 +2020,14 @@ _INCREMENTAL_MODES = {
 
 # ── Quality gates → DLQ ───────────────────────────────────────────────────
 #
-# Translate ``properties.quality.gates[]`` into a pair of SQL predicates:
-# the GOOD predicate (rows that pass every gate) lands in the destination,
-# the BAD predicate (rows that fail at least one) is fetched into Python
-# and written to the DLQ via :class:`DLQWriter`. ``onError: route_to_dlq``
-# keeps the run green when bad rows show up; ``onError: fail`` raises
-# after writing them so the run record reflects the failure but the
-# audit trail is still intact.
+# Translate ``properties.quality.gates[]`` into SQL predicates. A row that fails an
+# ``info`` or ``warn`` gate is counted and lands. For the ``error`` gates the GOOD
+# predicate (rows that pass every one) lands in the destination, and ``onError``
+# says what happens to the BAD rows. ``route_to_dlq`` and ``best_effort`` write
+# them to the DLQ via :class:`DLQWriter` and keep the run green; ``fail`` (also
+# when ``onError`` is missing) writes them and fails the run; ``abort_run`` fails
+# the stream before anything is written. ``delivery.dlq.enabled: false`` fails it
+# too, except with ``best_effort``, which then drops the rows and counts them.
 
 
 def _run_post_land_hooks(
@@ -2385,8 +2386,7 @@ def _build_quality_predicates(
     A NULL passes ``range`` and ``regex`` as it does in ``hooks/quality_gate.py``,
     which the other engines read: ``not_null`` is the gate for a missing value.
 
-    Other gate shapes are silently skipped; the runner logs a debug
-    breadcrumb so the operator can see they were ignored.
+    Other gate shapes give no predicate (:func:`unchecked_gates`).
     """
     good_clauses: List[str] = []
     reasons: Dict[str, str] = {}
@@ -2428,6 +2428,117 @@ def _build_quality_predicates(
     good_where = " AND ".join(good_clauses)
     bad_where = f"({good_where}) IS NOT TRUE"
     return good_where, bad_where, reasons
+
+
+#: The severities that report a failing record and store it. With ``error``, ``onError`` decides.
+_REPORTED_SEVERITIES = ("info", "warn")
+
+
+def _gate_entry(index: int, gate: Dict[str, Any]) -> Dict[str, Any]:
+    """What a report says about a gate: the contract's own words, no value of a record."""
+    rule = str(gate.get("rule") or "").strip().lower()
+    single = [gate["column"]] if gate.get("column") else []
+    several = gate.get("columns") or []
+    columns = (several or single) if rule == "not_null" else (single or several)
+    return {
+        "gate": index,
+        "rule": rule,
+        "columns": [str(c) for c in columns],
+        "severity": str(gate.get("severity") or "error"),
+    }
+
+
+def _gate_name(entry: Dict[str, Any]) -> str:
+    on = f" on {', '.join(entry['columns'])}" if entry["columns"] else ""
+    return f"gates[{entry['gate']}] {entry['rule']}{on}"
+
+
+def unchecked_gates(gates: List[Dict[str, Any]]) -> List[str]:
+    """The names of the gates that a DuckDB build does not check."""
+    unchecked = []
+    for index, gate in enumerate(gates):
+        # A column name that cannot be used is not this: the run refuses it.
+        with contextlib.suppress(ValueError):
+            if not _build_quality_predicates([gate])[0]:
+                unchecked.append(_gate_name(_gate_entry(index, gate)))
+    return unchecked
+
+
+def _gate_failures(
+    con: Any, sel: str, gates: List[Tuple[int, Dict[str, Any]]], stream: str
+) -> Tuple[int, List[Dict[str, Any]]]:
+    """How many rows of ``sel`` fail one of ``gates`` (``(index, gate)`` pairs), and an entry
+    for each gate that a row fails. Only counts are read."""
+    checked = [(i, gate, _build_quality_predicates([gate])[0]) for i, gate in gates]
+    checked = [c for c in checked if c[2]]
+    if not checked:
+        return 0, []
+    wheres = [where for _, _, where in checked]
+    counts = ", ".join(
+        f"COUNT(*) FILTER (WHERE ({where}) IS NOT TRUE)"
+        for where in [" AND ".join(wheres), *wheres]
+    )
+    rows, _ = _rejected_rows(con, f"SELECT {counts} FROM ({sel})", stream)  # nosec B608
+    total, *each = rows[0]
+    entries = [
+        {"stream": stream, **_gate_entry(i, gate), "records": n}
+        for (i, gate, _), n in zip(checked, each, strict=True)
+        if n
+    ]
+    return total, entries
+
+
+def _log_gate_failures(entries: List[Dict[str, Any]]) -> None:
+    for entry in entries:
+        LOG.log(
+            logging.INFO if entry["severity"] == "info" else logging.WARNING,
+            "duckdb.quality stream=%s gate=%s severity=%s failed_records=%d",
+            entry["stream"],
+            _gate_name(entry),
+            entry["severity"],
+            entry["records"],
+        )
+
+
+class _GateStop(RuntimeError):
+    """Rows failed an ``error`` gate and the contract lets none of them be left out."""
+
+
+def _gate_stop_reason(
+    stream: str, rejected: int, failed: List[Dict[str, Any]], on_error: str
+) -> str:
+    named = "; ".join(f"{_gate_name(e)}: {e['records']}" for e in failed)
+    why = "onError is abort_run" if on_error == "abort_run" else "delivery.dlq.enabled is false"
+    return (
+        f"{rejected} record(s) of stream '{stream}' failed a quality gate of severity error "
+        f"({named}). {why}, so nothing of the stream was written and its position did not move."
+    )
+
+
+def _stopped_by_gates(
+    con: Any,
+    ctx: RunContext,
+    streams: List[str],
+    error_gates: List[Tuple[int, Dict[str, Any]]],
+    reported_gates: List[Tuple[int, Dict[str, Any]]],
+    on_error: str,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Why the gates stop one of ``streams``, else ``""``, and what the ``reported_gates`` count
+    in all of them: asked before any stream is written."""
+    reasons: List[str] = []
+    reported: List[Dict[str, Any]] = []
+    for stream in streams:
+        try:
+            sel, _ = _apply_incremental_filter(
+                ctx, stream, _select_for_stream(con, ctx, stream), con
+            )
+            rejected, failed = _gate_failures(con, sel, error_gates, stream)
+            reported += _gate_failures(con, sel, reported_gates, stream)[1]
+        except Exception:  # noqa: BLE001 - the stream's own run reports it
+            continue
+        if rejected:
+            reasons.append(_gate_stop_reason(stream, rejected, failed, on_error))
+    return " ".join(reasons), reported
 
 
 def _apply_incremental_filter(
@@ -2933,6 +3044,18 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     quality_config = build_props.get("quality") or {}
     quality_gates = quality_config.get("gates") or []
     on_error = (quality_config.get("onError") or "fail").strip().lower()
+    reported_gates: List[Tuple[int, Dict[str, Any]]] = []
+    error_gates: List[Tuple[int, Dict[str, Any]]] = []
+    for index, gate in enumerate(quality_gates):
+        counted_only = gate.get("severity") in _REPORTED_SEVERITIES
+        (reported_gates if counted_only else error_gates).append((index, gate))
+    error_only = [gate for _, gate in error_gates]
+    # Of delivery.dlq only ``enabled`` is read here.
+    queue_on = ((build_props.get("delivery") or {}).get("dlq") or {}).get("enabled") is not False
+    stops = on_error == "abort_run" or (not queue_on and on_error != "best_effort")
+    drops = not queue_on and not stops
+    gate_failures: List[Dict[str, Any]] = []
+    dropped_total = 0
     dlq_writer: Optional[DLQWriter] = None
     dlq_total_records = 0
     # Set the moment a stream's masked COPY has written, whatever the stream's step after it
@@ -2978,8 +3101,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     except Exception:  # noqa: BLE001 - the stream's own run reports it
                         continue
                     masker.check_before_landing(con, described_sel, stream)
-                    if masker.has_distortion:
-                        _check_dlq_rows_distort(con, masker, described_sel, stream, quality_gates)
+                    if masker.has_distortion and not (stops or drops):
+                        _check_dlq_rows_distort(con, masker, described_sel, stream, error_only)
             except MaskingPolicyError as exc:
                 return _refused_run(ctx, streams_to_run, started_at, t_start, f"masking: {exc}")
             except Exception as exc:  # noqa: BLE001 - the engine's text can hold a value
@@ -2989,6 +3112,19 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 return _refused_run(
                     ctx, streams_to_run, started_at, t_start, f"masking: {safe_message(exc)}"
                 )
+        for name in unchecked_gates(quality_gates):
+            LOG.warning("duckdb.quality.gate_not_checked gate=%s: no DuckDB build checks it", name)
+        # A record that stops the run must not be found after another stream has landed.
+        if stops and len(streams_to_run) > 1:
+            stopped, reported = _stopped_by_gates(
+                con, ctx, streams_to_run, error_gates, reported_gates, on_error
+            )
+            if stopped:
+                _log_gate_failures(reported)
+                refused = _refused_run(ctx, streams_to_run, started_at, t_start, stopped)
+                if reported:
+                    refused.facets["quality_gates"] = reported
+                return refused
         for stream in streams_to_run:
             t_stream = time.time()
             try:
@@ -3003,7 +3139,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # destination) and a BAD set (routed to DLQ). ``good_where``
                 # is empty when no gates are declared; in that case the
                 # original ``sel`` is used unchanged.
-                good_where, bad_where, gate_reasons = _build_quality_predicates(quality_gates)
+                good_where, bad_where, gate_reasons = _build_quality_predicates(error_only)
                 if good_where:
                     landed_sel = f"SELECT * FROM ({sel}) WHERE {good_where}"
                 else:
@@ -3041,7 +3177,16 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # cannot be, the stream stops with its table and its position as they were.
                 bad_rows: List[Any] = []
                 bad_cols: List[str] = []
-                if good_where:
+                dropped = 0
+                _, reported = _gate_failures(con, sel, reported_gates, stream)
+                _log_gate_failures(reported)
+                gate_failures += reported
+                if good_where and (stops or drops):
+                    rejected, failed = _gate_failures(con, sel, error_gates, stream)
+                    if rejected and stops:
+                        raise _GateStop(_gate_stop_reason(stream, rejected, failed, on_error))
+                    dropped = rejected
+                elif good_where:
                     bad_sel = f"SELECT * FROM ({sel}) WHERE {bad_where}"
                     if masker is not None:
                         # The DLQ is on disk too: it gets treated rows, never
@@ -3117,6 +3262,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     _dead_letter(dlq_writer, stream, bad_rows, bad_cols, gate_reasons)
                     bad_records_for_stream = len(bad_rows)
                     dlq_total_records += bad_records_for_stream
+                if dropped:
+                    _log_gate_failures(failed)
+                    gate_failures += failed
+                    dropped_total += dropped
+                    LOG.warning("duckdb.quality.dropped stream=%s records=%d", stream, dropped)
 
                 # Persist cursor for next run (none for full refresh).
                 cursor = _cursor_after_run(
@@ -3324,6 +3474,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         rows_from = "write_before_late_arrival_split"
     facets["landed"] = _landed_facet(ctx, destinations, rows_from)
     facets.update(partition_facets)
+    if gate_failures:
+        facets["quality_gates"] = gate_failures
+    if dropped_total:
+        facets["quality_dropped_records"] = dropped_total
     if masker is not None and masked_output_written:
         if masker.has_distortion:
             # A distortion leaves no shape in the data, so ``fluid verify`` needs to know which

@@ -1963,6 +1963,7 @@ def _run_contract_rules(
         _data_rules_check(validation_result, contract)
         _data_profile_check(validation_result, contract)
         _quality_run_check(validation_result, contract)
+        _unchecked_gate_notes(validation_result, contract)
         _consumer_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
@@ -2394,6 +2395,31 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
                 pointer=pointer,
                 fix="Run the contract on local DuckDB, BigQuery or Databricks, or state the "
                 "check as a rule the platform's own tooling runs.",
+            )
+
+
+def _unchecked_gate_notes(validation_result: ValidationResult, contract: Mapping[str, Any]) -> None:
+    """One note per ``properties.quality.gates[]`` entry that a DuckDB build does not check."""
+    builds = contract.get("builds")
+    for index, build in enumerate(builds if isinstance(builds, list) else []):
+        if not isinstance(build, Mapping) or build.get("pattern") != "acquisition":
+            continue
+        if str(build.get("engine") or "").strip().lower() != "duckdb":
+            continue
+        properties = build.get("properties")
+        quality = properties.get("quality") if isinstance(properties, Mapping) else None
+        gates = quality.get("gates") if isinstance(quality, Mapping) else None
+        if not isinstance(gates, list) or not all(isinstance(g, Mapping) for g in gates):
+            continue
+        from fluid_build._validation_issues import json_pointer
+        from fluid_build.build_runners.duckdb.runner import unchecked_gates
+
+        for name in unchecked_gates(gates):
+            validation_result.add_note(
+                f"builds[{index}] ({build.get('id')}): quality.{name}: a DuckDB build does "
+                "not check this gate.",
+                event="contract_quality_gate_unchecked",
+                pointer=json_pointer(["builds", index, "properties", "quality", "gates"]),
             )
 
 
