@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from fluid_build._schema_versions import schema_label
 from tests.output_ports._serve_harness import serve_runner
 from tests.policy import _consumers
 
@@ -43,7 +44,8 @@ def test_a_clearance_on_an_older_contract_is_refused_before_the_transport_starts
     serve = _serve(tmp_path, monkeypatch, capsys, version)
     rc, err, started = serve(consumer="newsletter", checked=False)
     assert rc == 1
-    assert "0.7.7 preview schema: set the contract's fluidVersion to 0.7.7 to use it" in err
+    said = f"{schema_label('0.7.7')} schema: set the contract's fluidVersion to 0.7.7 to use it"
+    assert said in err
     assert "'audience'" in err and "'clearance'" in err
     assert started == []
 

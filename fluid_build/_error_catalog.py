@@ -2212,6 +2212,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_experimental_part": (
+        [
+            "Nothing is wrong: the part works in the version the contract names. Before you move "
+            + "the contract to a later version, read what changed for that part",
+        ],
+        "validate",
+    ),
     "contract_shared_table_restrictions": (
         [
             "Restrict the column in every expose of the table, or bind the expose that stays open "
@@ -2614,6 +2621,7 @@ _EXAMPLES: Dict[str, str] = {
         "# exposes[].binding\nplatform: aws\nformat: parquet\nlocation:\n"
         "  database: sales\n  table: orders\n  partitionBy: [order_date]\n"
     ),
+    "contract_experimental_part": _VERBOSE,
     "contract_shared_table_restrictions": _VERBOSE,
     "contract_vector_binding": _VERBOSE,
     "contract_continuous_trigger": _BUILD,

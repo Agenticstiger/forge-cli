@@ -21,6 +21,7 @@ import pytest
 import yaml
 
 import fluid_build.cli as cli_mod
+from fluid_build._schema_versions import schema_label
 from fluid_build.cli.validate import run as validate_run
 from fluid_build.forge_datamodel.privacy_policy import validate_privacy_block
 from fluid_build.forge_datamodel.semantics_builder import declared_columns
@@ -294,8 +295,8 @@ class TestJsonSchema:
         contract["fluidVersion"] = "0.7.6"
         messages = self._messages(manager, contract, "0.7.6")
         assert any(
-            "'privacy' (the owner's privacy rules for releases) is a field of the 0.7.7 "
-            "preview schema: set the contract's fluidVersion to 0.7.7" in m
+            "'privacy' (the owner's privacy rules for releases) is a field of the "
+            f"{schema_label('0.7.7')} schema: set the contract's fluidVersion to 0.7.7" in m
             for m in messages
         ), messages
 
@@ -304,7 +305,7 @@ class TestJsonSchema:
         contract["fluidVersion"] = "0.7.6"
         contract["lineagee"] = {}
         messages = self._messages(manager, contract, "0.7.6")
-        assert not any("0.7.7 preview schema" in m for m in messages), messages
+        assert not any(f"{schema_label('0.7.7')} schema" in m for m in messages), messages
 
 
 @pytest.fixture()

@@ -61,6 +61,7 @@ from typing import (
     Tuple,
 )
 
+from ..._schema_versions import is_newer_than_default
 from ...attribution.carriers import FIELD_PARAMETERS, LEGACY_EXEMPT, carrier_field
 from ...attribution.keys import KEY_DOMAIN, KEY_PRODUCT_ID, LEGACY_SPELLINGS, tags_for
 from ...providers._iceberg_catalog import (
@@ -3054,7 +3055,8 @@ def lf_tag_definitions(contract: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]
                 "defined outside the contract by its key.",
                 "Or, in the contract that owns the vocabulary for the domain, declare it at "
                 "the top level: packaging.containers.lfTagVocabulary: isolated (fluidVersion "
-                "0.7.7, preview). A packaging block makes the contract's other containers "
+                f"0.7.7{', preview' if is_newer_than_default('0.7.7') else ''}). "
+                "A packaging block makes the contract's other containers "
                 "follow its mode (isolated by default); a contract with a Kafka or Confluent "
                 "expose then also needs containers.cluster: shared and a pool.",
             ),

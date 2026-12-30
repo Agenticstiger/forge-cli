@@ -20,7 +20,7 @@ from typing import Any, Dict, Optional
 
 from fluid_build.cli._errors import SchemaValidationError
 
-from ._settings import address_without_login, connection_settings
+from ._settings import address_without_login, as_id, connection_settings
 from .registry import Importer, ImportReport
 
 #: Environment fallback for the Airbyte API endpoint, named to parallel the
@@ -101,14 +101,17 @@ class AirbyteImporter(Importer):
                 return {}, report
             primary = sources[0]
             report.mapped_one_to_one.append("source")
-            kind = primary.get("sourceName", "airbyte_source")
+            kind = primary.get("sourceName")
+            if not isinstance(kind, str):  # the API gave no name
+                kind = "airbyte_source"
             connection_config = primary.get("connectionConfiguration") or {}
-            product_id = f"bronze.airbyte_{source.replace('-', '_')}"
+            product_id = as_id(f"bronze.airbyte_{source.replace('-', '_')}")
             # The newest stable bundled schema, never a literal: one goes stale every release.
             from fluid_build._schema_versions import latest_bundled_version
 
+            version = latest_bundled_version()
             contract = {
-                "fluidVersion": latest_bundled_version(),
+                "fluidVersion": version,
                 "kind": "DataProduct",
                 "id": product_id,
                 "name": f"Imported from Airbyte: {kind}",
@@ -128,7 +131,9 @@ class AirbyteImporter(Importer):
                         "properties": {
                             "source": {
                                 "kind": kind.lower(),
-                                "connection": connection_settings(connection_config, report),
+                                "connection": connection_settings(
+                                    connection_config, report, version=version
+                                ),
                                 "mode": "full_refresh",
                                 "streams": [],
                             },

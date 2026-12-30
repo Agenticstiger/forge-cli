@@ -49,8 +49,9 @@ from .._deployment_host_policy import ALLOWLIST_ENV, is_listed
 LOG = logging.getLogger("fluid.build_runners.dbt.profiles")
 
 #: Whether a host the operator has not chosen stops the run or is named in a warning. The one
-#: place that decides it. A link-local or metadata address stops the run in either case.
-UNCHOSEN_HOST_STOPS = False
+#: place that decides it: it stops since 0.57.0 (0.56.0 warned). A link-local or metadata
+#: address stops the run in either case.
+UNCHOSEN_HOST_STOPS = True
 
 #: The operator's own host for the ``type`` of an output.
 _OPERATOR_HOSTS = {
@@ -313,7 +314,7 @@ def _judge(build_id: str, places: List[_Place], *, kind: str, sent: str) -> None
         if unread:
             error.what = f"build '{build_id}': forge cannot read {where}, a file of the dbt project"
             error.why = "It names the host dbt signs in to, so forge cannot tell which one that is."
-            error.fix = f"Correct the YAML of {where}."
+            error.fix = f"Correct the YAML of {where}, and let the user of the build read it."
         if never or UNCHOSEN_HOST_STOPS:
             raise error
         if (where, str(host)) not in _WARNED:

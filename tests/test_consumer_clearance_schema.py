@@ -9,6 +9,7 @@ import copy
 
 import pytest
 
+from fluid_build._schema_versions import schema_label
 from fluid_build.schema_manager import FluidSchemaManager
 from tests.policy import _consumers
 
@@ -66,7 +67,7 @@ def test_an_older_schema_refuses_the_field_and_names_the_preview(manager, field)
     assert not result.is_valid
     text = " ".join(str(each) for each in result.errors)
     assert f"'{field}'" in text
-    assert "0.7.7" in text and "preview" in text
+    assert f"{schema_label('0.7.7')} schema" in text
 
 
 def test_the_description_no_longer_says_the_block_is_unread():

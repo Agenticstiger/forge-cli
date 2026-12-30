@@ -206,8 +206,12 @@ class TestFluidSchemaManager:
         assert "0.5.7" not in mgr.BUNDLED_VERSIONS
         assert "0.4.0" not in mgr.BUNDLED_VERSIONS
 
-    def test_latest_bundled_version(self):
-        assert FluidSchemaManager.latest_bundled_version() == "0.7.6"
+    @pytest.mark.parametrize(
+        "previews, latest", [({"0.7.7"}, "0.7.6"), (set(), "0.7.7")], ids=["preview", "default"]
+    )
+    def test_latest_bundled_version(self, monkeypatch, previews, latest):
+        monkeypatch.setattr(FluidSchemaManager, "PREVIEW_VERSIONS", frozenset(previews))
+        assert FluidSchemaManager.latest_bundled_version() == latest
 
     def test_detect_version_from_contract(self):
         mgr = FluidSchemaManager()

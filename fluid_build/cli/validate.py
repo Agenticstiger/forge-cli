@@ -1037,6 +1037,28 @@ def _add_governance_notes(
             info(logger, f"Governance note skipped: {exc}")
 
 
+def _add_experimental_part_notes(
+    validation_result: ValidationResult, contract: Mapping[str, Any], args, logger: logging.Logger
+) -> None:
+    """One note that names the experimental parts of its schema version the contract uses
+    (``fluid_build.experimental_parts``), with their places for ``--verbose`` and the JSON
+    output. A note: ``--strict`` does not fail on it."""
+    try:
+        from fluid_build.experimental_parts import experimental_note
+
+        note = experimental_note(contract)
+        if note is not None:
+            validation_result.add_note(
+                note.message,
+                event="contract_experimental_part",
+                pointer="",
+                parts=[use._asdict() for use in note.parts],
+            )
+    except Exception as exc:  # noqa: BLE001 - a note never decides the result
+        if args.verbose:
+            info(logger, f"Experimental part notes skipped: {type(exc).__name__}")
+
+
 def _add_semantic_view_notes(
     validation_result: Any, contract: Dict[str, Any], args: Any, logger: Any
 ) -> None:
@@ -1688,6 +1710,7 @@ def _run_contract_rules(
 
         _add_governance_notes(validation_result, contract, args, logger)
         _add_semantic_view_notes(validation_result, contract, args, logger)
+        _add_experimental_part_notes(validation_result, contract, args, logger)
 
         _check_glue_layout(validation_result, contract)
 
@@ -4395,6 +4418,8 @@ def _output_text_results(result: ValidationResult, args, logger: logging.Logger)
             _print_numbered("Validation Warnings:", result.warnings)
         if result.notes:
             _print_numbered("Validation Notes:", result.notes)
+        if args.verbose:
+            _print_note_places(result)
 
     # Verbose information
     if args.verbose and not args.quiet:
@@ -4417,6 +4442,18 @@ def _output_text_results(result: ValidationResult, args, logger: logging.Logger)
         return 1
     else:
         return 0
+
+
+def _print_note_places(result: ValidationResult) -> None:
+    """For each experimental part a note names, its first place and how many more."""
+    for parts in (getattr(result, "note_parts", None) or {}).values():
+        cprint("Experimental parts:")
+        cprint("===================")
+        for part in parts:
+            more = part["further_places"]
+            others = f" (and {more} more place{'s' if more > 1 else ''})" if more else ""
+            _cprint_literal(f" - {part['name']}: {part['place']}{others}")
+        cprint()
 
 
 def _print_numbered(title: str, items: List[str]) -> None:

@@ -573,6 +573,8 @@ def test_validate_prints_each_missing_entry_once(contract, tmp_path, monkeypatch
     lines = [
         line for line in capsys.readouterr().out.splitlines() if line[:4].strip()[:1].isdigit()
     ]
+    # The contract is one of 0.7.7: a note names its experimental parts.
+    lines = [line for line in lines if "experimental part" not in line]
     assert len(lines) == 3, lines
     assert sum("b-1.msk.example" in line for line in lines) == 1
     assert sum("schema-registry.example.internal" in line for line in lines) == 2

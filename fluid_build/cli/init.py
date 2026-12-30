@@ -1292,6 +1292,18 @@ def print_template_not_found(template_name: str) -> None:
         warning(f"Template '{template_name}' not found")
 
 
+#: The top-level ``fluidVersion`` line of a template's contract.
+_VERSION_LINE = re.compile(rb"^fluidVersion:[^\r\n]*", re.MULTILINE)
+
+
+def _declare_the_default_version(contract: Path) -> None:
+    """A template's contract declares the default schema version, whatever its file says."""
+    if not contract.is_file():
+        return
+    line = f"fluidVersion: {_latest_fluid_version()}".encode("ascii")
+    contract.write_bytes(_VERSION_LINE.sub(line, contract.read_bytes(), count=1))
+
+
 def copy_template(project_dir: Path, template_name: str, logger: logging.Logger) -> bool:
     """Copy template files to project directory"""
 
@@ -1333,6 +1345,7 @@ def copy_template(project_dir: Path, template_name: str, logger: logging.Logger)
                     _copy_tree_filtered(item, target)
 
         _copy_tree_filtered(templates_dir, project_dir)
+        _declare_the_default_version(project_dir / "contract.fluid.yaml")
 
         if RICH_AVAILABLE:
             console.print(f"✅ Copied template files from {template_name}")

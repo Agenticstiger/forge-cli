@@ -5,41 +5,9 @@
 # list <results>` does it from the junit files). A module's path stands for a module that
 # cannot be collected, so none of its tests run.
 
-# reason: A real fault: `fluid import` writes a placeholder into a password field, which 0.7.7 refuses (only secretRef).
-tests/cli/import_workflow/test_import_full_matrix.py::TestAirbyteImporter::test_imports_from_mock_workspace
-tests/cli/import_workflow/test_import_full_matrix.py::TestMeltanoImporter::test_imports_minimal_project
-tests/cli/import_workflow/test_import_full_matrix.py::TestSingerImporter::test_imports_tap_config
-
-# reason: Expects 0.7.6 to be the default version, or 0.7.7 to be a preview.
+# reason: A generated sheet and an example contract that name the default version: both change with it.
 tests/agent_skills/test_reference_drift.py::test_generated_references_are_current
 tests/agent_skills/test_skill_pack.py::test_example_contracts_validate[example.contract.fluid.yaml]
-tests/cli/test_dbt_manifest_importer.py::TestRelationshipAndValidityImport::test_a_project_without_them_keeps_the_stable_version
-tests/cli/test_dbt_manifest_importer.py::TestRelationshipAndValidityImport::test_a_target_in_another_product_is_reported_not_written
-tests/cli/test_dbt_manifest_importer.py::TestRelationshipAndValidityImport::test_entity_graph_join_becomes_a_relationship
-tests/cli/test_doctor_preflight.py::test_json_report_matches_the_golden_file
-tests/streaming/test_types.py::test_preview_only_and_no_default_bump
-tests/test_schema_077_aws_streaming.py::TestFixture::test_077_stays_a_preview_and_076_the_default
-tests/test_schema_077_data_rules.py::TestPreviewGate::test_077_is_still_a_preview_and_not_the_default
-tests/test_schema_077_semantic_relationships.py::TestAbsent::test_077_is_still_a_preview_and_not_the_default
-tests/test_schema_manager.py::TestFluidSchemaManager::test_latest_bundled_version
 
 # reason: Four invalid 0.7.1 examples: the sample in the `validate --format json` error names the default version.
 tests/fragments/test_compat_gate.py::TestSinceTheLastRelease::test_the_bytes_are_those_of_the_last_release[validate]
-
-# reason: Takes the newest preview version, and with 0.7.7 the default there is none.
-tests/providers/test_odps_import_version_pin.py
-tests/providers/test_pinned_id_portability.py
-tests/test_validate_cmd.py::test_an_explicit_min_version_can_still_opt_into_a_preview
-
-# reason: Expects an imported product's version under extensions; 0.7.7 has a root `version` for it.
-tests/providers/test_odps_import_normalisation.py::TestNothingIsLost::test_homeless_product_fields_are_in_the_bucket
-
-# reason: Expects the lower-case Airflow ids 0.7.6 takes; 0.7.7 takes capitals, so an import keeps them.
-tests/cli/import_workflow/test_airflow_ids.py::test_a_dag_id_with_capitals_keeps_its_airflow_block_under_a_fluid_id
-tests/cli/import_workflow/test_airflow_ids.py::test_a_product_made_of_a_dag_or_a_task_is_named_after_its_recorded_id[dag]
-tests/cli/import_workflow/test_airflow_ids.py::test_a_product_made_of_a_dag_or_a_task_is_named_after_its_recorded_id[task]
-tests/cli/import_workflow/test_airflow_ids.py::test_a_task_named_after_the_function_it_runs_keeps_both_under_its_recorded_id
-tests/cli/import_workflow/test_airflow_ids.py::test_ids_recorded_under_another_id_are_listed_up_to_a_bound
-tests/cli/import_workflow/test_airflow_ids.py::test_task_ids_are_mapped_and_every_dependency_names_the_recorded_id
-tests/cli/import_workflow/test_airflow_ids.py::test_the_shape_of_a_python_task_estate_keeps_its_dags_tasks_and_dependencies
-tests/cli/import_workflow/test_airflow_ids.py::test_two_ids_that_map_to_one_are_told_apart_in_file_order_and_said

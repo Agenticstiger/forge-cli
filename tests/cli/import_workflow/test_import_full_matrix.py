@@ -251,10 +251,8 @@ class TestSingerImporter:
         assert contract["builds"][0]["engine"] == "meltano"
         # Tap kind derived from filename.
         assert contract["builds"][0]["properties"]["source"]["kind"] == "postgres"
-        # Secret redacted.
-        assert "secret" not in json.dumps(
-            contract["builds"][0]["properties"]["source"]["connection"]
-        )
+        # Secret redacted: no setting holds it (``secretRef``, the key, is not it).
+        assert "secret" not in contract["builds"][0]["properties"]["source"]["connection"].values()
 
     def test_with_target_config(self, tmp_path: Path):
         tap = tmp_path / "tap-stripe.json"

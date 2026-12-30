@@ -41,6 +41,8 @@ from typing import Any, Dict, Optional
 import pytest
 import yaml
 
+from fluid_build import _schema_versions
+from fluid_build._schema_versions import newest_stable
 from fluid_build.providers.odcs.mappers.extras import FLUID_EXTRAS_PROPERTY
 from fluid_build.providers.odcs.provider import OdcsProvider
 from fluid_build.providers.odps_standard import BitolOdpsProvider
@@ -51,14 +53,21 @@ from fluid_build.schema_manager import FluidSchemaManager, SchemaManager, Valida
 WITH_FIELDS = "0.7.6"
 #: A bundled version without them: its closed objects refuse every one.
 WITHOUT_FIELDS = "0.7.5"
-#: The default: what a document that records nothing, or a refused value, declares.
-STABLE = SchemaManager.latest_bundled_version()
-#: The open preview: honoured when a document records it, never the default.
-PREVIEW = [v for v in SchemaManager.BUNDLED_VERSIONS if v in SchemaManager.PREVIEW_VERSIONS][-1]
+#: A version newer than the default: honoured when a document records it, never the default.
+#: These cases run with it as a preview, whichever side of the line the package is on.
+PREVIEW = "0.7.7"
+#: The default beside it: what a document that records nothing, or a refused value, declares.
+STABLE = newest_stable(SchemaManager.BUNDLED_VERSIONS, {PREVIEW})
 
 # A UUID, the case ``exposeContract.id`` exists for: a catalog that requires an
 # id format of its own cannot be served by the derived ``{product}.{expose}``.
 PORT_CONTRACT_ID = "3f2b1c9e-7a44-4d21-9b55-0e6c8a1d2f30"
+
+
+@pytest.fixture(autouse=True)
+def _a_version_newer_than_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    for owner in (FluidSchemaManager, _schema_versions):
+        monkeypatch.setattr(owner, "PREVIEW_VERSIONS", frozenset({PREVIEW}))
 
 
 @pytest.fixture

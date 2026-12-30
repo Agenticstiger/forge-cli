@@ -361,6 +361,7 @@ def test_the_output_dbt_uses_is_judged(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    stops: bool,
     target: Optional[str],
     profile_target: str,
     named: str,
@@ -370,11 +371,14 @@ def test_the_output_dbt_uses_is_judged(
     dev = {"type": "postgres", "host": "localhost", "password": PASSWORD}
     outputs = {"dev": dev, "prod": {**dev, "host": "library.invalid"}}
     _write(tmp_path, dev, outputs=outputs, target=profile_target)
-    said = _said(False, caplog, tmp_path)
+    said = _said(stops, caplog, tmp_path)
     assert ("shelf.outputs.prod.host" in said) is bool(named)
 
 
-def test_a_warning_comes_once_in_a_run(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_a_warning_comes_once_in_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(hosts, "UNCHOSEN_HOST_STOPS", False)
     _write(tmp_path, FOREIGN["postgres"])
     for _ in range(3):
         resolve_dbt_profiles_dir(BUILD, tmp_path, PROJECT)
@@ -413,6 +417,7 @@ def test_the_operator_s_own_profile_is_not_judged(
 def test_the_host_of_an_artifact_upload_is_judged(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    stops: bool,
     switch: str,
     value: str,
     tenant: Optional[str],
@@ -421,10 +426,15 @@ def test_the_host_of_an_artifact_upload_is_judged(
     monkeypatch.setenv(switch, value)
     monkeypatch.setenv("DBT_CLOUD_TOKEN", "open-sesame-123")  # pragma: allowlist secret
     monkeypatch.setenv(LIST, "gym.invalid")
-    hosts.check_artifact_upload(BUILD, {"dbt-cloud": {"tenant_hostname": tenant}})
-    assert named in caplog.text and bool(caplog.text) is bool(named)
-    assert ("sends DBT_CLOUD_TOKEN to" in caplog.text) is bool(named)
-    assert "open-sesame" not in caplog.text
+    try:
+        hosts.check_artifact_upload(BUILD, {"dbt-cloud": {"tenant_hostname": tenant}})
+        said = caplog.text
+    except hosts.DbtProfileHostError as exc:
+        assert stops
+        said = f"{exc.what} {exc.why} {exc.fix}"
+    assert named in said and bool(said) is bool(named)
+    assert ("sends DBT_CLOUD_TOKEN to" in said) is bool(named)
+    assert "open-sesame" not in said
 
 
 def test_a_refused_host_stops_the_build_before_dbt(
@@ -454,3 +464,30 @@ def test_the_profile_of_forge_s_own_scaffold_is_no_message(
     [profile] = yaml.safe_load(path.read_text(encoding="utf-8"))
     hosts.check_profile_hosts(BUILD, path, profile, None)
     assert caplog.text == ""
+
+
+class TestWhatARunDoesAsReleased:
+    """Without a test's own setting: a host the operator has not chosen stops the run."""
+
+    @pytest.mark.parametrize("name", FOREIGN)
+    def test_an_unchosen_host_stops_and_the_message_gives_the_entry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "own")
+        _write(tmp_path, FOREIGN[name])
+        with pytest.raises(hosts.DbtProfileHostError) as refused:
+            resolve_dbt_profiles_dir(BUILD, tmp_path, PROJECT)
+        host = "library.snowflakecomputing.com" if name == "account" else "library.invalid"
+        assert f'{LIST}="{host}"' in refused.value.fix
+        monkeypatch.setenv(LIST, host)
+        assert resolve_dbt_profiles_dir(BUILD, tmp_path, PROJECT)[0] == tmp_path
+
+    @pytest.mark.parametrize("name", CHOSEN)
+    def test_a_chosen_or_near_host_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        monkeypatch.setenv("SHELF_HOST", "garden.invalid")
+        monkeypatch.setenv("DATABRICKS_HOST", "https://gym.invalid/")
+        monkeypatch.setenv("SNOWFLAKE_ACCOUNT", "org-gym")
+        _write(tmp_path, CHOSEN[name])
+        assert resolve_dbt_profiles_dir(BUILD, tmp_path, PROJECT)[0] == tmp_path

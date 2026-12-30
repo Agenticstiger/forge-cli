@@ -876,7 +876,7 @@ def test_k08_the_id_with_a_defs_pointer_names_a_definition(authoring: Dict[str, 
 
 
 def test_k09_the_bundled_file_is_what_the_generator_writes() -> None:
-    assert schema_authoring.AUTHORING_VERSIONS == ("0.7.6",)  # SG-29: no older variants
+    assert schema_authoring.AUTHORING_VERSIONS == ("0.7.6", "0.7.7")  # none older than these
     for version in schema_authoring.AUTHORING_VERSIONS:
         path = schema_authoring.authoring_schema_path(version)
         assert path.read_bytes() == schema_authoring.render(version).encode("utf-8")

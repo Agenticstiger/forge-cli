@@ -25,6 +25,7 @@ from typing import Any, Dict
 import pytest
 import yaml
 
+from fluid_build._schema_versions import is_newer_than_default
 from fluid_build.cli.import_workflow import DbtManifestImporter, get_importer
 from fluid_build.schema_manager import FluidSchemaManager
 
@@ -1233,7 +1234,7 @@ def _semantic_lint(contract: Dict[str, Any]) -> tuple:
 class TestRelationshipAndValidityImport:
     def test_a_project_without_them_keeps_the_stable_version(self, v12_contract):
         contract, report = v12_contract
-        assert contract["fluidVersion"] == FluidSchemaManager.latest_bundled_version() == "0.7.6"
+        assert contract["fluidVersion"] == FluidSchemaManager.latest_bundled_version()
         assert not any((e.get("semantics") or {}).get("relationships") for e in contract["exposes"])
         assert not any("fluidVersion" in note for note in report.notes)
 
@@ -1251,7 +1252,9 @@ class TestRelationshipAndValidityImport:
         ]
         assert any("relationships[orders_to_customers]" in m for m in report.mapped_one_to_one)
         assert contract["fluidVersion"] == "0.7.7"
-        assert any("fluidVersion 0.7.7 (preview)" in note for note in report.notes)
+        # The note says a contract was moved to a preview; with 0.7.7 the default none is.
+        moved = any("fluidVersion 0.7.7 (preview)" in note for note in report.notes)
+        assert moved is is_newer_than_default("0.7.7")
         result = schema_manager.validate_contract(
             contract, schema_version="0.7.7", offline_only=True
         )
@@ -1325,7 +1328,8 @@ class TestRelationshipAndValidityImport:
             if any(e["exposeId"] == "orders" for e in c["exposes"])
         }
         assert set(versions.values()) == {"0.7.7"}
-        assert {c["fluidVersion"] for c in contracts if c["id"] not in versions} <= {"0.7.6"}
+        others = {c["fluidVersion"] for c in contracts if c["id"] not in versions}
+        assert others <= {FluidSchemaManager.latest_bundled_version()}
 
 
 @pytest.mark.integration

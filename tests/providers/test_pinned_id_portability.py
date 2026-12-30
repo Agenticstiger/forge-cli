@@ -45,6 +45,8 @@ from typing import Any, Dict, List, Optional
 import pytest
 import yaml
 
+from fluid_build import _schema_versions
+from fluid_build._schema_versions import newest_stable
 from fluid_build.cli.validate import run_on_contract_dict
 from fluid_build.providers.odcs import OdcsProvider
 from fluid_build.providers.odcs.mappers.extras import FLUID_EXTRAS_PROPERTY
@@ -66,12 +68,18 @@ pytestmark = pytest.mark.unit
 #: A bundled version without ``exposeContract.id``, column ``quality`` or the
 #: structured root ``description``.
 WITHOUT_FIELDS = "0.7.5"
-#: The default a document that records no version is imported at.
-STABLE = FluidSchemaManager.latest_bundled_version()
-#: The open preview: a version that has the fields and is never the default.
-PREVIEW = [
-    v for v in FluidSchemaManager.BUNDLED_VERSIONS if v in FluidSchemaManager.PREVIEW_VERSIONS
-][-1]
+#: A version newer than the default: it has the fields and is never the default. These cases
+#: run with it as a preview, whichever side of the line the package is on.
+PREVIEW = "0.7.7"
+#: The default beside it, which a document that records no version is imported at.
+STABLE = newest_stable(FluidSchemaManager.BUNDLED_VERSIONS, {PREVIEW})
+
+
+@pytest.fixture(autouse=True)
+def _a_version_newer_than_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    for owner in (FluidSchemaManager, _schema_versions):
+        monkeypatch.setattr(owner, "PREVIEW_VERSIONS", frozenset({PREVIEW}))
+
 
 URN = "urn:acme:contract:hourly-orders:v1"
 PRODUCT_ID = "gold.hourly_orders"

@@ -1814,6 +1814,7 @@ def _pin_relationships_version(contracts: List[Dict[str, Any]], report: ImportRe
 
     Every other contract keeps the newest stable version, and its digest.
     """
+    from fluid_build._schema_versions import marked_if_preview
     from fluid_build.forge_datamodel.semantics_builder import version_for_relationship_keys
 
     for contract in contracts:
@@ -1821,7 +1822,8 @@ def _pin_relationships_version(contracts: List[Dict[str, Any]], report: ImportRe
         if needed is None:
             continue
         report.notes.append(
-            f"{contract['id']}: fluidVersion {needed} (preview), because the contract carries "
+            f"{contract['id']}: fluidVersion {marked_if_preview(needed)}, because the "
+            f"contract carries "
             f"relationships or an SCD validity window, which only the {needed} schema holds"
         )
         contract["fluidVersion"] = needed

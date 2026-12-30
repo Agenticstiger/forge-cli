@@ -67,7 +67,8 @@ def test_depth_bounded():
 
 def test_preview_only_and_no_default_bump(contract, tmp_path):
     manager = FluidSchemaManager(cache_dir=tmp_path)
-    assert manager.latest_bundled_version() == "0.7.6"
+    default = "0.7.6" if "0.7.7" in manager.PREVIEW_VERSIONS else "0.7.7"
+    assert manager.latest_bundled_version() == default
     result = manager.validate_contract(contract, offline_only=True)
     assert result.is_valid, result.errors
     stable = copy.deepcopy(contract)

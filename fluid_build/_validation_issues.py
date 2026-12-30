@@ -12,6 +12,9 @@ least one, again as an entry of ``issues``::
      "pointer": "/metadata/owner/email", "message": "...", "fix": "...",
      "example": "...", "docs_url": "https://..."}
 
+The note about experimental parts of a schema version also has ``parts``: for each one its
+``name``, the ``pointer`` of its first place and ``further_places``, how many more there are.
+
 ``code`` is the catalog slug (:mod:`fluid_build._error_catalog`) of the check
 that found the problem, ``pointer`` is an RFC 6901 JSON pointer into the
 validated document (``""`` is the whole document), and ``fix`` and ``example``
@@ -177,6 +180,7 @@ def build_issues(result: Any) -> List[Dict[str, Any]]:
     from fluid_build import _error_catalog as catalog
 
     meta: Mapping[str, Tuple[str, str, str]] = getattr(result, "issue_meta", None) or {}
+    note_parts: Mapping[str, Any] = getattr(result, "note_parts", None) or {}
     issues: List[Dict[str, Any]] = []
     for severity, attribute in _SEVERITIES:
         for message in getattr(result, attribute, None) or []:
@@ -196,4 +200,9 @@ def build_issues(result: Any) -> List[Dict[str, Any]]:
                     "docs_url": catalog.docs_url_for(advice),
                 }
             )
+            if message in note_parts:
+                issues[-1]["parts"] = [
+                    {key: part[key] for key in ("name", "pointer", "further_places")}
+                    for part in note_parts[message]
+                ]
     return issues

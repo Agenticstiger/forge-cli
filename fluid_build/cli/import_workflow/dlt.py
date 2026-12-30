@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from fluid_build.util.source_names import usable_names
 
+from ._settings import as_id
 from .registry import Importer, ImportReport
 
 
@@ -47,7 +48,12 @@ class DltImporter(Importer):
 
         destination_type = state.get("destination_type") or "duckdb"
         dataset_name = state.get("dataset_name") or "bronze"
-        source_name = state.get("source_name") or source
+        source_name = state.get("source_name")
+        if not isinstance(source_name, str) or not source_name:
+            source_name = source
+        schemas = state.get("schemas")
+        if not isinstance(schemas, (dict, list)):  # ``null``, or no list of names at all
+            schemas = []
 
         # FLUID identifier regex: ``^[a-z0-9_][a-z0-9_.-]*[a-z0-9_]$``. When
         # the source is an absolute path we slug the basename, not the full
@@ -58,7 +64,7 @@ class DltImporter(Importer):
         )
         if not slug:
             slug = "pipeline"
-        product_id = f"bronze.dlt_{slug}"
+        product_id = as_id(f"bronze.dlt_{slug}")
         # The newest stable bundled schema, never a literal: one goes stale every release.
         from fluid_build._schema_versions import latest_bundled_version
 
@@ -86,7 +92,9 @@ class DltImporter(Importer):
                             "connection": {},
                             "mode": "full_refresh",
                             "streams": usable_names(
-                                "stream", state.get("schemas", {}), report.unsupported.append
+                                "stream",
+                                [name for name in schemas if isinstance(name, str)],
+                                report.unsupported.append,
                             ),
                         },
                         "sink": {"format": "parquet"},
