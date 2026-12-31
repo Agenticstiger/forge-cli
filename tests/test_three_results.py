@@ -270,6 +270,44 @@ def test_the_text_shows_the_three_apart(run) -> None:
     assert out.index("Not Consistent:") < out.index("orderz") < out.index("Advice:")
 
 
+def test_a_contract_that_only_forge_refuses_is_called_valid_fluid(run) -> None:
+    """FLUID 0.8 takes any name. "Invalid FLUID contract" was wrong for one Forge cannot run."""
+    contract = _contract()
+    contract["exposes"][0]["binding"]["platform"] = "garden-cloud"
+
+    code, out = run(contract)
+
+    assert code == 1
+    assert (
+        "❌ This data-product-forge cannot run the contract (1 error(s)). It is valid FLUID "
+        "0.8.0-preview.1." in " ".join(out.split())
+    )
+    # What a passed run prints, and what people and scripts look for.
+    assert "Valid FLUID contract" not in out and "garden-cloud" in out
+    assert run(contract, "--spec-only")[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("version", "broken"),
+    [
+        ("0.8.0-preview.1", {"surprise": True}),
+        ("0.8.0-preview.1", {"surprise": True, "platform": "garden-cloud"}),
+        ("0.7.7", {"platform": "garden-cloud"}),
+    ],
+)
+def test_a_contract_the_schema_refuses_is_called_invalid(run, version, broken) -> None:
+    contract = _contract(version)
+    if "platform" in broken:
+        contract["exposes"][0]["binding"]["platform"] = broken["platform"]
+    if "surprise" in broken:
+        contract["surprise"] = True
+
+    code, out = run(contract)
+
+    assert code == 1
+    assert "❌ Invalid FLUID contract" in out and "It is valid FLUID" not in out
+
+
 def test_not_valid_stays_the_schemas_result(run) -> None:
     contract = _typo()
     contract["surprise"] = True

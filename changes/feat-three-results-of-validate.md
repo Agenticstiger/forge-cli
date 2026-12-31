@@ -9,10 +9,11 @@
   written into the contract. Advice changes neither the result nor the exit code, also not with
   `--strict`. 0.8.0 takes a password written in `connection.password`, which 0.7.7 refuses: it
   is advice now, and `plan`, `apply`, `generate`, `publish` and the other commands that act
-  print that advice once as a warning. Name the secret with `secretRef`. Text output shows
-  each result in its own list. `--format json` adds `consistency` and
-  `advice`, each only when it has an entry. `--spec-only` checks the first two and prints the
-  advice. A contract of 0.7 is judged as before.
+  print that advice once as a warning. Name the secret with `secretRef`. Text output shows each
+  result in its own list. When FLUID accepts the contract and only Forge refuses it, for a
+  platform it does not know for example, the first line says so. `--format json` adds
+  `consistency` and `advice`, each only when it has an entry. `--spec-only` checks the first
+  two and prints the advice. A contract of 0.7 is judged as before.
 
 ### Changed
 
