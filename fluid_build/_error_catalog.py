@@ -455,6 +455,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "schema-evolution",
     ),
+    "contract_column_type_not_read": (
+        [
+            "Write one data type, for example string, decimal(18,4) or array<struct<a:int>>",
+            "Take a default or another clause out of the type: the contract has other fields for it",
+        ],
+        "schema-evolution",
+    ),
     "contract_name_unknown": (
         [
             "Write the name as the message gives it: a name is taken exactly as written",
@@ -2748,6 +2755,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
+    "contract_column_type_not_read": _VERBOSE,
     "contract_name_unknown": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
     "contract_overlay_missing": "fluid validate contract.fluid.yaml --offline --env prod",
