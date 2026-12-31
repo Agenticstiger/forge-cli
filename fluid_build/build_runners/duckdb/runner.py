@@ -2718,9 +2718,37 @@ def _apply_incremental_filter(
     # literal for a scalar one. It quotes through ``quote_ansi_string_literal``,
     # so a tampered state file cannot inject SQL into the WHERE clause.
     column_type = _cursor_column_type(con, base_sel, cursor_field_safe) if con is not None else None
+    if column_type == "VARCHAR":
+        _warn_rows_left_out(con, base_sel, stream, cursor_field_safe, str(last_value))
     predicate = _cursor_comparison(cursor_field_safe, last_value, column_type)
     filtered = f"SELECT * FROM ({base_sel}) WHERE {predicate}"
     return filtered, last_value
+
+
+def _warn_rows_left_out(
+    con: Any, base_sel: str, stream: str, field_sql: str, position: str
+) -> None:
+    """Warn of the rows that the filter leaves out because the cursor is text: their number is
+    greater than the position, and their text is not. Asked only where the position is a number."""
+    if not re.fullmatch(r"\s*[+-]?\d+(\.\d+)?\s*", position):
+        return
+    literal = quote_ansi_string_literal(position)
+    greater = f"TRY_CAST({field_sql} AS DECIMAL(38, 9)) > CAST({literal} AS DECIMAL(38, 9))"
+    try:
+        rows = con.execute(  # nosec B608
+            f"SELECT count(*) FROM ({base_sel}) WHERE {greater} AND {field_sql} <= {literal}"
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - the load itself says what is wrong with the source
+        return
+    if rows and rows[0][0]:
+        LOG.warning(
+            "duckdb.cursor.rows_left_out stream=%s rows=%s: the cursor_field %s is text, and as "
+            "text 10 comes before 9, so these rows with a greater number are not loaded. Read it "
+            "as a number, or use another cursor_field.",
+            stream,
+            rows[0][0],
+            field_sql,
+        )
 
 
 #: A trailing UTC offset on a timestamp DuckDB rendered as text: ``Z``, or a
@@ -2921,7 +2949,10 @@ def _cursor_after_run(
         con = _connect_for_destination(ctx)
         try:
             relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
-            row = first_row(con.execute(f"SELECT MAX({cursor_field_safe}) FROM {relation}"))
+            # Not MAX: DuckDB 1.5.0 answers it for a text column of a Parquet file from the
+            # file's statistics, which hold eight characters of it.
+            top = f"arg_max({cursor_field_safe}, {cursor_field_safe})"
+            row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
         finally:
             con.close()
         new_value = row[0] if row is not None else None

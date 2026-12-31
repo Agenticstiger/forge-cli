@@ -56,6 +56,10 @@ _TEMPORAL_TEXT = {
     ),
 }
 _FRACTION = "TRY_CAST({column} AS DECIMAL(38,18)) % 1 <> 0"
+_INEXACT = ("DOUBLE", "FLOAT")
+_WHOLE_GUESSED = ("BIGINT", "HUGEINT", "UBIGINT")
+#: The text of a date or a time whose order is that of the text, where all are of one length.
+_SORTS_AS_TEXT = r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z?)?$"
 _DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)")
 #: The entries of ``ctx.extras`` that keep what a run has read of each stream.
 _READS = "declared_type_reads"
@@ -257,6 +261,7 @@ def _decide(
         typed = {"csv": _typed_csv, "json": _typed_json, "sqlite": _typed_sqlite}[reader]
         try:
             read.sql, read.as_declared = typed(con, ctx, stream, select_sql, declared)
+            _refuse_text_cursor(con, ctx, stream, select_sql, read)
         except DeclaredValueError:
             raise
         except Exception:
@@ -267,6 +272,36 @@ def _decide(
     if not newer:
         _warn_not_as_declared(con, ctx, stream, select_sql, read, expose, map_type)
     return read
+
+
+def _refuse_text_cursor(con: Any, ctx: Any, stream: str, select_sql: str, read: _Read) -> None:
+    """Stop an incremental load that would compare its cursor as text where the source holds
+    numbers, or dates spelled in another order: ``10`` comes before ``9``, and the next load would
+    leave rows out without a word."""
+    if not ctx.source.cursor_field or not ctx.source.mode.value.startswith("incremental_"):
+        return
+    for name, (duck, said) in read.as_declared.items():
+        if name.lower() != ctx.source.cursor_field.lower() or duck != "VARCHAR":
+            continue
+        guess = next(str(r[1]) for r in describe(con, ctx, select_sql) if str(r[0]) == name)
+        if guess in ("VARCHAR", "JSON"):
+            return
+        holds, declare = "numbers: as text, 10 comes before 9", "a number type, such as bigint"
+        if guess in ("DATE", "TIME") or guess.startswith("TIMESTAMP"):
+            column = quote_identifier_for("duckdb", name)
+            pattern = quote_ansi_string_literal(_SORTS_AS_TEXT)
+            other, short, long = con.execute(  # nosec B608
+                f"SELECT count_if(NOT regexp_matches({column}, {pattern})), "
+                f"min(length({column})), max(length({column})) FROM ({read.sql})"
+            ).fetchall()[0]
+            if not other and short == long:
+                return
+            holds, declare = "dates or times that sort otherwise as text", "date or timestamp"
+        source = _table(ctx, stream) if ctx.source.kind == "sqlite" else _file(ctx, stream)
+        raise DeclaredValueError(
+            f"the cursor_field '{name}' is declared {said}, but {source} holds {holds}. A later "
+            f"load would leave rows out. {_kept(stream)} Declare '{name}' as {declare}."
+        )
 
 
 def _warn_not_as_declared(
@@ -354,6 +389,8 @@ def _typed_csv(
                 judged[name] = (duck, said)
         elif duck.startswith("DECIMAL") or duck == "JSON":
             judged[name] = (duck, said)
+        elif duck in _INEXACT and guess in _WHOLE_GUESSED:
+            judged[name] = (duck, said)
         elif duck:
             typed[name] = duck
             taken[name] = (duck, said)
@@ -391,6 +428,8 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
             asked.append(f"count_if({_rounded_text(text, duck)})")
         elif duck == "JSON":
             asked.append(f"count_if({column} IS NOT NULL AND NOT json_valid({column}))")
+        elif duck in _INEXACT:
+            asked.append(f"count_if({_loses_digits(column, duck)})")
         else:
             asked.append(f"count({column})")
     counts = con.execute(f"SELECT {', '.join(asked)} FROM ({read})").fetchall()[0]  # nosec B608
@@ -403,15 +442,16 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
                 rounded[name] = count
         elif not count:
             typed[name] = duck
-        elif duck in _WHOLE or duck == "JSON":
+        elif duck in (*_WHOLE, *_INEXACT, "JSON"):
             column = quote_identifier_for("duckdb", name)
-            whole = duck in _WHOLE
-            bad = _FRACTION.format(column=column) if whole else f"NOT json_valid({column})"
-            what = (
-                "a number with a fraction in a column of whole numbers"
-                if whole
-                else "a value that is no JSON in a column of JSON"
-            )
+            bad = f"NOT json_valid({column})"
+            what = "a value that is no JSON in a column of JSON"
+            if duck in _WHOLE:
+                bad = _FRACTION.format(column=column)
+                what = "a number with a fraction in a column of whole numbers"
+            elif duck in _INEXACT:
+                bad = _loses_digits(column, duck)
+                what = "a whole number with more digits than its declared type holds"
             raise DeclaredValueError(
                 f"{what}: {_where(con, ctx, stream, read, name, bad)}, column '{name}', declared "
                 f"{said}. {_kept(stream)} Correct the value in the file, or declare a type that "
@@ -419,6 +459,16 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
             )
     _say_rounded(stream, rounded, judged)
     return typed
+
+
+def _loses_digits(text: str, duck: str) -> str:
+    """Whether the whole number written in ``text`` is another one as a ``duck``: a double holds
+    every whole number up to 2**53."""
+    whole = f"TRY_CAST({text} AS HUGEINT)"
+    return (
+        f"(regexp_matches({text}, '^\\s*[+-]?\\d+\\s*$') AND "
+        f"TRY_CAST(TRY_CAST({text} AS {duck}) AS HUGEINT) IS DISTINCT FROM {whole})"
+    )
 
 
 def _rounded_text(text: str, duck: str) -> str:
@@ -502,8 +552,9 @@ def _of_the_same_row(name: str, guess: str, duck: str) -> str:
     in that row. Of a date only whether there is one: the reader knows more spellings."""
     column = quote_identifier_for("duckdb", name)
     cast = f"CAST(t.{column} AS {duck})"
+    text = f"(t.{column} ->> '$')" if duck == "JSON" else f"t.{column}"
     if guess in _TELLS_THE_VALUE:
-        same = f"TRY_CAST(t.{column} AS {guess}) IS NOT DISTINCT FROM w.{column}"
+        same = f"TRY_CAST({text} AS {guess}) IS NOT DISTINCT FROM w.{column}"
     elif guess in _DROPS_NOTHING["TIMESTAMPTZ"]:
         same = f"(t.{column} IS NULL) = (w.{column} IS NULL)"
     else:
@@ -564,6 +615,8 @@ def _unfit(column: str, source: str, duck: str) -> str:
     unfit = f"(TRY_CAST({column} AS {duck}) IS NULL AND {column} IS NOT NULL)"
     if duck in _WHOLE and source in ("DOUBLE", "VARCHAR"):
         unfit += f" OR {_FRACTION.format(column=column)}"
+    if duck in _INEXACT and source in ("BIGINT", "VARCHAR"):
+        unfit += f" OR {_loses_digits(f'CAST({column} AS VARCHAR)', duck)}"
     if duck == "BOOLEAN" and source == "VARCHAR":
         unfit += f" OR lower({column}) NOT IN ('true', 'false', '0', '1')"
     elif duck == "BOOLEAN" and source != "BOOLEAN":
@@ -626,11 +679,16 @@ def _judge_casts(
         if bad and duck in _DROPS_NOTHING and guess in ("VARCHAR", "JSON"):
             continue  # text that is no date or time as written: the gate has it
         if bad:
+            fix = "Correct the value, or declare a type that holds it (text holds every value)."
+            if duck == "VARCHAR":
+                fix = (
+                    "The JSON reader keeps about 15 digits of a number with a point or an exponent: "
+                    "write it as text in the file, in quotes."
+                )
             raise DeclaredValueError(
                 f"a value that does not fit its declared type: "
                 f"{_where(con, ctx, stream, read, name, asked[name][0])}, column '{name}', "
-                f"declared {said}. {_kept(stream)} Correct the value, or declare a type that "
-                "holds it (text holds every value)."
+                f"declared {said}. {_kept(stream)} {fix}"
             )
         cast.append((name, duck))
         taken[name] = (duck, said)

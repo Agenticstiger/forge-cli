@@ -118,6 +118,7 @@ STOPPED_BEFORE: Dict[str, Tuple[Any, ...]] = {
     "number_as_text": ("string", None, "1067", 1067, ("INTEGER", 1067), "VARCHAR", "1067"),
     "uuid": ("uuid", None, UUID, UUID, ("TEXT", UUID), "UUID", UUID),
     "json": ("json", None, '{"a":1}', {"a": 1}, ("TEXT", '{"a":1}'), "JSON", '{"a":1}'),
+    "json_of_a_word": ("json", None, '"abc"', "abc", ("TEXT", '"abc"'), "JSON", '"abc"'),
 }
 
 
@@ -575,6 +576,97 @@ class TestTwoMonthsInARow:
         assert types["v"] == declared.upper()
         kept = months if mode == "incremental_append" else months[-1:]
         assert [float(r[1]) for r in rows] == [float(v) for v in kept]
+
+
+class TestAnIncrementalCursorDeclaredAsText:
+    """Compared as text, 10 comes before 9: the second month would leave rows out."""
+
+    def _month(self, kind: str, version: str, declared: str, numbers: List[Any]) -> Dict[str, Any]:
+        document = parcels(
+            kind,
+            version,
+            {"parcel_no": declared, "item": "string"},
+            [{"parcel_no": n, "item": "soap"} for n in numbers],
+            ddl="parcel_no INTEGER, item TEXT",
+        )
+        source = document["builds"][0]["properties"]["source"]
+        source.update(mode="incremental_append", cursor_field="parcel_no")
+        return document
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_stops_where_the_source_holds_numbers(
+        self, work: Path, capsys, caplog, kind: str, version: str
+    ) -> None:
+        assert load(self._month(kind, version, "string", [8, 9]), work) == 1
+        assert nothing_landed(work)
+        shown = said(capsys, caplog, work)
+        assert "the cursor_field 'parcel_no' is declared string, but" in shown
+        assert "holds numbers: as text, 10 comes before 9." in shown
+        assert "Declare 'parcel_no' as a number type, such as bigint." in shown
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_and_loads_every_row_with_a_number_type(
+        self, work: Path, kind: str, version: str
+    ) -> None:
+        assert load(self._month(kind, version, "bigint", [8, 9]), work) == 0
+        assert load(self._month(kind, version, "bigint", [8, 9, 10, 11]), work) == 0
+        assert [row[0] for row in landed()[1]] == ["10", "11", "8", "9"]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", ["csv", "json"])
+    def test_dates_with_the_year_first_sort_as_text(
+        self, work: Path, kind: str, version: str
+    ) -> None:
+        first, second = ["2026-12-09", "2026-12-10"], ["2026-12-10", "2027-01-02"]
+        assert load(self._month(kind, version, "string", first), work) == 0
+        assert load(self._month(kind, version, "string", second), work) == 0
+        assert [row[0] for row in landed()[1]] == ["2026-12-09", "2026-12-10", "2027-01-02"]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_dates_with_the_day_first_do_not(
+        self, work: Path, capsys, caplog, version: str
+    ) -> None:
+        assert load(self._month("csv", version, "string", ["30-12-2026", "31-12-2026"]), work) == 1
+        assert nothing_landed(work)
+        assert "holds dates or times that sort otherwise as text." in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_a_source_that_holds_text_warns_of_the_rows_it_leaves_out(
+        self, work: Path, caplog, version: str
+    ) -> None:
+        for month in ([8, 9], [8, 9, 10, 11]):
+            document = self._month("csv", version, "string", month)
+            document["builds"][0]["properties"]["source"]["reader"] = {
+                "format": "csv",
+                "options": {"all_varchar": True},
+            }
+            assert load(document, work) == 0
+        assert [row[0] for row in landed()[1]] == ["8", "9"]
+        (line,) = lines(caplog, "duckdb.cursor.rows_left_out")
+        assert "rows=2" in line
+
+
+class TestAWholeNumberInADoubleColumn:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", ["double", "float64"])
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_stops_where_the_double_is_another_number(
+        self, work: Path, capsys, caplog, kind: str, declared: str, version: str
+    ) -> None:
+        def with_number(number: int) -> Dict[str, Any]:
+            cells = [{"id": 1, "v": 7}, {"id": 2, "v": number}]
+            ddl = "id INTEGER, v INTEGER"
+            return parcels(kind, version, {"id": "bigint", "v": declared}, cells, ddl=ddl)
+
+        assert load(with_number(2**53 + 1), work) == 1
+        assert nothing_landed(work)
+        shown = said(capsys, caplog, work)
+        assert "column 'v', declared " + declared in shown
+        assert str(2**53 + 1) not in shown
+        assert load(with_number(2**53 + 2), work) == 0
+        assert landed()[0]["v"] == "DOUBLE"
 
 
 class TestAnAppendOntoGuessedRows:
