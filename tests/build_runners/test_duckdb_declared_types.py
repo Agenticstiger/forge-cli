@@ -1,0 +1,762 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""A CSV file, a JSON file and an SQLite table of a parcel service, read with the types the
+contract declares. From FLUID 0.8 on every declared column; before it, only a column the schema
+gate refuses today, so what landed before lands the same."""
+
+from __future__ import annotations
+
+import json
+import logging
+import random
+import sqlite3
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import pytest
+
+duckdb = pytest.importorskip("duckdb")
+
+from fluid_build._errors import SchemaDriftError  # noqa: E402
+from fluid_build.build_runners.duckdb import _declared_types  # noqa: E402
+
+from .test_duckdb_csv_declared_types import (  # noqa: E402
+    contract,
+    landed,
+    load,
+    put,
+    records,
+    work,
+)
+
+__all__ = ["work"]
+
+VERSIONS = ["0.7.6", "0.7.7", "0.8.0-preview.1"]
+BEFORE = VERSIONS[:2]
+KINDS = ["csv", "json", "sqlite"]
+UUID = "550e8400-e29b-41d4-a716-446655440000"
+
+
+def extension(name: str) -> None:
+    probe = duckdb.connect()
+    try:
+        probe.execute("SET autoinstall_known_extensions=false")
+        probe.execute(f"LOAD {name}")
+    except duckdb.Error:
+        pytest.skip(f"DuckDB's {name} extension is not installed here")
+    finally:
+        probe.close()
+
+
+def table(path: str, ddl: str, rows: List[Tuple[Any, ...]]) -> None:
+    Path(path).unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    with db:
+        db.execute(f"CREATE TABLE parcels ({ddl})")
+        db.executemany(f"INSERT INTO parcels VALUES ({', '.join('?' * len(rows[0]))})", rows)
+    db.close()
+
+
+def sqlite_contract(version: str, columns: Dict[str, str], **kwargs: Any) -> Dict[str, Any]:
+    extension("sqlite")
+    document = contract(version, columns=columns, streams=["parcels"], **kwargs)
+    source = document["builds"][0]["properties"]["source"]
+    source["kind"] = "sqlite"
+    source["connection"] = {"uri": "./parcels.db"}
+    return document
+
+
+def parcels(
+    kind: str,
+    version: str,
+    columns: Dict[str, str],
+    cells: List[Dict[str, Any]],
+    *,
+    ddl: str = "",
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """The source of ``kind`` holding ``cells``, and the contract that loads it. A cell of a
+    CSV file is written as it is; a number in JSON is written as its text says."""
+    names = list(cells[0])
+    if kind == "sqlite":
+        table("parcels.db", ddl, [tuple(row[n] for n in names) for row in cells])
+        return sqlite_contract(version, columns, **kwargs)
+    if kind == "csv":
+
+        def cell(value: Any) -> str:
+            text = "" if value is None else str(value)
+            return '"' + text.replace('"', '""') + '"' if set('",') & set(text) else text
+
+        lines = [",".join(cell(row[n]) for n in names) for row in cells]
+        put("parcels.csv", "\n".join([",".join(names), *lines]) + "\n")
+        return contract(version, columns=columns, streams=["./parcels.csv"], **kwargs)
+    put("parcels.ndjson", "".join(json.dumps(row) + "\n" for row in cells))
+    return contract(version, columns=columns, streams=["./parcels.ndjson"], **kwargs)
+
+
+def said(capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture, where: Path) -> str:
+    out = capsys.readouterr()
+    return " ".join((out.out + out.err + caplog.text + records(where)).split())
+
+
+def lines(caplog: pytest.LogCaptureFixture, what: str) -> List[str]:
+    return [r.getMessage() for r in caplog.records if what in r.getMessage()]
+
+
+def nothing_landed(where: Path) -> bool:
+    return not (where / "out" / "loans.parquet").exists()
+
+
+#: name -> (declared, policy, CSV text, JSON value, (SQLite type, value), landed type, value)
+STOPPED_BEFORE: Dict[str, Tuple[Any, ...]] = {
+    "decimal": ("decimal(12,2)", None, "10.50", 10.5, ("REAL", 10.5), "DECIMAL(12,2)", "10.50"),
+    "whole_double": ("double", None, "10", 10, ("INTEGER", 10), "DOUBLE", "10.0"),
+    "strict_integer": ("integer", "strict", "7", 7, ("INTEGER", 7), "INTEGER", "7"),
+    "int64": ("int64", None, "7", 7, ("INTEGER", 7), "BIGINT", "7"),
+    "float64": ("float64", None, "1.5", 1.5, ("REAL", 1.5), "DOUBLE", "1.5"),
+    "number_as_text": ("string", None, "1067", 1067, ("INTEGER", 1067), "VARCHAR", "1067"),
+    "uuid": ("uuid", None, UUID, UUID, ("TEXT", UUID), "UUID", UUID),
+    "json": ("json", None, '{"a":1}', {"a": 1}, ("TEXT", '{"a":1}'), "JSON", '{"a":1}'),
+}
+
+
+class TestWhatStoppedNowLandsAsDeclared:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    @pytest.mark.parametrize("case", sorted(STOPPED_BEFORE))
+    def test_the_column_has_the_declared_type(
+        self, work: Path, case: str, kind: str, version: str
+    ) -> None:
+        declared, policy, text, value, (sql, stored), duck, shown = STOPPED_BEFORE[case]
+        cells = {"csv": text, "json": value, "sqlite": stored}
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "v": declared},
+            [{"id": 1, "v": cells[kind]}],
+            ddl=f"id INTEGER, v {sql}",
+            policy=policy,
+        )
+        assert load(document, work) == 0
+        types, rows = landed()
+        assert (types["v"], rows[0][1]) == (duck, shown)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_decimal_with_no_precision_lands_as_before(
+        self, work: Path, kind: str, version: str
+    ) -> None:
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "v": "numeric"},
+            [{"id": 1, "v": 1.5}],
+            ddl="id INTEGER, v REAL",
+        )
+        assert load(document, work) == 0
+        assert landed()[0]["v"] == "DOUBLE"
+
+
+class TestBeforeFluid08OnlyTheRefusedColumnChanges:
+    @pytest.mark.parametrize("version", BEFORE)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_the_others_keep_their_guess(self, work: Path, kind: str, version: str) -> None:
+        """``id`` and ``weight`` pass the gate as guessed (BIGINT for ``integer``)."""
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "weight": "double", "price": "decimal(8,2)"},
+            [{"id": 1, "weight": 1.5, "price": 2.5}],
+            ddl="id INTEGER, weight REAL, price REAL",
+        )
+        assert load(document, work) == 0
+        assert landed()[0] == {"id": "BIGINT", "weight": "DOUBLE", "price": "DECIMAL(8,2)"}
+
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_contract_that_lands_reads_as_the_source_says(self, work: Path, kind: str) -> None:
+        document = parcels(
+            kind,
+            "0.7.7",
+            {"id": "integer", "weight": "float"},
+            [{"id": 1, "weight": 1.5}],
+            ddl="id INTEGER, weight REAL",
+        )
+        assert load(document, work) == 0
+        assert landed()[0] == {"id": "BIGINT", "weight": "DOUBLE"}
+
+    def test_a_second_stream_of_a_run_that_passes_is_left_alone(self, work: Path) -> None:
+        """The gate looks at the first stream: a run it passes reads every stream as before."""
+        columns = {"id": "integer", "v": "integer"}
+        document = contract("0.7.7", columns=columns, streams=["one.csv", "two.csv"])
+        put("one.csv", "id,v\n1,1\n")
+        put("two.csv", "id,v\n2,2.5\n")
+        assert load(document, work) == 0
+        assert sorted(landed(str(p))[0]["v"] for p in work.glob("out/*.parquet")) == [
+            "BIGINT",
+            "DOUBLE",
+        ]
+
+    def test_a_masked_column_is_masked_as_before(self, work: Path) -> None:
+        document = contract("0.7.7", columns={"id": "integer", "zip": "string", "v": "int64"})
+        rule = {"column": "zip", "strategy": "mask", "params": {"keepLast": 2}}
+        document["exposes"][0]["policy"] = {"privacy": {"masking": [rule]}}
+        put("loans.csv", "id,zip,v\n1,80331,1\n")
+        assert load(document, work) == 0
+        assert landed()[1][0][1] == "***31"
+
+
+class TestAValueTheTypeWouldChangeStops:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_fraction_for_a_whole_number(
+        self, work: Path, capsys, caplog, kind: str, version: str
+    ) -> None:
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "v": "integer"},
+            [{"id": 1, "v": 1}, {"id": 2, "v": 31.4159}],
+            ddl="id INTEGER, v REAL",
+            policy="strict",
+        )
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+        text = said(capsys, caplog, work)
+        assert "column 'v', declared integer" in text and "31.4159" not in text
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_number_too_big(self, work: Path, capsys, caplog, kind: str, version: str) -> None:
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "v": "integer"},
+            [{"id": 1, "v": 99999999999}],
+            ddl="id INTEGER, v INTEGER",
+            policy="strict",
+        )
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+        text = said(capsys, caplog, work)
+        assert "'v'" in text and "99999999999" not in text
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_a_word_for_a_number(self, work: Path, capsys, caplog, kind: str, version: str) -> None:
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "v": "integer"},
+            [{"id": 1, "v": "Ada Lovelace"}],
+            ddl="id INTEGER, v TEXT",
+        )
+        try:
+            assert load(document, work) == 1
+        except SchemaDriftError:
+            pass
+        assert nothing_landed(work)
+        assert "Lovelace" not in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_a_number_that_is_neither_yes_nor_no(self, work: Path, version: str) -> None:
+        for kind in ("json", "sqlite"):
+            document = parcels(
+                kind,
+                version,
+                {"id": "integer", "v": "boolean"},
+                [{"id": 1, "v": 2}],
+                ddl="id INTEGER, v INTEGER",
+            )
+            assert load(document, work) == 1
+            assert nothing_landed(work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_text_that_is_no_json(self, work: Path, version: str) -> None:
+        document = parcels(
+            "csv", version, {"id": "integer", "v": "json"}, [{"id": 1, "v": "not json"}]
+        )
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+
+
+class TestJsonFiles:
+    @pytest.mark.parametrize("name", ["parcels.ndjson", "parcels.json", "parcels.ndjson.gz"])
+    def test_missing_keys_nested_values_and_dates_are_kept(self, work: Path, name: str) -> None:
+        rows = [
+            {"id": 1, "v": 10.5, "tags": ["a"], "at": {"depot": "north"}, "due": "2026-01-02"},
+            {"id": 2},
+        ]
+        if name.endswith(".json"):
+            put(name, json.dumps(rows))
+        elif name.endswith(".gz"):
+            import gzip
+
+            with gzip.open(name, "wt", encoding="utf-8") as handle:
+                handle.write("".join(json.dumps(r) + "\n" for r in rows))
+        else:
+            put(name, "".join(json.dumps(r) + "\n" for r in rows))
+        columns = {"id": "integer", "v": "decimal(12,2)", "due": "date"}
+        document = contract("0.8.0-preview.1", columns=columns, streams=[name])
+        assert load(document, work) == 0
+        types, landed_rows = landed()
+        con = duckdb.connect()
+        guess = con.execute(f"DESCRIBE SELECT * FROM read_json_auto('{name}')").fetchall()
+        con.close()
+        assert types == {
+            **{r[0]: r[1] for r in guess},
+            "id": "INTEGER",
+            "v": "DECIMAL(12,2)",
+            "due": "DATE",
+        }
+        assert landed_rows[0][:2] == ("1", "10.50") and landed_rows[1][1:] == (None,) * 4
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_a_number_too_long_for_the_reader_stops(
+        self, work: Path, capsys, caplog, version: str
+    ) -> None:
+        put("parcels.ndjson", '{"id": 1, "v": 12345678901234567.89}\n')
+        columns = {"id": "integer", "v": "decimal(38,2)"}
+        document = contract(version, columns=columns, streams=["parcels.ndjson"])
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+        assert "column 'v', declared decimal(38,2)" in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_and_one_an_sqlite_table_holds_as_a_double(self, work: Path, version: str) -> None:
+        document = parcels(
+            "sqlite",
+            version,
+            {"id": "integer", "v": "decimal(38,2)"},
+            [{"id": 1, "v": 12345678901234567.89}],
+            ddl="id INTEGER, v REAL",
+        )
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+
+    def test_a_number_written_as_text_keeps_every_digit(self, work: Path) -> None:
+        put("parcels.ndjson", '{"id": 1, "v": "12345678901234567.89"}\n{"id": 2, "v": "0.1"}\n')
+        columns = {"id": "integer", "v": "decimal(38,2)"}
+        document = contract("0.8.0-preview.1", columns=columns, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        assert [r[1] for r in landed()[1]] == ["12345678901234567.89", "0.10"]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_a_column_that_is_not_refused_reads_as_the_guess_does(
+        self, work: Path, version: str
+    ) -> None:
+        """An offset in a timestamp that no type was declared for is not dropped."""
+        put("parcels.ndjson", '{"id": 1, "at": "2026-01-02T03:04:05+02:00", "v": 1}\n')
+        columns = {"id": "integer", "v": "int64"}
+        document = contract(version, columns=columns, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        con = duckdb.connect()
+        con.execute("SET TimeZone='UTC'")
+        con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
+        con.close()
+        assert landed()[1][0][1] == landed("plain.parquet")[1][0][1]
+
+    @pytest.mark.parametrize("columns", [{"id": "integer"}, {"id": "integer", "late": "string"}])
+    def test_a_key_that_first_comes_late_is_not_dropped(
+        self, work: Path, capsys, caplog, columns: Dict[str, str]
+    ) -> None:
+        """Where DuckDB itself stops at it, the run does; where its guess sees the key (1.5.0),
+        the column lands."""
+        many = "".join(f'{{"id": {n}}}\n' for n in range(30_000))
+        put("parcels.ndjson", many + '{"id": 30000, "late": "zebracorn"}\n')
+        con = duckdb.connect()
+        try:
+            con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
+            sees_it = True
+        except duckdb.Error:
+            sees_it = False
+        finally:
+            con.close()
+        document = contract("0.8.0-preview.1", columns=columns, streams=["parcels.ndjson"])
+        try:
+            code = load(document, work)
+        except SchemaDriftError:
+            code = 1
+        if sees_it and code == 0:
+            assert "late" in _file("out/loans.parquet")[0]
+        else:
+            assert code == 1 and nothing_landed(work)
+        assert "zebracorn" not in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        "later",
+        [[9, 1, 2, 3], [1, 2], [1, 2, 3, 4], [1, 3, 2]],
+        ids=["one more first", "one fewer", "one more last", "another order"],
+    )
+    def test_a_file_that_changes_between_its_two_reads_stops(
+        self, work: Path, capsys, caplog, monkeypatch, later: List[int], version: str
+    ) -> None:
+        def rows(numbers: List[int]) -> List[Dict[str, Any]]:
+            return [{"id": n, "amount": n + 7000.5, "note": f"parcel {n}"} for n in numbers]
+
+        columns = {"id": "integer", "amount": "decimal(12,2)", "note": "string"}
+        document = parcels("json", version, columns, rows([1, 2, 3]))
+        put("later.ndjson", "".join(json.dumps(row) + "\n" for row in rows(later)))
+        real = _declared_types._typed_json
+
+        def second_read_is_later(*args: Any) -> Any:
+            sql, taken = real(*args)
+            assert sql.count("parcels.ndjson', columns=") == 1
+            return sql.replace("parcels.ndjson', columns=", "later.ndjson', columns="), taken
+
+        monkeypatch.setattr(_declared_types, "_typed_json", second_read_is_later)
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+        shown = said(capsys, caplog, work)
+        assert "the file changed while it was read: ./parcels.ndjson." in shown
+        assert "7001.5" not in shown and "7002.5" not in shown
+
+    def test_case_twins_are_left_to_the_gate(self, work: Path) -> None:
+        put("parcels.ndjson", '{"a": 1, "A": 2}\n')
+        document = contract("0.8.0-preview.1", columns={"a": "integer"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        assert landed()[1] == [("1", "2")]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_the_row_is_that_of_a_large_file(
+        self, work: Path, capsys, caplog, version: str
+    ) -> None:
+        put(
+            "parcels.ndjson",
+            "".join(
+                f'{{"id": {n}, "v": {3.5 if n == 212345 else n}}}\n' for n in range(1, 230_001)
+            ),
+        )
+        columns = {"id": "integer", "v": "int64"}
+        assert load(contract(version, columns=columns, streams=["parcels.ndjson"]), work) == 1
+        assert "data row 212345, column 'v'" in said(capsys, caplog, work)
+
+
+class TestBooleans:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_nought_and_one(self, work: Path, version: str, kind: str) -> None:
+        cells = [{"id": 1, "v": 0}, {"id": 2, "v": 1}]
+        document = parcels(
+            kind, version, {"id": "integer", "v": "boolean"}, cells, ddl="id INTEGER, v INTEGER"
+        )
+        assert load(document, work) == 0
+        types, rows = landed()
+        assert (types["v"], [r[1] for r in rows]) == ("BOOLEAN", ["false", "true"])
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_seven_is_neither(self, work: Path, version: str, kind: str) -> None:
+        cells = [{"id": 1, "v": 0}, {"id": 2, "v": 1}, {"id": 3, "v": 7}]
+        document = parcels(
+            kind, version, {"id": "integer", "v": "boolean"}, cells, ddl="id INTEGER, v INTEGER"
+        )
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+
+
+class TestAFailedJudgementShowsNoValue:
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_an_sqlite_value_the_scanner_cannot_read(
+        self, work: Path, capsys, caplog, version: str
+    ) -> None:
+        cells = [{"id": 1, "v": 1}, {"id": 2, "v": "zebracorn"}]
+        document = parcels(
+            "sqlite", version, {"id": "integer", "v": "int64"}, cells, ddl="id INTEGER, v INTEGER"
+        )
+        with caplog.at_level(logging.DEBUG):
+            try:
+                assert load(document, work) == 1
+            except SchemaDriftError:
+                pass
+        assert nothing_landed(work)
+        assert "zebracorn" not in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("before", [0, 30_000])
+    def test_a_broken_line_of_a_json_file(
+        self, work: Path, capsys, caplog, version: str, before: int
+    ) -> None:
+        many = "".join(f'{{"id": {n}, "v": 1}}\n' for n in range(before))
+        put("parcels.ndjson", many + '{"id": 1, "v": 1}\n{"id": 2, "v": zebracorn\n')
+        columns = {"id": "integer", "v": "int64"}
+        document = contract(version, columns=columns, streams=["parcels.ndjson"])
+        with caplog.at_level(logging.DEBUG):
+            try:
+                assert load(document, work) == 1
+            except SchemaDriftError:
+                pass
+        assert nothing_landed(work)
+        assert "zebracorn" not in said(capsys, caplog, work)
+
+
+class TestARoundedDecimalIsCounted:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_one_line_says_how_many(
+        self, work: Path, caplog: pytest.LogCaptureFixture, kind: str, version: str
+    ) -> None:
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "v": "decimal(12,2)"},
+            [{"id": 1, "v": 10.555}, {"id": 2, "v": 10.5}, {"id": 3, "v": 0.001}],
+            ddl="id INTEGER, v REAL",
+        )
+        assert load(document, work) == 0
+        (line,) = lines(caplog, "declared_types.rounded")
+        assert "column 'v', declared decimal(12,2), values rounded: 2" in line
+        assert "10.5" not in line
+
+    def test_without_a_decimal_the_file_is_not_judged(
+        self, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: List[Any] = []
+        monkeypatch.setattr(_declared_types, "_judged", lambda *a: asked.append(a) or {})
+        put("loans.csv", "id,v\nA,1.5\n")
+        assert load(contract(columns={"id": "string", "v": "double"}), work) == 0
+        assert asked == []
+
+
+class TestEvolveAllBeforeFluid08:
+    @pytest.mark.parametrize("version", BEFORE)
+    @pytest.mark.parametrize("kind", KINDS)
+    def test_lands_the_guess_and_names_the_columns_once(
+        self, work: Path, caplog: pytest.LogCaptureFixture, kind: str, version: str
+    ) -> None:
+        document = parcels(
+            kind,
+            version,
+            {"id": "int64", "v": "decimal(12,2)", "name": "string"},
+            [{"id": 1, "v": 10.5, "name": "Ada Lovelace"}],
+            ddl="id INTEGER, v REAL, name TEXT",
+            policy="evolve_all",
+        )
+        assert load(document, work) == 0
+        assert landed()[0] == {"id": "BIGINT", "v": "DOUBLE", "name": "VARCHAR"}
+        (line,) = lines(caplog, "not_as_declared")
+        assert "column 'v' lands as DOUBLE, declared decimal(12,2)" in line
+        assert "'id'" not in line and "'name'" not in line and "Ada" not in line
+
+    def test_one_warning_for_each_stream(self, work: Path, caplog) -> None:
+        columns = {"id": "integer", "v": "decimal(12,2)"}
+        document = contract(
+            "0.7.7", columns=columns, streams=["one.csv", "two.csv"], policy="evolve_all"
+        )
+        put("one.csv", "id,v\n1,1.5\n")
+        put("two.csv", "id,v\n2,2.5\n")
+        assert load(document, work) == 0
+        assert len(lines(caplog, "not_as_declared")) == 2
+
+
+class TestTwoMonthsInARow:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", ["csv", "json"])
+    @pytest.mark.parametrize("declared", ["double", "decimal(12,2)"])
+    @pytest.mark.parametrize("months", [(10, 10.5), (10.5, 10)])
+    @pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
+    def test_whole_numbers_and_decimals(
+        self,
+        work: Path,
+        mode: str,
+        months: Tuple[float, float],
+        declared: str,
+        kind: str,
+        version: str,
+    ) -> None:
+        columns = {"id": "integer", "v": declared}
+        cells: List[Dict[str, Any]] = []
+        for number, value in enumerate(months, start=1):
+            cells.append({"id": number, "v": value})
+            document = parcels(kind, version, columns, cells[-1:], mode=mode)
+            assert load(document, work) == 0, number
+        types, rows = landed()
+        assert types["v"] == declared.upper()
+        kept = months if mode == "incremental_append" else months[-1:]
+        assert [float(r[1]) for r in rows] == [float(v) for v in kept]
+
+
+class TestAnAppendOntoGuessedRows:
+    def test_stops_where_the_earlier_rows_would_change(self, work: Path, capsys, caplog) -> None:
+        """``evolve_all`` landed a postal code as a number; the policy is then tightened."""
+        columns = {"id": "integer", "zip": "string"}
+        cells = [{"id": 1, "zip": "80331"}]
+        document = parcels(
+            "csv", "0.7.7", columns, cells, policy="evolve_all", mode="incremental_append"
+        )
+        assert load(document, work) == 0
+        before = (work / "out" / "loans.parquet").read_bytes()
+        cursors = {p: p.read_text() for p in (work / ".fluid").rglob("cursors/*.json")}
+        cells = [*cells, {"id": 2, "zip": "70173"}]
+        document = parcels("csv", "0.7.7", columns, cells, mode="incremental_append")
+        assert load(document, work) == 1
+        assert (work / "out" / "loans.parquet").read_bytes() == before
+        assert {p: p.read_text() for p in (work / ".fluid").rglob("cursors/*.json")} == cursors
+        text = said(capsys, caplog, work)
+        assert "column 'zip' is read as VARCHAR, as declared, but the file holds it as BIGINT" in (
+            text
+        )
+        assert "70173" not in text
+
+    @pytest.mark.parametrize("kind", ["json", "sqlite"])
+    def test_of_0_8_too(self, work: Path, capsys, caplog, kind: str) -> None:
+        columns = {"id": "integer", "v": "string"}
+        ddl = "id INTEGER, v INTEGER"
+        cells = [{"id": 1, "v": 80331}]
+        document = parcels(
+            kind, "0.7.7", columns, cells, ddl=ddl, policy="evolve_all", mode="incremental_append"
+        )
+        assert load(document, work) == 0
+        cells = [*cells, {"id": 2, "v": 70173}]
+        document = parcels(
+            kind,
+            "0.8.0-preview.1",
+            columns,
+            cells,
+            ddl=ddl,
+            policy="evolve_all",
+            mode="incremental_append",
+        )
+        assert load(document, work) == 1
+        assert "would change the earlier rows" in said(capsys, caplog, work)
+        assert len(landed()[1]) == 1
+
+    def test_a_wider_whole_number_column_takes_the_rows(self, work: Path) -> None:
+        """Guessed BIGINT in the first month, read as ``integer`` in the second."""
+        columns = {"id": "integer", "v": "integer"}
+        document = parcels("json", "0.7.7", columns, [{"id": 1, "v": 1}], mode="incremental_append")
+        assert load(document, work) == 0
+        cells = [{"id": 1, "v": 1}, {"id": 2, "v": 2}]
+        document = parcels("json", "0.8.0-preview.1", columns, cells, mode="incremental_append")
+        assert load(document, work) == 0
+        assert landed() == ({"id": "BIGINT", "v": "BIGINT"}, [("1", "1"), ("2", "2")])
+
+
+class TestTheSourceIsNotReadMoreOften:
+    def _requests(self, work: Path, document: Dict[str, Any]) -> int:
+        seen: List[str] = []
+
+        class Counting(SimpleHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                seen.append(format % args)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Counting, directory="served"))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            source = document["builds"][0]["properties"]["source"]
+            source["kind"] = "http"
+            source["connection"] = {"uri": f"http://127.0.0.1:{server.server_address[1]}/p.csv"}
+            assert load(document, work) == 0
+        finally:
+            server.shutdown()
+            server.server_close()
+        return len(seen)
+
+    def test_a_contract_of_0_7_that_lands(
+        self, work: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        extension("httpfs")
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        put("served/p.csv", "id,v\n1,1.5\n")
+        columns = {"id": "integer", "v": "double"}
+        with_types = self._requests(work, contract("0.7.7", columns=columns, streams=["p"]))
+        monkeypatch.setattr(
+            _declared_types, "select_as_declared", lambda con, ctx, stream, sql, *a: sql
+        )
+        plain = self._requests(work, contract("0.7.7", columns=columns, streams=["p"]))
+        assert with_types <= plain
+
+
+# ── A generated table of contracts before FLUID 0.8 ──────────────────────
+
+_VALUES = {
+    "whole": ["1", "7", "1067"],
+    "fraction": ["1.5", "10.555", "0.1"],
+    "word": ["north", "Ada"],
+    "zeros": ["007", "01067"],
+    "day": ["2026-01-02", "2026-03-04"],
+}
+_TYPES = ["integer", "bigint", "double", "decimal(12,2)", "string", "date", "int64", "float"]
+
+
+def _generated(seed: int) -> Tuple[Dict[str, str], Optional[str], str, Dict[str, str]]:
+    pick = random.Random(seed)
+    kinds = [pick.choice(sorted(_VALUES)) for _ in range(pick.randint(1, 3))]
+    names = [f"c{i}" for i in range(len(kinds))]
+    columns = {n: pick.choice(_TYPES) for n in names}
+    policy = pick.choice([None, "strict", "evolve_safe", "evolve_all", "discover_and_freeze"])
+    rows = [",".join(pick.choice(_VALUES[k]) for k in kinds) for _ in range(3)]
+    overrides = {"onTypeChange": "fail"} if pick.random() < 0.2 else {}
+    return columns, policy, "\n".join([",".join(names), *rows]) + "\n", overrides
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_what_the_plain_guess_lands_stays(work: Path, seed: int) -> None:
+    """Where the gate passes the guess, the file is that of the guess. Where it refuses, the run
+    stops or lands with nothing left that the gate refuses."""
+    from fluid_build.build_runners._acquisition_common import gate_baseline
+
+    columns, policy, text, overrides = _generated(seed)
+    put("loans.csv", text)
+    document = contract("0.7.7", columns=columns, policy=policy)
+    expose = document["exposes"][0]
+    if overrides:
+        expose["contract"]["evolutionOverrides"] = overrides
+    compared = gate_baseline(expose["contract"])
+    assert compared is not None
+    con = duckdb.connect()
+    described = con.execute("DESCRIBE SELECT * FROM read_csv_auto('loans.csv')").fetchall()
+    con.execute("COPY (SELECT * FROM read_csv_auto('loans.csv')) TO 'plain.parquet'")
+    con.close()
+    refused = _declared_types._gate_plan(compared, expose, described).has_failure
+    try:
+        code = load(document, work)
+    except SchemaDriftError:
+        assert refused and nothing_landed(work)
+        return
+    if not refused:
+        assert code == 0 and _file("out/loans.parquet") == _file("plain.parquet")
+    elif code:
+        assert nothing_landed(work)
+    else:
+        types = _file("out/loans.parquet")[0]
+        now = [(name, types[name]) for name, *_ in described]
+        plan = _declared_types._gate_plan(compared, expose, now)
+        for decision in plan.decisions:
+            if decision.action.value == "fail":
+                # Refused for its name alone: read as declared, under another spelling.
+                duck = _declared_types._type_of(
+                    decision.column, columns[decision.column], _map_type()
+                )
+                assert types[decision.column] == duck
+
+
+def _file(path: str) -> Tuple[Dict[str, str], List[Tuple[Any, ...]]]:
+    """``({column: type}, rows)`` of a landed file, however many columns it has."""
+    con = duckdb.connect()
+    try:
+        read = con.execute(f"SELECT * FROM read_parquet('{path}')")
+        types = {d[0]: str(d[1]) for d in read.description}
+        rows = sorted(read.fetchall(), key=repr)
+    finally:
+        con.close()
+    return types, rows
+
+
+def _map_type() -> Any:
+    from fluid_build.build_runners.duckdb.runner import _json_column_type
+
+    return _json_column_type
+
+
+def test_no_value_is_logged(work: Path, capsys, caplog) -> None:
+    document = contract("0.7.7", columns={"id": "integer", "name": "string", "v": "int64"})
+    put("loans.csv", "id,name,v\n1,Ada Lovelace,7\n")
+    with caplog.at_level(logging.DEBUG):
+        assert load(document, work) == 0
+    assert "Ada Lovelace" not in said(capsys, caplog, work)

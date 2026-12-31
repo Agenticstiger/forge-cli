@@ -111,7 +111,7 @@ from .._source_format import (
     stream_address,
     stream_format,
 )
-from . import _csv_types, _glue_partitions
+from . import _declared_types, _glue_partitions
 
 if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
@@ -1226,10 +1226,12 @@ def _union_select(
     fmt: str,
     new_relation: str,
     json_columns: Optional[Dict[str, str]] = None,
+    declared_columns: Sequence[str] = (),
 ) -> str:
     """The SELECT of ``out_path``'s rows plus those of ``new_relation``. Every typed
-    refusal a rewrite can raise (undeclared json columns) is raised here, before anything
-    is written."""
+    refusal a rewrite can raise (undeclared json columns, a parquet column of
+    ``declared_columns`` that an earlier run wrote with another type) is raised here, before
+    anything is written."""
     fmt = (fmt or "parquet").lower()
     path = quote_ansi_string_literal(out_path)
     if fmt == "csv":
@@ -1283,6 +1285,7 @@ def _union_select(
     else:
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
+        _declared_types.refuse_changing_append(con, old, new, declared_columns)
     return f"{old} UNION ALL BY NAME {new}"
 
 
@@ -1466,6 +1469,7 @@ def _append_to_file(
     info: Optional[Dict[str, Any]] = None,
     lock_dir: Optional[str] = None,
     before_publish: Optional[Callable[[], None]] = None,
+    declared_columns: Sequence[str] = (),
 ) -> Tuple[int]:
     """Append the rows of ``landed_sel`` to the existing file; returns ``(rows appended,)``.
 
@@ -1482,6 +1486,7 @@ def _append_to_file(
     split's counts and, when rows went to the side file, the newest cursor value landed.
     ``before_publish`` is called once this run's rows have been read from the source and before
     either file is written: what it raises leaves both as they were.
+    ``declared_columns`` are those of :func:`_union_select`.
     """
     con.execute(f"CREATE OR REPLACE TEMP TABLE __fl_append_new AS {landed_sel}")
     try:
@@ -1498,7 +1503,14 @@ def _append_to_file(
                     late_path = _late_file_path(out_path)
                     if Path(late_path).is_file():
                         # Only to refuse early; the select is built again under the lock.
-                        _union_select(con, late_path, fmt, "__fl_append_late", json_columns)
+                        _union_select(
+                            con,
+                            late_path,
+                            fmt,
+                            "__fl_append_late",
+                            json_columns,
+                            declared_columns,
+                        )
                     side = late_path
                     main_rows = "__fl_append_ontime"
                     if info is not None and cursor_field:
@@ -1508,7 +1520,9 @@ def _append_to_file(
                             )
                         )
                         info["cursor_max"] = top[0] if top else None
-            main_select = _union_select(con, out_path, fmt, main_rows, json_columns)
+            main_select = _union_select(
+                con, out_path, fmt, main_rows, json_columns, declared_columns
+            )
             if before_publish is not None:
                 before_publish()
             if side is not None:
@@ -1807,8 +1821,11 @@ class DuckdbRunner:
         )
         try:
             select_sql = _select_for_first_stream(con, ctx)
-            con.execute(f"CREATE TEMP VIEW _fp AS {select_sql}")
-            rows = con.execute("DESCRIBE _fp").fetchall()
+            rows = _declared_types.described(ctx, select_sql)
+            if rows is None:
+                con.execute(f"CREATE TEMP VIEW _fp AS {select_sql}")
+                rows = con.execute("DESCRIBE _fp").fetchall()
+            rows = _declared_types.declared_names(ctx, _first_stream(ctx), rows)
             # What lands, not what the source holds: a masked column lands as
             # the string its strategy makes of it (``_masking``), and the
             # declared schema the gate compares with describes the landed table.
@@ -1997,12 +2014,34 @@ def _attach_with_password_masked(con: Any, statement: str, password: Any) -> Non
         raise _SourceAttachError(masked)
 
 
+def _first_stream(ctx: RunContext) -> str:
+    """The stream the schema gate looks at, by the name the run gives it."""
+    return (ctx.source.streams or DuckdbRunner()._infer_streams(ctx))[0]
+
+
 def _select_for_first_stream(con: Any, ctx: RunContext) -> str:
-    return _select_for_stream(con, ctx, ctx.source.streams[0] if ctx.source.streams else "data")
+    return _select_for_stream(con, ctx, _first_stream(ctx))
 
 
 def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
-    """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached."""
+    """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached,
+    with the declared types where they apply (:mod:`._declared_types`)."""
+    select_sql = _source_select(con, ctx, stream)
+    if _declared_types.reader_of(ctx, stream) is None:
+        return select_sql  # a source with its own types: the contract is not asked
+    return _declared_types.select_as_declared(
+        con,
+        ctx,
+        stream,
+        select_sql,
+        lambda: _source_select(con, ctx, _first_stream(ctx)),
+        _build_expose(ctx),
+        _json_column_type,
+    )
+
+
+def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
+    """The ``SELECT`` of ``stream`` as the source says its columns."""
     kind = ctx.source.kind
     conn = dict(ctx.source.connection.raw)
     if kind in ("filesystem", "http"):
@@ -2010,12 +2049,7 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
         fmt = stream_format(ctx.source, stream)
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
-        select_sql = build(uri, fmt, opts)
-        if not _csv_types.applies(ctx, stream):
-            return select_sql
-        return _csv_types.select_as_declared(
-            con, ctx, stream, select_sql, _build_expose(ctx), _json_column_type
-        )
+        return build(uri, fmt, opts)
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)
@@ -3026,7 +3060,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
-    _csv_types.warn_options_not_read(ctx, LOG)
+    _declared_types.warn_options_not_read(ctx, LOG)
     # Two builds that run under one id cannot be told apart: neither may take the other's
     # expose or quality gates.
     try:
@@ -3244,7 +3278,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 from fluid_build.distortion._apply import safe_message
 
                 LOG.error("duckdb.masking.check_failed err=%s", type(exc).__name__)
-                reason = _csv_types.said_without_values(
+                reason = _declared_types.said_without_values(
                     exc, ctx, stream, _build_expose(ctx), _json_column_type
                 )
                 return _refused_run(
@@ -3358,6 +3392,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         info=append_info,
                         lock_dir=_lock_dir_for(ctx),
                         before_publish=found.look,
+                        declared_columns=_declared_types.newly_declared(ctx, stream),
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
@@ -3453,11 +3488,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     type(exc).__name__,
                 )
                 failures += 1
-                csv_said = _csv_types.said_without_values(
+                read_said = _declared_types.said_without_values(
                     exc, ctx, stream, _build_expose(ctx), _json_column_type
                 )
-                if csv_said is not None:
-                    shown = csv_said
+                if read_said is not None:
+                    shown = read_said
                 elif isinstance(exc, DLQOverflowError):
                     # Its own text is two words: the reason and the folder are in these.
                     shown = f"{exc.what}: {exc.why} {exc.fix}"

@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """A CSV file has no types: a DuckDB build of a FLUID 0.8 contract reads it with the declared
-ones, so a library's loans land as the contract says. A contract of 0.7 reads it as before."""
+ones, so a library's loans land as the contract says. A contract of 0.7 reads it as before, but for a column its load would stop at.
+"""
 
 from __future__ import annotations
 
@@ -138,6 +139,14 @@ CASES: Dict[str, Tuple[str, str, Optional[str], Dict[str, Any], bool]] = {
     ),
 }
 _DUCK = {"string": "VARCHAR", "integer": "INTEGER", "double": "DOUBLE"}
+#: Of 0.7, the columns whose guess the schema gate refuses, in the cases it refuses.
+REFUSED = {
+    "zip_integer_amount_decimal": {"zip": "INTEGER", "amount": "DECIMAL(12,2)"},
+    "zip_integer_amount_double": {"zip": "INTEGER"},
+    "the_same_policy_strict": {"id": "INTEGER", "zip": "INTEGER"},
+    "all_varchar_amount_decimal": {"amount": "DECIMAL(12,2)"},
+    "option_types": {"amount": "DECIMAL(12,2)"},
+}
 
 
 def _columns(case: str) -> Dict[str, str]:
@@ -170,26 +179,20 @@ class TestTheCasesThatShowedIt:
         assert zips == (expected if columns["zip"] == "string" else ["1067", "80331", "123"])
 
     @pytest.mark.parametrize("case", sorted(CASES))
-    def test_of_0_7_the_result_is_that_of_before(self, work: Path, case: str) -> None:
+    def test_of_0_7_only_what_stopped_changes(self, work: Path, case: str) -> None:
         _zip, _amount, policy, options, loads = CASES[case]
         document = contract("0.7.7", columns=_columns(case), policy=policy, options=options)
         put("loans.csv", ROWS)
-        if not loads:
-            from fluid_build._errors import SchemaDriftError
-
-            with pytest.raises(SchemaDriftError):
-                load(document, work)
-            assert not (work / "out").exists() or not list((work / "out").iterdir())
-            return
         assert load(document, work) == 0
         types, _rows = landed()
         # The sniffer's own types, whatever is declared: a number is BIGINT or DOUBLE.
         text = bool(options.get("all_varchar"))
-        assert types == {
+        guessed = {
             "id": "VARCHAR" if text else "BIGINT",
             "zip": "VARCHAR",
             "amount": "VARCHAR" if text else "DOUBLE",
         }
+        assert types == {**guessed, **({} if loads else REFUSED[case])}
 
 
 class TestWhatTheDeclaredTypeDoes:
@@ -352,16 +355,16 @@ class TestTheFileIsAskedOnce:
     """The gate, the masking check and the load ask for one stream: it is judged once."""
 
     def _judged(self, monkeypatch: pytest.MonkeyPatch) -> List[str]:
-        from fluid_build.build_runners.duckdb import _csv_types
+        from fluid_build.build_runners.duckdb import _declared_types
 
         asked: List[str] = []
-        real = _csv_types._judged
+        real = _declared_types._judged
 
         def judged(*args: Any) -> Dict[str, str]:
             asked.append(args[2])
             return real(*args)
 
-        monkeypatch.setattr(_csv_types, "_judged", judged)
+        monkeypatch.setattr(_declared_types, "_judged", judged)
         return asked
 
     def test_for_each_stream(self, work: Path, monkeypatch: pytest.MonkeyPatch) -> None:

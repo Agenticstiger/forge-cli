@@ -765,6 +765,28 @@ def _say_not_compared(ctx: Any, runner: Any, contract_block: Mapping[str, Any]) 
         )
 
 
+def gate_baseline(contract_block: Mapping[str, Any]) -> Optional[Tuple[List[Any], Any]]:
+    """``(declared columns, schema policy)`` the gate of an expose's ``contract`` compares with,
+    else ``None``: it declares no column, or a policy that is none."""
+    from fluid_build.api.schema import SchemaColumn, SchemaPolicy
+
+    baseline = [
+        SchemaColumn(
+            name=c.get("name", ""),
+            type=c.get("type", ""),
+            nullable=bool(c.get("nullable", True)),
+        )
+        for c in contract_block.get("schema") or []
+        if isinstance(c, dict) and c.get("name")
+    ]
+    if not baseline:
+        return None
+    try:
+        return baseline, SchemaPolicy(contract_block.get("schemaPolicy") or "evolve_safe")
+    except Exception:
+        return None
+
+
 def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     """Apply the schema-evolution decision matrix to ``ctx``'s stream.
 
@@ -786,7 +808,6 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     acquisition engines call this helper.
     """
     try:
-        from fluid_build.api.schema import SchemaColumn, SchemaPolicy
         from fluid_build.build_runners._schema_evolution import (
             raise_if_strict_drift,
         )
@@ -814,27 +835,10 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
         exposes = _contract_exposes(ctx)
         expose = exposes[0] if exposes else {}
     contract_block = expose.get("contract") or {}
-    declared_schema = contract_block.get("schema") or []
-    policy_str = contract_block.get("schemaPolicy") or "evolve_safe"
-    if not declared_schema:
+    compared = gate_baseline(contract_block)
+    if compared is None:
         return  # First run; live schema becomes the baseline elsewhere.
-
-    try:
-        policy = SchemaPolicy(policy_str)
-    except Exception:
-        return
-
-    baseline = [
-        SchemaColumn(
-            name=c.get("name", ""),
-            type=c.get("type", ""),
-            nullable=bool(c.get("nullable", True)),
-        )
-        for c in declared_schema
-        if isinstance(c, dict) and c.get("name")
-    ]
-    if not baseline:
-        return
+    baseline, policy = compared
 
     try:
         current_fp = runner.fingerprint(ctx)
