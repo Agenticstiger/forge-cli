@@ -503,6 +503,16 @@ jobs:
             dbt-athena: true
             require: |
               dbt-athena moto=tests/iac/test_iac_aws_dbt_athena_e2e/TestOverAnAppliedTable
+          # One small product as each FLUID version, from validate to destroy: what differs
+          # with the version alone shows only in a real plan of an applied product. moto
+          # stands in for AWS, the in-process stand-ins for BigQuery and Unity Catalog.
+          - name: "one product in three FLUID versions (tofu vs moto and stand-ins, creds-free)"
+            tests: tests/iac/test_one_product_fluid_versions.py
+            pytest-args: "-p no:randomly"
+            junit: one-product-versions.xml
+            extras: "dev,local,test-emulators,databricks"
+            require: |
+              one product in three versions=tests/iac/test_one_product_fluid_versions.py
           # What only the binary decides without any cloud: the runner's init and validate of
           # an emitted module, whether the providers' own schemas accept the AWS and
           # Snowflake modules (semantic views and the repository's examples included), where
