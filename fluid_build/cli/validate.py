@@ -3845,18 +3845,42 @@ def _sdp_consumes_message(pointer: str, upstream_id: str) -> Tuple[str, str]:
 
 
 def _databricks_binding_check(validation_result, contract: Mapping[str, Any]) -> None:
-    """What the Databricks emitter would refuse (no SQL warehouse in
-    DATABRICKS_WAREHOUSE_ID, a contract-named host, Iceberg, governance applied
-    but never enforced), and its warnings and notes, into the result.
+    """What the Databricks emitter would refuse (a contract-named host, Iceberg,
+    governance applied but never enforced), and its warnings and notes, into the result.
+
+    A refusal that only says what this place lacks is a warning: the environment of the
+    apply (the plugin's ``environment_refusals``, which ``fluid plan`` reads too), or a
+    dbt project that is not beside the contract (``UNREAD_PROJECT_KINDS``).
 
     Fails closed: a check that cannot be imported or that raises is an error,
     never a gate silently switched off (the Iceberg-sink block above says why).
     """
     try:
-        from fluid_build.iac.providers.databricks import validate_databricks_binding
+        from fluid_build.iac.providers.databricks import (
+            UNREAD_PROJECT_KINDS,
+            DatabricksIacPlugin,
+            validate_databricks_binding,
+        )
 
         notes: List[str] = []
-        errors, warnings = validate_databricks_binding(contract, notes=notes)
+        refused: List[Any] = []
+        messages, warnings = validate_databricks_binding(contract, notes=notes, refused=refused)
+        errors: List[str] = []
+        environment: List[str] = []
+        unread: List[str] = []
+        for refusal, message in zip(refused, messages, strict=True):
+            if refusal.kind in DatabricksIacPlugin.environment_refusals:
+                environment.append(
+                    f"{message} Not checked here: what the environment of the apply holds. "
+                    "`fluid plan` and `fluid apply` need it."
+                )
+            elif refusal.kind in UNREAD_PROJECT_KINDS:
+                unread.append(
+                    f"{message} Not checked here: the dbt project, which is not beside the "
+                    "contract. `fluid plan` and `fluid apply` need it."
+                )
+            else:
+                errors.append(message)
     except Exception as exc:  # noqa: BLE001 — reported, never swallowed
         validation_result.add_error(
             f"Databricks binding check could not run ({type(exc).__name__}: {exc}); "
@@ -3875,6 +3899,11 @@ def _databricks_binding_check(validation_result, contract: Mapping[str, Any]) ->
         notes,
         anchor="exposes",
     )
+    for event, found in (
+        ("contract_databricks_environment", environment),
+        ("contract_dbt_project_not_checked", unread),
+    ):
+        _add_findings(validation_result, contract, event, warnings=found, anchor="exposes")
 
 
 def _dbt_build_findings(

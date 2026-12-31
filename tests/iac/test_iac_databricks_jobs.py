@@ -510,7 +510,7 @@ class TestWorkspaceRefusals:
         _refused(_contract("./dbt"), "project-missing", tmp_path)
 
     def test_a_repository_directory_that_does_not_exist_is_refused(self, tmp_path):
-        _refused(_contract("./nowhere"), "project-missing", tmp_path)
+        _refused(_contract("./nowhere"), "project-absent", tmp_path)
 
     def test_an_unreadable_dbt_project_yml_is_refused(self, tmp_path):
         root = _project(tmp_path)

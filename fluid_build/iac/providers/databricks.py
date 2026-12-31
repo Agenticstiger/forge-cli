@@ -1038,9 +1038,12 @@ def _resolve_table(
         where, exposure, names.get("table") or "", contract, validating=validating
     )
     refusals.extend(retention_refusals)
+    # A project that was not there to read does not take the table with it: the rest of the
+    # expose, and the job that writes it, are still checked (fluid validate only).
+    unread = sum(refusal.kind in UNREAD_PROJECT_KINDS for refusal in retention_refusals)
     comment, column_comments, classified = _comments(where, exposure, contract, columns, refusals)
     enforcement: Optional[TableEnforcement] = None
-    if len(refusals) == before:
+    if len(refusals) == before + unread:
         # The names go into the names of functions. On the emit path no template is left in them.
         plain = {key: _ENV_TEMPLATE_RE.sub("env", str(name)) for key, name in names.items()}
         try:
@@ -1056,7 +1059,7 @@ def _resolve_table(
             )
         except UnsupportedBindingError as exc:
             refusals.append(exc)
-    if len(refusals) > before:
+    if len(refusals) > before + unread:
         return None
     full_name = f"{names['database']}.{names['schema']}.{names['table']}"
     keys = compile_keys(where, full_name, exposure, columns, [] if warnings is None else warnings)
@@ -2710,6 +2713,18 @@ _OIDC_JOB_VARS = {
 }
 
 
+#: The refusals that only say the dbt project is not beside the contract, or what could not
+#: be judged without it. ``fluid plan`` and ``fluid apply`` refuse them as any other;
+#: ``fluid validate``, which may hold the contract alone, warns.
+UNREAD_PROJECT_KINDS = frozenset(
+    {
+        "databricks-job-project-absent",
+        "databricks-retention-dbt-project-absent",
+        "databricks-retention-too-short-unread",
+    }
+)
+
+
 class DatabricksIacPlugin:
     """FLUID contract → ``databricks/databricks`` Unity Catalog resources."""
 
@@ -3484,6 +3499,7 @@ def validate_databricks_binding(
     env: Optional[Mapping[str, str]] = None,
     *,
     notes: Optional[List[str]] = None,
+    refused: Optional[List[UnsupportedBindingError]] = None,
 ) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)``: what ``fluid generate iac`` / ``fluid apply`` would refuse.
 
@@ -3492,6 +3508,8 @@ def validate_databricks_binding(
     the first one at apply. The warnings name what applies but loses precision.
     ``notes``, when given, receives what is worth saying but asks nothing of the
     author (a dbt-written table's comments), which ``--strict`` never fails on.
+    ``refused``, when given, receives the refusal behind each error, in the errors'
+    order, for a caller that sorts them by ``kind``.
     """
     env = os.environ if env is None else env
     compiled = _compile(contract, env, validating=True)
@@ -3504,6 +3522,8 @@ def validate_databricks_binding(
         genie = _genie(contract, compiled, env)
         refusals += genie.refusals
         warnings += genie.warnings
+    if refused is not None:
+        refused.extend(refusals)
     errors = [f"{exc} {' '.join(exc.remediation)}".strip() for exc in refusals]
     return errors, warnings
 

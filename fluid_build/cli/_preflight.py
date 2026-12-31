@@ -90,6 +90,8 @@ _LOSSY_EVENTS = frozenset(
         "contract_iceberg_sink",
         "contract_confluent_binding",
         "contract_databricks_binding",
+        "contract_databricks_environment",
+        "contract_dbt_project_not_checked",
         "contract_vector_binding",
         "contract_overlay_missing",
         "contract_continuous_trigger",

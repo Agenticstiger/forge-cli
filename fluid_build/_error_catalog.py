@@ -2192,8 +2192,23 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     ),
     "contract_databricks_binding": (
         [
-            "Fix the Databricks binding or setting the message names (a SQL warehouse in "
-            + "DATABRICKS_WAREHOUSE_ID, no workspace host in the contract)",
+            "Fix the Databricks binding or setting the message names (for example, no "
+            + "workspace host belongs in the contract)",
+        ],
+        "validate",
+    ),
+    "contract_databricks_environment": (
+        [
+            "Set what the message names (DATABRICKS_WAREHOUSE_ID, or "
+            + "FLUID_DATABRICKS_RUN_AS_ALLOWLIST) where `fluid plan` and `fluid apply` run; "
+            + "the contract needs no change for it",
+        ],
+        "validate",
+    ),
+    "contract_dbt_project_not_checked": (
+        [
+            "Run `fluid validate` beside the dbt project that builds[].repository names, or "
+            + "correct the path if it is mistyped",
         ],
         "validate",
     ),
@@ -2691,6 +2706,11 @@ _EXAMPLES: Dict[str, str] = {
     "contract_databricks_binding": (
         "# exposes[].binding\nplatform: databricks\nformat: delta_table\nlocation:\n"
         "  database: main\n  schema: sales\n  table: orders\n"
+    ),
+    "contract_databricks_environment": "fluid plan contract.fluid.yaml",
+    "contract_dbt_project_not_checked": (
+        "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
+        "  repository: ./dbt\n  properties: {model: orders}\n"
     ),
     "contract_dbt_column_type": _COLUMN,
     "contract_write_mode": _BUILD,

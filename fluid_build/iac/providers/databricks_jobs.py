@@ -86,6 +86,7 @@ from . import databricks_names as names
 from .databricks_dbt_names import job_name_refusals, schemas_refusal
 from .databricks_dbt_tests import rules_folders, runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
+from .databricks_retention import project_folder_is_absent
 
 if TYPE_CHECKING:
     from ...build_runners.dbt.project_files import ProjectSelection
@@ -1211,6 +1212,16 @@ def _project_source(
     from ...build_runners.dbt.runner import resolve_dbt_project_path
 
     project = resolve_dbt_project_path(Path(source), dict(item.build))
+    if project is None and project_folder_is_absent(Path(source), item.build):
+        refusals.append(
+            _refusal(
+                "project-absent",
+                f"{item.where} repository {repository!r} holds no dbt_project.yml: there is no "
+                f"such folder (looked from {Path(source).parent}).",
+                "Point repository at the dbt project directory, relative to the contract.",
+            )
+        )
+        return None
     if project is None:
         refusals.append(
             _refusal(

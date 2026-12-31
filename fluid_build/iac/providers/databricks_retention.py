@@ -564,6 +564,21 @@ def _fix_materialized() -> str:
     return "Declare materialized='table' on the model ({{ config(materialized='table') }})."
 
 
+def project_folder_is_absent(contract_file: Path, build: Mapping[str, Any]) -> bool:
+    """Whether the build's ``repository`` is a folder inside the contract's workspace that is
+    not there, so there is nothing to look into. A path that leaves the workspace is never
+    merely absent, and a release carries its projects, so no folder is missing from it."""
+    from ..._contract_loader import applied_release
+    from ...build_runners._path_safety import is_inside, resolve_workspace_root
+
+    if applied_release() is not None:
+        return False
+    folder = contract_file.parent / str(build.get("repository") or "./")
+    return is_inside(folder, resolve_workspace_root(contract_file, build)) and not (
+        folder.resolve().exists()
+    )
+
+
 def _templated(value: Any) -> bool:
     """Whether ``value`` still holds an ``{{ env.X }}`` placeholder: ``fluid validate`` reads
     the contract before the environment is substituted, the emitter after."""
@@ -603,8 +618,10 @@ def _dbt_model(
 
     project = resolve_dbt_project_path(Path(source), dict(build))
     if project is None:
+        # fluid validate tells a folder that is not there from one that is wrong.
+        absent = validating and project_folder_is_absent(Path(source), build)
         return None, _refusal(
-            "dbt-unresolved",
+            "dbt-project-absent" if absent else "dbt-unresolved",
             f"{label}: repository {repository!r} holds no dbt_project.yml, so the model's "
             "materialization cannot be read.",
             "Point repository at the dbt project directory, relative to the contract.",
@@ -724,6 +741,7 @@ def check_expire(
                 )
             )
     tblproperties: Mapping[str, Any] = {}
+    project_unread = False
     builds = [b for b in contract.get("builds") or [] if isinstance(b, Mapping)]
     writers = builds_writing_expose(exposure.get("exposeId"), builds)
     if not writers:
@@ -763,6 +781,7 @@ def check_expire(
         model, refusal = _dbt_model(build, table, where, validating)
         if refusal is not None:
             refusals.append(refusal)
+            project_unread = project_unread or refusal.kind.endswith("dbt-project-absent")
         elif model is not None and (selection := _selection_refusal(build, model, table, label)):
             refusals.append(selection)
         elif model is not None:
@@ -808,9 +827,10 @@ def check_expire(
             value = tblproperties.get(key)
             return f"{value!s} (declared)" if value else f"{days_text(default)} (Delta's default)"
 
+        # A model nobody could read may declare a shorter history than the default.
         refusals.append(
             _refusal(
-                "too-short",
+                "too-short-unread" if project_unread else "too-short",
                 f"{where} lifecycle.retention is {period} ({days_text(seconds)}), shorter than "
                 f"the table's Delta history of {days_text(effective)} ({LOG_RETENTION} "
                 f"{_shown(LOG_RETENTION, DEFAULT_LOG_SECONDS)}, {DELETED_FILE_RETENTION} "
