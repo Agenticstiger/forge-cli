@@ -11,6 +11,7 @@
 - **A failed task says why, with both engines.** `engine: kafka-connect` printed
   `(no error message captured)`, and `engine: debezium` the first line of the error, which
   often names only the step that failed. Both now print that line and the cause at the end
-  of Kafka Connect's trace, for the source and for the sink.
+  of Kafka Connect's trace, for the source and for the sink. A position that Debezium prints
+  whole in the middle of its message is shown as `[...]`, so the words after it are read too.
 - **No password of a connector's settings stays in a trace** that `engine: kafka-connect`
   keeps in the run record or prints.

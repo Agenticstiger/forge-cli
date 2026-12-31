@@ -545,6 +545,24 @@ _CLASS_NAMES_RE = re.compile(r"^(?:(?:[a-z_]\w*\.)+[A-Z][\w$]*: +(?=\S))+")
 _REASON_PART = 300
 
 
+def _without_dumps(text: str) -> str:
+    """``text`` with ``[...]`` for each long part in square brackets: Debezium prints its whole
+    position there, before the words that say what to do."""
+    kept, depth, start = "", 0, 0
+    for at, sign in enumerate(text):
+        if sign == "[":
+            start = start if depth else at
+            depth += 1
+        elif sign == "]" and depth:
+            depth -= 1
+            if not depth:
+                part = text[start : at + 1]
+                kept += part if len(part) <= 60 else "[...]"
+        elif not depth:
+            kept += sign
+    return kept + text[start:] if depth else kept
+
+
 def _reason(trace: str) -> str:
     """Why, in one line: the top of ``trace`` and, in brackets, what its last "Caused by" says,
     with the lines that belong to it (a PostgreSQL error has a "Hint:" line). An indented
@@ -561,7 +579,7 @@ def _reason(trace: str) -> str:
                 cause.append(line)
             break
     said = [
-        _CLASS_NAMES_RE.sub("", " ".join(part.split()))[:_REASON_PART].rstrip(".")
+        _without_dumps(_CLASS_NAMES_RE.sub("", " ".join(part.split())))[:_REASON_PART].rstrip(".")
         for part in (top, " ".join(cause))
     ]
     return f"{said[0]} ({said[1]})" if said[1] and said[1] != said[0] else said[0]

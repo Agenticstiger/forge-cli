@@ -320,6 +320,22 @@ class TestTheReason:
                 id="top-is-the-cause",
             ),
             pytest.param(
+                "io.debezium.DebeziumException: The connector is trying to read change stream "
+                "starting at PostgresOffsetContext [sourceInfoSchema=Schema{Source:STRUCT}, "
+                "sourceInfo=source_info[server='shop'db='shop', lsn=LSN{0/1C}, txId=7]], but this "
+                "is no longer available on the server. Reconfigure the connector to use a snapshot "
+                "when needed.\n\tat X",
+                "The connector is trying to read change stream starting at PostgresOffsetContext "
+                "[...], but this is no longer available on the server. Reconfigure the connector "
+                "to use a snapshot when needed",
+                id="a-position-printed-whole",
+            ),
+            pytest.param(
+                "a.b.SQLException: no free slot [SQLState: 53400] [open",
+                "no free slot [SQLState: 53400] [open",
+                id="short-and-open-brackets-stay",
+            ),
+            pytest.param(
                 "top\n\tat X\nCaused by: first\n\tat Y\nCaused by: last\n\tat Z",
                 "top (last)",
                 id="the-last-cause",
