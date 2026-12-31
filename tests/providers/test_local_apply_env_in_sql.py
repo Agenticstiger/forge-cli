@@ -1,5 +1,6 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
+
 """``{{ env.NAME }}`` in the SQL of a local apply is filled in, and its value shown nowhere."""
 
 from __future__ import annotations

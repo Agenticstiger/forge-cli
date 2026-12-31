@@ -1,5 +1,6 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
+
 """``builds[].dependencies``: the one reader, and the order a run of several builds takes.
 
 The meaning is the schema's. ``success`` (also when ``condition`` is missing): the other
