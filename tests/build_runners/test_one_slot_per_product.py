@@ -376,6 +376,19 @@ class TestAFailedTaskFailsTheRun:
         assert result.state == RunState.SUCCEEDED and asked > 1
 
 
+class _Clock:
+    """Stands in for the module ``time`` of a runner: nobody waits, and the time still passes."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
 class TestAfterAChange:
     """Connect answers a PUT before it restarts anything, so what ``/status`` says right after
     one is about the tasks from before."""
@@ -384,12 +397,14 @@ class TestAfterAChange:
     DOWN = [{"id": 0, "state": "FAILED", "trace": "io.debezium.DebeziumException: no position"}]
 
     def _apply_twice(self, engine, second, server, tmp_path, monkeypatch):
-        """A first apply, then ``second`` on a worker whose tasks fail 0.1 s after it."""
-        first = _build(engine, poll_interval_seconds=0.01)
+        """A first apply, then ``second`` on a worker whose tasks fail 2 s after it. The runner's
+        clock moves only when it waits, so a slow machine sees the same."""
+        first = _build(engine, poll_interval_seconds=0.5)
         assert _run(_contract(first), tmp_path).state == RunState.SUCCEEDED
-        monkeypatch.setattr(kc, "_RESTART_SECONDS", 0.4)
-        restarted = time.monotonic() + 0.1
-        server._tasks = lambda: self.UP if time.monotonic() < restarted else self.DOWN
+        clock = _Clock()
+        monkeypatch.setattr(kc, "time", clock)
+        monkeypatch.setattr(kc, "_RESTART_SECONDS", 10.0)
+        server._tasks = lambda: self.UP if clock.now < 2.0 else self.DOWN
         asked = server.calls.count("status")
         result = _run(_contract(second), tmp_path)
         return result, server.calls.count("status") - asked
@@ -398,7 +413,7 @@ class TestAfterAChange:
     def test_the_tasks_from_before_are_not_the_answer(
         self, engine, kafka_connect_mock, tmp_path, monkeypatch
     ):
-        changed = _build(engine, poll_interval_seconds=0.01, connection={"slot_name": "other"})
+        changed = _build(engine, poll_interval_seconds=0.5, connection={"slot_name": "other"})
         result, _ = self._apply_twice(engine, changed, kafka_connect_mock, tmp_path, monkeypatch)
         assert result.state == RunState.FAILED
 
@@ -406,7 +421,7 @@ class TestAfterAChange:
     def test_an_unchanged_connector_is_not_waited_for(
         self, engine, kafka_connect_mock, tmp_path, monkeypatch
     ):
-        same = _build(engine, poll_interval_seconds=0.01)
+        same = _build(engine, poll_interval_seconds=0.5)
         result, asked = self._apply_twice(engine, same, kafka_connect_mock, tmp_path, monkeypatch)
         assert result.state == RunState.SUCCEEDED and asked == 1
 
