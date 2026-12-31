@@ -10,6 +10,424 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.58.0] - 2026-12-31
+
+### Added
+
+- **A contract of the FLUID 0.8.0 preview that writes a name Forge does not know
+  stops every command that acts on it.** This holds for platforms, formats, engines,
+  orchestrators, languages and catalogs. FLUID 0.8.0 takes any name, exactly as it is written,
+  so Forge falls back to no default for it: `GCP` is not `gcp`, and `kafka` is not
+  `kafka_topic`. The message names the place, the names Forge knows there and the likely one.
+  It quotes a `{{ env.NAME }}` as the contract writes it, never its value.
+  A place that names nothing keeps its default. `fluid validate --spec-only`, the standard
+  exports and `fluid docs` go on.
+- **A contract of that preview also stops where Forge would write something it does not
+  say.** A file on this machine in a format its writer does not write (`orc`, or `json` after
+  inline SQL), and a dead letter format other than `ndjson` or `json`.
+- **A build of that preview that names nothing to run is valid.** It may describe what another
+  tool runs, so `fluid validate` only says it in a note, as `plan` and `generate schedule` do.
+  `plan` goes on, and `apply` sets up the platform. On this machine an output that no build
+  writes stops a plain `fluid apply`, as before. Forge runs nothing for such a build, and
+  never an `ingest.py` the contract does not name. Asked to build, with `fluid apply --mode
+  amend-and-build` or `fluid ship`, Forge ends with exit 1 when it ran nothing for such a
+  build, unless the build is one that another tool runs, such as a dbt, Dataform or Glue build
+  on its platform.
+- **What a FLUID 0.8.0 contract says in `extensions` stays out of exports, catalog entries, the
+  page of `fluid plan --html` and the copy of the contract beside a Glue or Snowflake table.** A
+  warning names what was left out. `plan.json`, the bundle and the contract that
+  `fluid publish` sends hold it as written. The MCP gateway leaves it out of what it hands a
+  model too, and says at start what it left out.
+- **Forge reads FLUID 0.8.0-preview.1 when a contract names it.** Set
+  `fluidVersion: 0.8.0-preview.1` to try it. A preview can still change, so it is not for
+  production. The default stays 0.7.6, and contracts of FLUID 0.7 work as before.
+  Only the newest preview is read: a contract that names an earlier one is told which
+  version to set.
+- **The parts of 0.7.7 that are tools are not part of 0.8.0.** Among them are Spark
+  settings and packages, Kafka streams and topic settings, the schema registry, record
+  mapping, the upkeep of Iceberg tables, alerts, Airflow pools and the task runner,
+  managed Flink, invariants and exposure profiles. They come back as extensions of
+  Forge, which this version does not read yet. A 0.8.0 contract that writes one at its
+  old place stops before anything runs, and the message names the place. Keep such a
+  contract on `fluidVersion: 0.7.7`. The same holds for a Debezium sink that writes a
+  table with a key, which needs `sink.changes`, and for a Kafka topic that
+  `fluid apply` should create, which needs its settings.
+- **A 0.8.0 contract may name a nested column type of its own, and may leave
+  `required` out on the key of a map.** A map key is never missing there. A platform
+  that does not know a type says so when the product is planned or applied.
+- **The digest of a loaded 0.8.0 contract is taken from the contract as written**, so a
+  `build`, which Forge reads as `builds`, is not rewritten first. This is
+  `LoadedContract.digest` of the Python API.
+- **`fluid validate` gives three separate results for a contract of FLUID 0.8.0.** *Not valid*
+  is the schema's result, as before. *Not consistent* is an error for what the schema cannot
+  state: two outputs or two builds with one id, a build that names an output the contract does
+  not have, a required extension that nothing uses, and an extension that stands in for a
+  missing contract or `sql` without being required. *Advice* is about a contract that is valid,
+  such as the name of a law that nobody registered (`GDRP`, did you mean `GDPR`?) or a secret
+  written into the contract. Advice changes neither the result nor the exit code, also not with
+  `--strict`. 0.8.0 takes a password written in `connection.password`, which 0.7.7 refuses: it
+  is advice now, and `plan`, `apply`, `generate`, `publish` and the other commands that act
+  print that advice once as a warning. Name the secret with `secretRef`. Text output shows each
+  result in its own list. When FLUID accepts the contract and only Forge refuses it, for a
+  platform it does not know for example, the first line says so. `--format json` adds
+  `consistency` and `advice`, each only when it has an entry. `--spec-only` checks the first
+  two and prints the advice. A contract of 0.7 is judged as before.
+
+### Changed
+
+- **`fluid import` over a contract that is there keeps its FLUID version.** Where the file an
+  import writes names a `fluidVersion`, the contract is proposed for that version: its DAG and
+  task ids, how it holds a password, and the rest. The same import run again after an upgrade
+  writes what it wrote before, and `--check` of `fluid import airflow` and `pyspark` compares each
+  contract with a proposal for its own version. `--force` keeps the version too, and says so: to
+  change it, write the version in the contract and run the import again with `--force`. This holds
+  for the importers that forge-cli ships, `fluid odcs import` and the directory scan included. A
+  plugin is not told the version. For `fluid odcs import`, a version that the document records
+  wins over the one of the contract that is there.
+- A new file declares the default version. So does a contract that cannot be written for the
+  version the file names: one this release does not know, 0.8.0 and later, and one too old for
+  what the source holds, such as dbt relationships. `fluid odcs import` also writes the default
+  version where the file's version has no field for something the document says, such as a column
+  quality rule, and a line names it.
+- **The quality rules of a contract of FLUID 0.8.0 are read as that version defines them.** A
+  contract of 0.7 is read as before. In 0.8.0:
+  - `completeness`, `uniqueness`, `valid_values` and `accuracy` are shares of rows from 0 to 1.
+    Without a `threshold` the share has to be 1, and without an `operator` it is `>=`.
+  - In `valid_values` a value is allowed only when it meets everything its column says (the
+    levels of an `enum(...)` type and every `enum`, `regex` and `range` validation rule, an
+    `enum` list split at commas only), the rule's description and keys outside the schema say
+    nothing, and what cannot be read or looked up makes a pass "not checked".
+  - An Athena partition projection splits a column's `enum` list at commas only too.
+  - `accuracy` is the share of rows that are right, as the rule's description says, so it is
+    reported as not checked. To have values checked, write what a right value is in the
+    column's `validationRules` and add a `valid_values` rule.
+  - `freshness` compares the age of the newest value with `window` by the `operator`
+    (`<=` when none is named).
+  - A rule that cannot be checked, such as one with a `window` that cannot be applied, is
+    reported as not checked. It is never a pass and it stops no run.
+  - An output without rows, or a column without any value, gives most rules nothing to measure.
+    `fluid test` reports this as a third result, "nothing to measure": no pass, no failure. The
+    JSON report has `nothing_to_measure` on the rule and `checks_nothing_to_measure` in its
+    summary, JUnit marks the case as skipped, and `--results-table` writes no row. A script
+    that reads `passed` should read `not_checked` and `nothing_to_measure` too.
+  - The dbt tests, the SodaCL and ODCS exports, the Databricks checks and the Snowflake data
+    metric functions say a rule as `fluid test` measures it, or leave it out and say so. They
+    have no "nothing to measure": what they report on an empty table is their own answer, so
+    ask `fluid test` there.
+  - `fluid validate` no longer suggests moving a rule to `contract.invariants[]`, which a
+    contract of 0.8.0 cannot declare.
+- **Breaking: `fluid generate schedule` refuses a task column whose type is not one data type.**
+  A `create_table` task of Snowflake writes each column type into `CREATE TABLE`. A text with
+  more behind the type, such as a second column or a `default`, went into the statement as it
+  stood. The run now stops and names the task and the column. This holds for every
+  `fluidVersion`.
+- **A 0.8.0 column type has to read as one data type.** The 0.8.0 schema takes any text as a
+  type. `fluid validate` and every command that builds or deploys refuse a text that is not one
+  type, such as `int, extra int`, before anything is written, nested columns included.
+  `fluid validate --spec-only` accepts it, as the specification does. A contract of 0.7 is read
+  as before.
+- **No schema of FLUID 0.8 or later is downloaded or read from the download cache.**
+  For such a version that this package does not bundle, `fluid validate` says that it
+  does not know it: upgrade data-product-forge. Contracts of FLUID 0.7 download as before.
+- **`fluid forge` offers the newest stable FLUID version as its default.** The
+  advanced options offered the newest bundled one, which was a preview.
+- **Breaking, for a contract of FLUID 0.8.0 only: `fluid plan`, `fluid apply` and
+  `fluid generate iac` refuse a contract that is not consistent, and a field of
+  `binding.location` that nothing reads for its platform and format**, such as `branch` or
+  `workspace` on an AWS or BigQuery table. Such a field was accepted and ignored.
+  `fluid validate` now reports it as an error too: remove the field.
+- **AWS: for a contract of FLUID 0.8.0, `fluid test` reports a quality rule as "not
+  checked".** It runs no quality rule on Athena yet. Such a rule is no pass and it stops no
+  run, so check it on local DuckDB, BigQuery or Databricks, or in Athena yourself. For a
+  contract of 0.7 such a rule still fails as "not executed".
+- **The warning about DuckDB 2.0 says first what to do.** For contracts that you wrote
+  yourself, nothing. For contracts of other people, install `duckdb<2`, or set
+  `FLUID_DUCKDB_PATH_CHECK=strict`. The check itself is unchanged.
+- **The OPDS export reads the quality rules of a contract of FLUID 0.8.0 as that version
+  defines them.** A `valid_values` rule without a `threshold` is written as 100 percent. A
+  rule that is not checked, such as an `accuracy` rule or a rule with a `window`, is left
+  out, and the export says why.
+- **`fluid validate` names a column type that DuckDB has none of, on a local file, for a
+  contract of the FLUID 0.8.0 preview.** A type such as `bananas` passed with advice, and a
+  DuckDB load then stopped with "source schema drift detected". The message now reads as it
+  does for the clouds. A type that DuckDB knows passes, and `--spec-only` accepts any type, as
+  the specification does.
+- **What an `agentPolicy` block leaves out now counts as FLUID says, in every
+  `fluidVersion`.** Without `canStore: true`, AI systems may not store the data. Without
+  `canReason: true`, they may not reason over it in several steps. Without
+  `retentionPolicy.requireDeletion: false`, the data has to be deleted. Forge read a missing
+  word the other way round, though the schema has declared these defaults since 0.7.1. An
+  expose without the block is read as before. Forge enforces none of the three:
+  - `fluid validate` warns when a block keeps data for some days without `canStore: true`, or
+    allows the use case `reasoning` without `canReason: true`.
+  - `fluid mcp output-port serve` says at start what may not be stored and what has to be
+    deleted, and the `describe` tool sends the three answers as `agentPolicyHints`, each marked
+    as the contract's or as FLUID's default.
+  - A Databricks Genie space is told not to store the data and not to reason over it in
+    several steps.
+  - `fluid diff` reports a permission as taken away when a block that does not give it is
+    added, and as given when such a block is removed.
+  - A text for a word that nobody wrote says so, and names FLUID's default.
+- **A build that cannot keep `schemaPolicy` says so.** Only a DuckDB build compares the columns
+  of its source with the contract before it writes. With `engine: dlt`, `airbyte`, `meltano`,
+  `debezium` or `kafka-connect`, a contract with `schemaPolicy: strict` or `discover_and_freeze`,
+  or with `fail` in `evolutionOverrides`, took a new column in and ended with success. The run
+  now prints that the rule is not checked. It does not stop.
+
+### Fixed
+
+- **In a contract of 0.7, a column's list of allowed values with `|` between them is now several
+  values in the dbt tests and the ODCS export**, as `fluid test` always read it. That list is a
+  `validationRules` entry of type `enum`, so `GOOD | SUSPECT` there no longer becomes one value.
+  A list written in a rule's description is split at commas only: with `|` it stays one value,
+  in the dbt tests and in `fluid test`. This repairs a known issue of 0.57.0.
+- **In a contract of 0.7, a `valid_values` rule that names no values takes them from its column
+  in the dbt tests**, so `fluid generate dbt-tests` no longer writes a test that dbt does not
+  find. When the column declares a pattern, a range or a reference, no list says it: the rule
+  is left out with a warning, and `fluid test` still checks it. A rule with no values anywhere
+  keeps the failing `fluid_valid_values_<column>` name, as `fluid test` fails it too. This
+  repairs the second half of the same known issue.
+- **A DuckDB build whose stream is a path, such as `./data/people.csv`, can queue a rejected
+  record.** It stopped with `FileNotFoundError`. The file in `.fluid/dlq/<run-id>/` is then
+  named after the stream with `/` written as `%2F`, and `fluid runs logs` finds it. A stream
+  such as `../orders` or `/tmp/orders` no longer writes outside that folder. This repairs a
+  known issue of 0.57.0.
+- **A DuckDB build with several such streams writes them.** It stopped with "Cannot open
+  file". Each file keeps the folders of its stream inside `out/`, such as
+  `out/data/people.csv.csv`. Where the files are named after the streams, a stream with `..`
+  in it is refused, and so are two streams that would write one file. A stream that is an
+  absolute path writes its file where it did before.
+- **`fluid test` on AWS looks for a table in the region of its binding.** It looked in
+  `us-east-1` unless you passed `--region`, and said that the table does not exist. The
+  region is now `--region`, else the one the bindings name, else `AWS_REGION` or
+  `AWS_DEFAULT_REGION` as for `fluid apply`, else `us-east-1`.
+- **`fluid test` on Snowflake finds a column that the contract writes in lower case.**
+  `fluid apply` creates `loan_id` as `LOAN_ID`, as every client does that quotes no name.
+  Each quality rule asked for `"loan_id"` and ended with "was not executed: the snowflake
+  engine failed". A table whose columns are stored in lower case is read as before.
+- **The errors for failed streams and for too many rejected records lead to the reason.**
+  They named `fluid logs` and `fluid apply --replay`, which do not exist. A DuckDB build that
+  stops at too many rejected records now says how many there are, which folder holds them and
+  which command prints them. For failed streams the error names `fluid runs status`, which
+  shows the error of each stream.
+- **`fluid runs logs <product> --component dlq` without `--run-id`** prints the rejected
+  records of the newest run of that product that has any. It printed that there were none.
+- **A contract of the FLUID 0.8.0 preview with a `requiredExtensions` entry fails `fluid
+  validate`**, as `plan` and `apply` refused it already. `--spec-only` passes it.
+- **A contract of that preview no longer runs a script it never names.** A build without
+  `properties.model` could run an `ingest.py` found beside the contract, also with `pattern:
+  hybrid-reference` or no pattern. Such a build is valid and `fluid validate` notes it, but
+  `fluid apply` runs no script for it.
+- **An SQL build without SQL no longer ends in a traceback.** `fluid apply --mode
+  amend-and-build` says that there is nothing to run. In a contract of the 0.8.0 preview
+  `fluid validate` notes it too.
+- **For a contract of that preview, `fluid validate` and `fluid test` say the same about a
+  `quality[]` rule on AWS or Snowflake:** it is not checked. That is a note, so `--strict`
+  passes, and no failure of `fluid test`.
+- **`fluid test` and `fluid contract-validation` no longer warn that the column type
+  `enum(...)` is not standard.**
+- **`fluid test` no longer fails the types of a CSV or TSV file that has a header and no
+  rows.** Such a file has no types, so only the column names are compared.
+- **`plan`, `apply` and `generate iac` no longer call a contract of the FLUID 0.8.0 preview
+  that is not consistent "schema-invalid".** They say that `fluid validate` reports errors in
+  it.
+- **The refusal of a Debezium or Kafka Connect build that names no `outputs`, beside one
+  other build, says that naming the `outputs` of one of the two ends it.**
+- **Two products on one database each read their own changes.** A PostgreSQL replication
+  slot serves one reader. With `engine: debezium` every connector without a slot name read
+  `fluid_slot`. With `engine: kafka-connect` and Debezium's PostgreSQL connector every one
+  read Debezium's `debezium`, and `source.connection.slot_name` was not used. The second
+  product got its first copy and then no change, while `fluid apply` ended with 0 and the
+  connector said RUNNING. On MySQL every `debezium` connector had the server id 184054, and
+  two readers with one id throw each other out. A new connector now gets its own slot,
+  `fluid_<product id>_<build id>_` and eight characters, or its own server id. A connector
+  that exists keeps what it has. `slot_name`, `publication_name` and `server_id` in
+  `source.connection` are used with both engines.
+- **A `debezium` connector with a failed task is a failed run.** Kafka Connect says RUNNING
+  for a connector whose task has stopped, and `fluid apply` ended with 0. Both engines now
+  wait for the tasks to report, and `debezium` ends with 1 and says why the task failed.
+  Where the run changed a connector, they first give Kafka Connect 10 seconds to restart its
+  tasks, because it shows the earlier ones until then.
+- **`fluid validate` refuses two builds that would read one replication slot of one
+  database.**
+- **A DuckDB build of a FLUID 0.8.0 contract reads a CSV file with the column types the
+  contract declares.** The types were guessed from the first rows, so a `decimal(12,2)` column,
+  or a whole number declared `double`, stopped the first load with "source schema drift
+  detected", or landed as `DOUBLE` under `schemaPolicy: evolve_all`. Text keeps a leading zero.
+  A decimal with more places than declared is rounded, as databases do. Where a column is
+  declared `integer` or `bigint`, the build reads the file one time more, to see that no number
+  in it has a fraction.
+- **A value that does not fit stops the stream with a message that holds no data.** Nothing is
+  written and the position does not move. The message names the file, the line, the column and
+  the declared type.
+- **A reader option that is a list or a mapping, such as `types`, is named in a warning** for
+  a contract of 0.8.0. It never reached the CSV reader: declare the types in `contract.schema`.
+- **A second `fluid apply` restarts what failed on Kafka Connect.** Kafka Connect leaves the
+  task of a connector whose settings did not change as it is. After the cause was repaired,
+  for example on a PostgreSQL server with no replication slot left, `fluid apply` still
+  ended with 1 until somebody restarted the task by hand. With `engine: debezium` and
+  `engine: kafka-connect`, `fluid apply` now restarts a failed connector or task once and
+  waits for it. A run that ends well after that warns, because what failed once can fail
+  again, and its run record names the connector and the reason under `restarted`. A paused
+  or stopped connector is left alone.
+- **A failed task says why, with both engines.** `engine: kafka-connect` printed
+  `(no error message captured)`, and `engine: debezium` the first line of the error, which
+  often names only the step that failed. Both now print that line and the cause at the end
+  of Kafka Connect's trace, for the source and for the sink. A position that Debezium prints
+  whole in the middle of its message is shown as `[...]`, so the words after it are read too.
+- **No password of a connector's settings stays in a trace** that `engine: kafka-connect`
+  keeps in the run record or prints.
+
+### Security
+
+- **The page of `fluid plan --html` shows no password of the contract.** It printed the steps
+  of the plan as they were, so a password written into the contract stood in it, for example
+  in `source.connection.password`, in Debezium's `extra_config`, in `sink_connector_config`
+  or in a `sasl.jaas.config` line of `binding.properties`. It now shows `***REDACTED***` in
+  place of such a value and keeps a `{{ env.NAME }}` placeholder. `fluid viz-plan` writes the
+  same page. `plan.json` and the bundle keep the contract as written, because `fluid apply`
+  needs it. This holds for every `fluidVersion`.
+- **A task that asks for an approval is no longer scheduled without it.** With
+  `accessControl.approvalRequired: true` on a task, `fluid generate schedule`,
+  `fluid generate artifacts`, `fluid export`, `fluid init` and `fluid scaffold-composer` write no
+  file for Airflow, Dagster or Prefect, and `fluid plan`, `fluid apply` and `fluid generate iac`
+  stop when the contract declares work that starts by itself. The field was accepted and ignored
+  before. `requiredRoles` and `approvers` are not checked, and a note now says so.
+- **`fluid policy compile` refuses a Lakekeeper grant past a rule on rows or columns**, in every
+  version. A table with `policy.privacy.rowLevelPolicy`, `policy.authz.rowFilters` or
+  `policy.authz.columnRestrictions` is refused, because Lakekeeper grants whole tables and
+  `fluid policy apply` writes the grant. That holds for a grant through another output of the
+  same table too. A row filter was granted past without a warning before.
+- **`fluid mcp output-port serve` serves nothing of an expose with a `rowLevelPolicy`**, in every
+  version. It does not apply that rule, and served every row before. For an output that limits no
+  rows while another output of its table does, it prints a warning when it starts.
+- **From FLUID 0.8.0, `fluid policy compile` leaves out a binding that would read past such a
+  rule** and that nothing applies, such as an IAM statement on AWS beside a Lake Formation
+  filter. A warning names the reader, the expose and the rule, and `fluid apply` gives the access
+  where it can keep the rule. Contracts of 0.7 compile these bindings as before.
+
+### Upgrade notes
+
+- A contract of FLUID 0.7 behaves as before. When you change one to the 0.8.0 preview, write
+  each name as the message gives it. A platform or an engine that Forge does not know is run
+  by the tool that knows it.
+- A `create_table` task: write one type per column, for example `NUMBER(10,2)`, and put a
+  default or another clause into the statement of an `execute_sql` task.
+- A 0.8.0 contract: write one type, for example `string`, `decimal(18,4)` or
+  `array<struct<a:int>>`. A name of your own type is one word, or a quoted or dotted name.
+- **Breaking: a stream with `..` in it is refused** where the files are named after the
+  streams. Name the file without it. Or give the file a build of its own that names it in
+  `source.connection.uri`, with a plain name for the stream: every stream of a build reads that
+  address.
+- **Breaking: in a contract of the FLUID 0.8.0 preview, a script that the contract does not
+  name is no longer run.** Where `fluid apply` ran an `ingest.py` beside the contract, name it
+  in `properties.model`. `--mode amend-and-build` ends with exit 1 for a build that names
+  nothing to run and that no other tool runs; `--allow-skipped-builds` passes it.
+- **Breaking: on AWS, a `fluid test` that passed can now fail** when the table is in
+  `us-east-1` and not in the region your binding names, or in `AWS_REGION` or
+  `AWS_DEFAULT_REGION` where the binding names none. A region with a space or a line break
+  around it is now refused, as `fluid apply` refuses it. Pass `--region` to say where to
+  look.
+- **Breaking: `fluid apply` stops with exit code 1, and writes nothing, when another
+  connector on the same Kafka Connect reads the same replication slot.** It names both. One
+  of the two has had no changes since its first copy. To find it, look in Kafka Connect's log
+  for `replication slot "fluid_slot" is active`: the connector that logs it is the one. Move
+  that one as the message says: remove the connector and its stored position (this needs
+  Kafka Connect 3.6 or later; on an older one give it a new `connector_name` and delete the
+  old connector), then run `fluid apply`. It copies its tables again. The copy holds the rows
+  that are there now, so a row deleted in the meantime is not reported: empty or compare the
+  tables that are filled from its topics.
+- **Breaking: a contract in which two builds name one replication slot of one database is
+  refused by `fluid validate`, `plan` and `apply`.** Give one of them another
+  `source.connection.slot_name`.
+- The same contract applied to two Kafka Connect clusters that read one database needs
+  another `source.connection.slot_name` for one of them, because Forge sees only the cluster
+  it talks to.
+- Each new connector takes a replication slot of its own. Check that `max_replication_slots`
+  and `max_wal_senders` of the PostgreSQL server leave room for them.
+- If a `kafka-connect` build has `source.connection.slot_name` or `publication_name`, it is
+  used from now on, also by a connector that runs. A new slot does not hold the changes since
+  the connector's last position. To stay where it is, remove the line before you apply.
+- If you delete a connector but keep its stored position, and apply again, it is a new
+  connector with a new slot. To go on where it was, name the old slot in
+  `source.connection.slot_name` (`fluid_slot` for `debezium`, `debezium` for
+  `kafka-connect`).
+- Debezium Server (`deployment.mode: embedded`) keeps `fluid_slot` when the offsets file
+  under `.fluid/` shows that it ran. If it keeps its position somewhere else, or `.fluid/`
+  is not kept between runs, set `source.connection.slot_name: fluid_slot` to keep that slot.
+- A replication slot that no connector reads any more keeps the database's write-ahead log
+  until the disk is full. Drop it: `SELECT pg_drop_replication_slot('fluid_slot');`.
+- A page that `fluid plan --html` or `fluid viz-plan` wrote before may hold a password. Delete
+  it, and change the password if the page was passed on.
+- A password belongs in `secretRef`, not in the contract. A source connection takes one. In
+  `sink_connector_config`, write `{{ env.NAME }}` instead and list `NAME` in
+  `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST` where `fluid apply` runs. The entry then holds for
+  every host, because Forge does not read the host inside a JDBC address.
+- **Breaking: in a contract of the FLUID 0.8.0 preview, `fluid validate` fails on a local
+  column type that DuckDB has none of.** Declare a type such as `string`, `integer`,
+  `decimal(12,2)` or `timestamp`.
+- **Breaking:** a run that wrote a schedule for a task with `approvalRequired: true` now stops.
+  Give the approval where the work is started, for example in a pipeline with a manual approval
+  step, and remove the field. To keep the field, declare the task in a build whose
+  `execution.trigger.type` is `manual`: `fluid plan` and `fluid apply` accept it there, and you
+  start the work yourself.
+- **Breaking:** `fluid policy compile`, and `fluid generate artifacts` with it, now stop for a
+  Lakekeeper table with a rule on rows or columns that somebody is granted. Enforce the rule in
+  the query engine that reads the table and grant that engine's identity in Lakekeeper itself,
+  or remove the rule.
+- **Breaking:** `fluid mcp output-port serve` no longer starts for an expose with a
+  `rowLevelPolicy`. Write the rule as `policy.authz.rowFilters`, which the gateway applies.
+- A schedule file written earlier for a task that asks for an approval is still in place: remove
+  it where it runs.
+- Write `canStore: true` where storing is allowed, `canReason: true` where reasoning in several
+  steps is allowed, and `requireDeletion: false` under `retentionPolicy` where the data may be
+  kept.
+- A Databricks Genie space of a product whose block leaves out `canStore` and `canReason` gets
+  two more sentences in its instructions at the next `fluid apply`.
+- **Breaking: `fluid validate --strict` now fails** for a block that says
+  `retentionPolicy.maxRetentionDays` above 0 without `canStore: true`, or lists `reasoning` in
+  `allowedUseCases` without `canReason: true`. Write the word, or take the days or the use case
+  away.
+- **Breaking: `fluid diff --fail-on-breaking` can now stop** where a block that does not give a
+  permission is added, or where `canStore: true` or `canReason: true` is taken out.
+- **Breaking: in a contract of the FLUID 0.8.0 preview, `integer` now lands as `INTEGER` and
+  not `BIGINT`.** A value beyond it stops the load: declare `bigint`. A number with a fraction
+  in such a column stops the load too, where the column landed as `DOUBLE` or the number was
+  rounded before. So does any other value that does not fit its declared type, also under
+  `evolve_all`. A contract of 0.7 reads as before.
+
+### Known issues
+
+- The known issues of 0.57.0 hold here too, except the ones this version repairs: a list of allowed
+  values with `|`, a DuckDB build whose stream is a file in a folder, and `fluid test` on Snowflake
+  and in another AWS region.
+- **A CSV or JSON file is read with the types that DuckDB guesses, not with those the contract
+  declares.** The first load then stops with "source schema drift detected" for a decimal amount, for a
+  postal code declared `string` in a CSV, and for a column declared `double` whose values are all whole
+  numbers. 0.57.0 does this too. Declare the amount as `double`, which works as long as one value has a
+  decimal point. For a CSV you can also read every column as text, with
+  `reader.options.all_varchar: true`, and declare each one as `string`. A CSV of a contract of the
+  FLUID 0.8.0 preview is read with the declared types, a JSON file is not yet.
+- **A JSON file is read as a CSV when the source names no `reader.format`.** No usable row lands, and
+  `fluid apply` and `fluid verify` exit with 0. `fluid test` and `fluid verify --strict` fail. 0.57.0
+  does this too. Write `reader: {format: json}`, or `ndjson` for one document in each line.
+- **A `dlt` build that names no `dataset_name` lands its rows in the dataset `fluid_acquire`, in a table
+  named after dlt's resource,** not in the table its output names, and `fluid apply`, `fluid verify`
+  and `fluid test` end with success. 0.57.0 does this too. Name the dataset in
+  `properties.dlt.dataset_name` and give the resource of your `source_module` the name of the table.
+- **`fluid test` runs no quality rule on AWS (Athena).** For a contract of FLUID 0.7 such a rule fails
+  as "not executed", for one of the 0.8.0 preview it is "not checked".
+- **A DuckDB build with several streams writes a stream with an absolute path beside its source,** not
+  into `out/`. 0.57.0 does this too. Name the file relative to the contract, or give it a build of its
+  own.
+- **A DuckDB build that names `source.connection.uri` and several streams reads that one file for each
+  stream.** 0.57.0 does this too. Name the files in `streams` and leave `uri` out, or give each file a
+  build of its own.
+- **In a contract of the FLUID 0.8.0 preview, a quality rule whose `selector` is an expression, such as
+  `customer_id IS NOT NULL`, fails instead of being not checked.** This holds for `completeness`,
+  `uniqueness`, `freshness` and `anomaly_detection`, and `fluid validate` does not say it. Name the
+  column alone.
+
 ## [0.57.0] - 2026-12-31
 
 ### Added

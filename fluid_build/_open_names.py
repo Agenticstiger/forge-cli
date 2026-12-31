@@ -89,6 +89,9 @@ class UnknownName:
     name: str
     known: FrozenSet[str]
     writer: str = ""
+    #: What the contract holds where :attr:`name` came out of a ``{{ env.* }}``. The message
+    #: quotes this and never the value, which can be a secret of whoever runs the command.
+    written: str = ""
 
     @property
     def pointer(self) -> str:
@@ -108,8 +111,9 @@ class UnknownName:
                 f"writes {', '.join(sorted(self.known))}."
             )
         likely = self.likely
+        said = f"{self.written[:64]!r}, whose value is" if self.written else f"{self.name[:64]!r},"
         return (
-            f"{self.place} says {self.name[:64]!r}, a name this data-product-forge does not "
+            f"{self.place} says {said} a name this data-product-forge does not "
             f"know{f' (did you mean {likely!r}?)' if likely else ''}. It knows "
             f"{', '.join(sorted(self.known))}."
         )
@@ -194,7 +198,7 @@ def unknown_names(contract: object) -> List[UnknownName]:
         name = _rendered(value)
         plugin = place.endswith(".platform") and _a_plugins_platform(name)
         if "{{" not in name and name not in known and not plugin:
-            found.append(UnknownName(place, name, known))
+            found.append(UnknownName(place, name, known, written="" if name == value else value))
     return found
 
 

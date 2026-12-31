@@ -166,6 +166,34 @@ class TestWhichNamesAreUnknown:
         monkeypatch.setenv("SHOP_PLATFORM", "acme")
         assert only(_open_names.unknown_names(document)).name == "acme"
 
+    def test_a_value_of_the_environment_is_never_in_the_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The writer of a contract picks the variable; whoever runs the command owns it."""
+        monkeypatch.setenv("SHOP_ADDRESS", "made-up-value-77421")
+        said = "{{ env.SHOP_ADDRESS }}"
+        document = contract(platform=said, format=said)
+        document["builds"][0]["engine"] = said
+        document["builds"][0]["properties"] = {"language": f"x-{said}", "sink": {"format": said}}
+        document["orchestration"] = {"engine": said}
+        found = _open_names.unknown_names(document)
+        assert len(found) == 6
+        for text in [*map(str, found), _open_names.why_not_act(document)]:
+            assert "made-up-value" not in text and "{{ env.SHOP_ADDRESS }}" in text, text
+        assert str(found[0]).startswith(
+            "exposes[0].binding.platform says '{{ env.SHOP_ADDRESS }}', whose value is a name this "
+            "data-product-forge does not know. It knows "
+        )
+
+    def test_a_templated_name_still_gets_the_likely_one(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("SHOP_PLATFORM", "GCP")
+        document = contract(platform="{{ env.SHOP_PLATFORM }}")
+        said = str(only(_open_names.unknown_names(document)))
+        assert "'{{ env.SHOP_PLATFORM }}'" in said and "(did you mean 'gcp'?)" in said
+        assert "'GCP'" not in said
+
     def test_every_name_the_0_7_7_schema_lists_is_known(self) -> None:
         schema = json.loads(
             (REPO / "fluid_build/schemas/fluid-schema-0.7.7.json").read_text(encoding="utf-8")
