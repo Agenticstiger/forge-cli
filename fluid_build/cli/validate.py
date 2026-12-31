@@ -25,7 +25,7 @@ from typing import (
     Tuple,
 )
 
-from fluid_build import _tool_parts
+from fluid_build import _column_type_gate, _tool_parts
 from fluid_build._schema_versions import (
     at_least,
     from_08_on,
@@ -1378,6 +1378,7 @@ def _run_contract_rules(
 
     _note_that_no_command_acts(validation_result, contract)
     _refuse_advised_tool_part(validation_result, contract)
+    _column_type_gate.report(validation_result, contract)
     contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
 
     # FLUID 0.7.1+ governance validation
@@ -2716,8 +2717,8 @@ def _note_that_no_command_acts(
     """A note, never a warning, for a contract this report reads and no command acts on: one of
     a version whose schema was downloaded, say."""
     unknown = why_not_act(contract)
-    # An earlier preview and a tool part are errors of this report already.
-    said = ("contract_preview_replaced", "contract_tool_part_not_read")
+    # These are errors of this report already.
+    said = ("contract_preview_replaced", "contract_tool_part_not_read", _column_type_gate.EVENT)
     # From 0.8 on no schema is downloaded, so the errors say it does not know the version.
     if (
         unknown is not None

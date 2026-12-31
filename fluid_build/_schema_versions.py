@@ -201,10 +201,11 @@ def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
             "this data-product-forge does not know any required extension. It knows FLUID "
             f"{', '.join(BUNDLED_VERSIONS)}.",
         )
+    from ._column_type_gate import why_not_act as why_type  # it asks this module too
     from ._tool_parts import refusal  # it asks this module for the version
 
     reason = refusal(contract)
-    return ("contract_tool_part_not_read", reason) if reason else None
+    return ("contract_tool_part_not_read", reason) if reason else why_type(contract)
 
 
 def _shown(value: object) -> str:

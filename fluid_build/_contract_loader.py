@@ -387,7 +387,8 @@ def refuse_unknown_contract(contract: Any) -> None:
 
     Raises:
         CLIError: ``contract_version_unknown``, ``contract_preview_replaced``,
-            ``contract_required_extension_unknown`` or ``contract_tool_part_not_read``.
+            ``contract_required_extension_unknown``, ``contract_tool_part_not_read`` or
+            ``contract_column_type_not_read``.
     """
     from fluid_build import _schema_versions
 
@@ -413,8 +414,11 @@ def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger
     from fluid_build import _schema_versions
 
     found = _schema_versions.why_not_act(contract)
-    # A tool part is refused where it would be acted on; an expose is read without it.
-    if found is not None and found[0] != "contract_tool_part_not_read":
+    # A tool part or a column type is refused where it would be acted on, not for an upstream.
+    if found is not None and found[0] not in (
+        "contract_tool_part_not_read",
+        "contract_column_type_not_read",
+    ):
         said = f"fluidVersion {str(contract.get('fluidVersion'))[:64]!r}"
         if contract.get("requiredExtensions"):
             said += f" and requiredExtensions {repr(contract.get('requiredExtensions'))[:200]}"
