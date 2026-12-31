@@ -22,6 +22,7 @@ matching dlt extra is installed.
 
 from __future__ import annotations
 
+import glob
 import importlib
 import importlib.util
 import logging
@@ -57,6 +58,7 @@ from fluid_build.api.runner import (
 )
 from fluid_build.api.schema import SchemaFingerprint
 from fluid_build.iac.provider_match import is_cloud
+from fluid_build.util.location_scheme import url_scheme
 
 from .._acquisition_common import (
     landed_exposes,
@@ -72,6 +74,7 @@ from .._landing_place import (
     local_path,
 )
 from .._path_safety import confine_to_workspace
+from .._source_format import check_files, no_row_landed, source_file_format
 
 LOG = logging.getLogger("fluid.acquire.dlt")
 
@@ -86,7 +89,13 @@ def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) 
     uri = connection.get("uri")
     if uri is None:
         raise ValueError("filesystem source requires connection.uri")
-    fmt = (reader or {}).get("format", "csv")
+    declared = (reader or {}).get("format")
+    refused, warnings = check_files(declared, connection.get("format"), [uri])
+    if refused:
+        raise ValueError(refused)
+    for warning in warnings:
+        LOG.warning("dlt.source.format %s", warning)
+    fmt = source_file_format(declared, uri)
     fs = filesystem(bucket_url=os.path.dirname(uri), file_glob=os.path.basename(uri))
     if fmt == "csv":
         return fs | read_csv()
@@ -99,6 +108,20 @@ def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) 
 
         return fs | read_jsonl()
     raise ValueError(f"dlt filesystem: unsupported format '{fmt}'")
+
+
+def _warn_no_row_landed(uri: str, contract_dir: Path, mode: str) -> None:
+    """Warn that no row of the file at ``uri`` landed, unless it is empty. Only for a
+    full_refresh: of another mode this runner cannot tell that it had anything new to read."""
+    if mode != "full_refresh":
+        return
+    size = None
+    if not url_scheme(uri):
+        found = glob.glob(os.path.join(contract_dir, uri))
+        if found:
+            size = sum(os.path.getsize(path) for path in found if os.path.isfile(path))
+    if size != 0:
+        LOG.warning("dlt.source.no_row_landed %s", no_row_landed(uri, size))
 
 
 #: A SQLAlchemy dialect name with an optional driver (``postgresql+psycopg``):
@@ -656,6 +679,9 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         LOG.error("dlt.pipeline.run.failed err=%s", exc, exc_info=True)
         return _failed_result(ctx, started_at, str(exc), t_start)
     records_total = sum(result.records for result in stream_results)
+    if not records_total and not custom_module and ctx.source.kind == "filesystem":
+        uri = str(ctx.source.connection.raw.get("uri"))
+        _warn_no_row_landed(uri, contract_dir, ctx.source.mode.value)
 
     finished_at = utc_now_iso()
     return RunResult(

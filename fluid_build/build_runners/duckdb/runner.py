@@ -105,6 +105,12 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
+from .._source_format import (
+    check_files,
+    no_row_landed,
+    stream_address,
+    stream_format,
+)
 from . import _csv_types, _glue_partitions
 
 if TYPE_CHECKING:
@@ -1998,11 +2004,11 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
     conn = dict(ctx.source.connection.raw)
     if kind in ("filesystem", "http"):
         uri = conn.get("uri") or stream
-        fmt = ctx.source.reader.format if ctx.source.reader else "csv"
+        fmt = stream_format(ctx.source, stream)
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
-        select_sql = build(uri, fmt or "csv", opts)
-        if not _csv_types.applies(ctx):
+        select_sql = build(uri, fmt, opts)
+        if not _csv_types.applies(ctx, stream):
             return select_sql
         return _csv_types.select_as_declared(
             con, ctx, stream, select_sql, _build_expose(ctx), _json_column_type
@@ -2028,6 +2034,9 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
 # runners; see :func:`enforce_schema_policy_or_raise` in
 # ``_acquisition_common``. The duckdb-local helper used to live here.
 
+
+#: The source kinds that read files.
+_FILE_KINDS = ("filesystem", "http")
 
 _INCREMENTAL_MODES = {
     AcquisitionMode.INCREMENTAL_APPEND,
@@ -3075,6 +3084,14 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 ctx, streams_to_run, started_at, time.time(), f"bigquery load: {reason}"
             )
 
+    # Every stream's file is asked about before one lands.
+    refused_file, file_warnings = _check_source_files(ctx, streams_to_run)
+    if refused_file:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_file)
+    for warning in file_warnings:
+        LOG.warning("duckdb.source.format %s", warning)
+
     # Refused for every destination before anything is read. A partitioned Glue table and a
     # BigQuery load have said so above, in their own words.
     refused_write = refused_mode("duckdb", ctx.source.mode.value)
@@ -3121,6 +3138,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     stream_results: List[StreamResult] = []
     failures = 0
     records_total = 0
+    empty_files: Set[str] = set()  # warned of once, though several streams may read one
     # Where each stream's rows went, and whether every count is the write's
     # own; recorded as ``facets.landed`` (see ``_landed_facet``).
     destinations: Dict[str, str] = {}
@@ -3374,6 +3392,13 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     except Exception:
                         n = 0
                 records_total += int(n)
+                # Not for a run that only had nothing new, nor one that says what it rejected.
+                first_read = ctx.source.mode is AcquisitionMode.FULL_REFRESH or (
+                    ctx.source.mode in _INCREMENTAL_MODES and last_cursor_value is None
+                )
+                rejected = found.rows or found.dropped
+                if not n and first_read and not rejected and ctx.source.kind in _FILE_KINDS:
+                    _warn_no_row_landed(con, stream_address(ctx.source, stream), empty_files)
                 destinations[stream] = _recorded_destination(out_path, ctx.workdir)
 
                 # Route bad rows to DLQ — only when gates declared AND
@@ -4141,6 +4166,33 @@ def _count_file_rows(path: str, sink_format: str) -> int:
 def _mode_name(ctx: RunContext) -> str:
     mode = ctx.source.mode
     return str(getattr(mode, "value", mode))
+
+
+def _check_source_files(ctx: RunContext, streams: List[str]) -> Tuple[Optional[str], List[str]]:
+    """:func:`~fluid_build.build_runners._source_format.check_files` of a filesystem or http
+    source."""
+    if ctx.source.kind not in ("filesystem", "http"):
+        return None, []
+    return check_files(
+        ctx.source.reader.format if ctx.source.reader else None,
+        ctx.source.connection.raw.get("format"),
+        [stream_address(ctx.source, stream) for stream in streams],
+    )
+
+
+def _warn_no_row_landed(con: Any, address: str, warned: Set[str]) -> None:
+    """Warn that no row of the file at ``address`` landed, unless it is empty."""
+    if address in warned:
+        return
+    warned.add(address)
+    try:
+        # The size alone is asked for: the content is not read.
+        sizes = f"SELECT sum(size) FROM read_blob({quote_ansi_string_literal(address)})"
+        size = con.execute(sizes).fetchall()[0][0]  # nosec B608
+    except Exception:  # noqa: BLE001 - the warning is given without the size
+        size = None
+    if size != 0:
+        LOG.warning("duckdb.source.no_row_landed %s", no_row_landed(address, size))
 
 
 def _refused_run(

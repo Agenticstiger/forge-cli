@@ -14,15 +14,13 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
-from urllib.parse import urlsplit, urlunsplit
 
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
-from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
-from fluid_build.util.location_scheme import url_scheme
 
 from .._masking import masked_column_types
+from .._source_format import shown_address, stream_address, stream_format
 
 #: ``{column, lower-cased: (DuckDB type, type as declared)}``.
 Declared = Dict[str, Tuple[str, str]]
@@ -49,19 +47,20 @@ class CsvValueError(RuntimeError):
     """A value the declared type would change. The text holds no value."""
 
 
-def applies(ctx: Any) -> bool:
-    """Whether the build reads CSV with the declared types: a file or URL, from FLUID 0.8 on."""
-    reader = ctx.source.reader
+def applies(ctx: Any, stream: str) -> bool:
+    """Whether ``stream`` is read as CSV with the declared types: a file or URL, from FLUID 0.8
+    on."""
     return (
         ctx.source.kind in ("filesystem", "http")
-        and ((reader.format if reader else None) or "csv").lower() == "csv"
+        and stream_format(ctx.source, stream).lower() == "csv"
         and from_08_on(ctx.contract.get("fluidVersion"))
     )
 
 
 def warn_options_not_read(ctx: Any, log: logging.Logger) -> None:
     """One warning naming the reader options that are a list or a mapping, which reach no read."""
-    if not applies(ctx) or ctx.source.reader is None:
+    streams = ctx.source.streams or [""]
+    if ctx.source.reader is None or not any(applies(ctx, s) for s in streams):
         return
     names = [
         str(name)
@@ -181,12 +180,8 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
 
 
 def _file(ctx: Any, stream: str) -> str:
-    """The file as the contract writes it; a URL without its user and query, which can sign it."""
-    written = str(dict(ctx.source.connection.raw).get("uri") or stream)
-    if url_scheme(written):
-        parts = urlsplit(written)
-        written = urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
-    return redact_secret_text(written)
+    """The file ``stream`` reads, as it is shown."""
+    return shown_address(stream_address(ctx.source, stream))
 
 
 def _kept(stream: str) -> str:
@@ -203,7 +198,9 @@ def said_without_values(
     """What the build says of a CSV read that failed, in place of DuckDB's own text, which
     prints the whole line of the file and its path. ``None`` for any other error."""
     text = str(exc)
-    if not applies(ctx) or ("CSV Error on Line" not in text and "Original Line" not in text):
+    if not applies(ctx, stream) or (
+        "CSV Error on Line" not in text and "Original Line" not in text
+    ):
         return None
     file = _file(ctx, stream)
     line = re.search(r"CSV Error on Line: (\d+)", text)
