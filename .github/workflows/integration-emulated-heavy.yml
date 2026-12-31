@@ -15,6 +15,9 @@
 #     `fluid apply --provider kafka` creating topics on the same broker,
 #     and `fluid profile` reading ranges of topics from it.
 #     Keyless, in its own job (`confluent-schema-registry`).
+#   • Debezium on Kafka Connect: `fluid apply` gives each change-data-capture
+#     connector a replication slot of its own, on a real Postgres and worker.
+#     Keyless, in its own job (`cdc-integration`).
 #
 # WHY THIS LANE RUNS WEEKLY, NOT ON A LABEL AND NOT PER MERGE
 # ------------------------------------------------------------
@@ -1083,3 +1086,93 @@ jobs:
         if: always()
         run: |
           docker ps -aq --filter "name=fluid-dbz-runner-live-" | xargs -r docker rm -f
+
+  # ────────────────────────────────────────────────────────────────────
+  # Change data capture: one replication slot per product, on a real worker.
+  #
+  # What tests/integration/test_one_slot_per_product_live.py proves, on
+  # Postgres, Kafka and Debezium's Kafka Connect, through `fluid apply`:
+  #   - two new products get a slot each and both follow their tables, with
+  #     `engine: debezium` and with `engine: kafka-connect`;
+  #   - a connector written as 0.57.0 wrote it keeps `fluid_slot`;
+  #   - a second one on that slot gets no change, and the apply of either is
+  #     refused with nothing written;
+  #   - a new slot name alone ends with exit 1, because the task fails;
+  #   - the requests the refusal prints lead to a new first copy and two slots.
+  #
+  # Keyless and self-contained (every image pinned by digest, the only password
+  # one the test makes up), so there is no `environment:` and no deployment
+  # record. It gates on the same label as its siblings.
+  cdc-integration:
+    name: Debezium on Kafka Connect integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.pull_request.labels.*.name, 'ci:integration-emulated')
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: ./.github/actions/ci-constraints
+
+      # `fluid apply` of a debezium or kafka-connect build needs the base
+      # install only; the test drives the stack through `docker compose`.
+      - name: Install fluid-build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e . "pytest>=7.4" "pytest-timeout>=2.3"
+
+      - name: Run the change data capture live test
+        timeout-minutes: 12
+        env:
+          FLUID_TEST_CDC: "1"
+          # A fixed project name, so the steps below reach a stack the test
+          # could not clean up (a timeout kill).
+          FLUID_CDC_PROJECT: fluid-cdc-ci
+          FLUID_CDC_LOG_DIR: ${{ runner.temp }}/cdc-logs
+        run: |
+          python -m pytest -v -m emulated_heavy \
+            tests/integration/test_one_slot_per_product_live.py \
+            --junitxml=cdc.xml
+
+      # pytest exits 0 on an all-skipped run. This does not.
+      - name: Assert the lane actually exercised the worker
+        if: always()
+        run: |
+          python scripts/ci/assert_lane_coverage.py cdc.xml --no-skips \
+            --require "Change data capture on Kafka Connect=tests/integration/test_one_slot_per_product_live.py"
+
+      # The test writes the worker's log to FLUID_CDC_LOG_DIR when it fails; this
+      # catches the case it could not, a run killed before its teardown.
+      - name: Collect the worker's log from a stack left behind
+        if: failure()
+        env:
+          LOG_DIR: ${{ runner.temp }}/cdc-logs
+        run: |
+          mkdir -p "$LOG_DIR"
+          docker compose -p fluid-cdc-ci logs --no-color \
+            > "$LOG_DIR/fluid-cdc-ci-left-behind.log" 2>&1 || true
+
+      - name: Upload JUnit + the worker's log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cdc-integration-logs
+          path: |
+            cdc.xml
+            ${{ runner.temp }}/cdc-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Tear down a stack left behind
+        if: always()
+        run: docker compose -p fluid-cdc-ci down -v --remove-orphans || true

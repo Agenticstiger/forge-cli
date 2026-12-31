@@ -16,6 +16,7 @@ orchestration.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -345,14 +346,39 @@ class KafkaConnectRunner:
         )
 
 
+#: After a PUT that changes a connector, ``/status`` shows the tasks from before until Connect has
+#: restarted them, and Connect gives a task 5 s to stop (``task.shutdown.graceful.timeout.ms``).
+_RESTART_SECONDS = 10.0
+
+
+def _changes(existing: Optional[Mapping[str, Any]], config: Mapping[str, Any]) -> bool:
+    """Whether writing ``config`` over the connector ``existing`` changes it, so that its tasks
+    restart. Connect adds ``name`` to what it stores and holds every value as text."""
+
+    def stored(values: Mapping[str, Any]) -> Dict[str, str]:
+        return {
+            key: value if isinstance(value, str) else json.dumps(value)
+            for key, value in values.items()
+            if key != "name"
+        }
+
+    return existing is not None and stored(existing.get("config") or {}) != stored(config)
+
+
 def _poll_connector_health(
-    client: "KafkaConnectRestClient", name: str, *, timeout: float, interval: float
+    client: "KafkaConnectRestClient",
+    name: str,
+    *,
+    timeout: float,
+    interval: float,
+    changed: bool = False,
 ) -> "tuple[str, bool, List[str]]":
     """Poll a connector until terminal; return (connector_state, ok, traces).
 
     A RUNNING connector is terminal once ``/status`` names a task and each one it names is
     RUNNING or FAILED: a new connector names none for a moment. At the deadline the last answer
-    counts, so one that never names a task is judged by its own state.
+    counts, so one that never names a task is judged by its own state. With ``changed``
+    (:func:`_changes`), no answer is terminal for the first :data:`_RESTART_SECONDS`.
 
     ``ok`` requires the connector RUNNING **and** no task FAILED — a connector
     can report ``state=RUNNING`` while a task is ``FAILED`` (observed in the
@@ -366,6 +392,7 @@ def _poll_connector_health(
     healthcheck sidecar/dependency.
     """
     deadline = time.time() + timeout
+    fresh_from = time.time() + (min(_RESTART_SECONDS, timeout) if changed else 0.0)
     state = "UNKNOWN"
     failed = False
     traces: List[str] = []
@@ -379,7 +406,8 @@ def _poll_connector_health(
             ]
             failed = any(t.get("state") == "FAILED" for t in tasks)
             settled = bool(tasks) and all(t.get("state") in ("RUNNING", "FAILED") for t in tasks)
-            if state in ("FAILED", "PAUSED") or (state == "RUNNING" and settled):
+            terminal = state in ("FAILED", "PAUSED") or (state == "RUNNING" and settled)
+            if terminal and time.time() >= fresh_from:
                 return state, state == "RUNNING" and not failed, traces
         except DeploymentHostError:
             # Not transient, and not something polling can resolve: the guard
@@ -628,6 +656,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         )
         if refusal:
             return _failed(ctx, started_at, t_start, refusal)
+        source_changed = _changes(existing, base_config)
         if existing is None:
             client.create_connector(connector_name, base_config)
         else:
@@ -637,6 +666,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         if sink_config:
             sink_name = str(names.sink)
             existing_sink = client.get_connector(sink_name)
+            sink_changed = _changes(existing_sink, sink_config)
             if existing_sink is None:
                 client.create_connector(sink_name, sink_config)
             else:
@@ -648,7 +678,11 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         status_timeout = float(kc_props.get("status_timeout_seconds") or 15.0)
         poll_interval = float(kc_props.get("poll_interval_seconds") or 0.5)
         connector_state, ok, traces = _poll_connector_health(
-            client, connector_name, timeout=status_timeout, interval=poll_interval
+            client,
+            connector_name,
+            timeout=status_timeout,
+            interval=poll_interval,
+            changed=source_changed,
         )
         # The Iceberg SINK connector is where catalog/credential errors surface —
         # poll it too. A source RUNNING + sink task FAILED was reported as success
@@ -656,7 +690,11 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         sink_state: Optional[str] = None
         if sink_name:
             sink_state, sink_ok, sink_traces = _poll_connector_health(
-                client, sink_name, timeout=status_timeout, interval=poll_interval
+                client,
+                sink_name,
+                timeout=status_timeout,
+                interval=poll_interval,
+                changed=sink_changed,
             )
             ok = ok and sink_ok
             traces = traces + sink_traces

@@ -53,6 +53,7 @@ from .._acquisition_common import (
 )
 from ..kafka_connect.runner import (
     KafkaConnectRestClient,
+    _changes,
     _poll_connector_health,
     settle_database_reader,
 )
@@ -453,6 +454,7 @@ def _execute_kafka_connect(
         )
         if refusal:
             return _failed(ctx, started_at, t_start, refusal)
+        changed = _changes(existing, config)
         if existing is None:
             client.create_connector(connector_name, config)
         else:
@@ -466,6 +468,7 @@ def _execute_kafka_connect(
             connector_name,
             timeout=float(dbz_props.get("status_timeout_seconds") or 30.0),
             interval=float(dbz_props.get("poll_interval_seconds") or 0.5),
+            changed=changed,
         )
         failed_task_traces = _masked_traces(traces, config)
 

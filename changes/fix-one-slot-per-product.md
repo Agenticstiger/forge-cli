@@ -13,7 +13,8 @@
 - **A `debezium` connector with a failed task is a failed run.** Kafka Connect says RUNNING
   for a connector whose task has stopped, and `fluid apply` ended with 0. Both engines now
   wait for the tasks to report, and `debezium` ends with 1 and the first line of the task's
-  error.
+  error. Where the run changed a connector, they first give Kafka Connect 10 seconds to
+  restart its tasks, because it shows the earlier ones until then.
 - **`fluid validate` refuses two builds that would read one replication slot of one
   database.**
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -373,6 +374,56 @@ class TestAFailedTaskFailsTheRun:
     def test_no_task_ever_named_is_judged_as_before(self, engine, kafka_connect_mock, tmp_path):
         result, asked = self._apply(engine, kafka_connect_mock, tmp_path, [[]], timeout=0.2)
         assert result.state == RunState.SUCCEEDED and asked > 1
+
+
+class TestAfterAChange:
+    """Connect answers a PUT before it restarts anything, so what ``/status`` says right after
+    one is about the tasks from before."""
+
+    UP = [{"id": 0, "state": "RUNNING"}]
+    DOWN = [{"id": 0, "state": "FAILED", "trace": "io.debezium.DebeziumException: no position"}]
+
+    def _apply_twice(self, engine, second, server, tmp_path, monkeypatch):
+        """A first apply, then ``second`` on a worker whose tasks fail 0.1 s after it."""
+        first = _build(engine, poll_interval_seconds=0.01)
+        assert _run(_contract(first), tmp_path).state == RunState.SUCCEEDED
+        monkeypatch.setattr(kc, "_RESTART_SECONDS", 0.4)
+        restarted = time.monotonic() + 0.1
+        server._tasks = lambda: self.UP if time.monotonic() < restarted else self.DOWN
+        asked = server.calls.count("status")
+        result = _run(_contract(second), tmp_path)
+        return result, server.calls.count("status") - asked
+
+    @pytest.mark.parametrize("engine", ENGINES)
+    def test_the_tasks_from_before_are_not_the_answer(
+        self, engine, kafka_connect_mock, tmp_path, monkeypatch
+    ):
+        changed = _build(engine, poll_interval_seconds=0.01, connection={"slot_name": "other"})
+        result, _ = self._apply_twice(engine, changed, kafka_connect_mock, tmp_path, monkeypatch)
+        assert result.state == RunState.FAILED
+
+    @pytest.mark.parametrize("engine", ENGINES)
+    def test_an_unchanged_connector_is_not_waited_for(
+        self, engine, kafka_connect_mock, tmp_path, monkeypatch
+    ):
+        same = _build(engine, poll_interval_seconds=0.01)
+        result, asked = self._apply_twice(engine, same, kafka_connect_mock, tmp_path, monkeypatch)
+        assert result.state == RunState.SUCCEEDED and asked == 1
+
+    def test_the_wait_stays_inside_the_timeout(self, kafka_connect_mock, tmp_path, monkeypatch):
+        monkeypatch.setattr(kc, "_RESTART_SECONDS", 60.0)
+        _there(kafka_connect_mock, _name("debezium"))
+        build = _build("debezium", status_timeout_seconds=0.2, poll_interval_seconds=0.01)
+        started = time.monotonic()
+        assert _run(_contract(build), tmp_path).state == RunState.SUCCEEDED
+        assert time.monotonic() - started < 10
+
+    def test_what_connect_stores_is_compared(self):
+        """Connect adds ``name`` and holds every value as text."""
+        stored = {"config": {"name": "a", "tasks.max": "1", "tombstones.on.delete": "false"}}
+        assert not kc._changes(stored, {"tasks.max": 1, "tombstones.on.delete": False})
+        assert kc._changes(stored, {"tasks.max": "1"})
+        assert not kc._changes(None, {"tasks.max": "1"})
 
 
 class TestDebeziumServer:

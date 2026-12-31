@@ -12,6 +12,15 @@ import pytest
 from fluid_build.build_runners._deployment_host_policy import ALLOWLIST_ENV
 
 
+@pytest.fixture(autouse=True)
+def _no_wait_for_a_restart(monkeypatch):
+    """A stand-in for Kafka Connect restarts nothing, so no test waits for that.
+    test_one_slot_per_product.py::TestAfterAChange holds what the wait is for."""
+    from fluid_build.build_runners.kafka_connect import runner
+
+    monkeypatch.setattr(runner, "_RESTART_SECONDS", 0.0)
+
+
 @pytest.fixture
 def listed_catalogs(request, monkeypatch):
     """The operator lists the catalog hosts of the fixtures. That the list is asked for is pinned
