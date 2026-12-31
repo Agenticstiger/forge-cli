@@ -1,6 +1,6 @@
 # RFC: Versioned tables and the relationships that reach them
 
-**Status:** Accepted, partly built (2026-12-17) · **Schema:** 0.7.7 (preview, per `schema_manager.PREVIEW_VERSIONS`), additive
+**Status:** Accepted, partly built (2026-12-17) · **Schema:** 0.7.7, additive
 · **Scope:** `$defs.semanticModel` dimensions (`typeParams.validityParams`) and entities, `$defs.semanticRelationship`
 (`asOf`), FLUID SQL/1 paths and `sharedColumns` through a relationship, and the consumers that read them: the
 validator, the dbt bridge, the ODCS exporter, the MCP query compiler, `fluid profile` and FLUX

@@ -25,8 +25,7 @@ import importlib
 from typing import Any
 
 #: The first schema with a registry block (``$defs/schemaRegistry``: a stream's
-#: ``registry``, an expose's ``binding.properties.registry``), opened as the 0.7.7
-#: preview (``FluidSchemaManager.PREVIEW_VERSIONS``).
+#: ``registry``, an expose's ``binding.properties.registry``).
 FIRST_VERSION = "0.7.7"
 
 _EXPORTS = {

@@ -2238,9 +2238,28 @@ class _Wanted(NamedTuple):
     count: int = 1  # how many times the last release wrote ``old``
 
 
+#: The pull request that makes 0.7.7 the default. Its number is set when it is opened.
+_DEFAULT_077_PR = 1
+
 #: Every difference from LAST_RELEASE_TAG that was wanted. Nothing is masked: what the last
 #: release wrote is rewritten by exactly these replacements and then compared byte for byte.
-_WANTED_SINCE_LAST_RELEASE: Tuple[_Wanted, ...] = ()
+_WANTED_SINCE_LAST_RELEASE: Tuple[_Wanted, ...] = tuple(
+    _Wanted(
+        _DEFAULT_077_PR,
+        "0.7.7 is the default version, and the example in the error names the default",
+        f"examples/0.7.1/{name}.yaml",
+        "validate",
+        "stdout",
+        old='"example": "fluidVersion: 0.7.6\\n',
+        new='"example": "fluidVersion: 0.7.7\\n',
+    )
+    for name in (
+        "ai-restricted-data",
+        "backward-compatible",
+        "eu-customer-data-gdpr",
+        "provider-actions-workflow",
+    )
+)
 
 #: name -> argv, with ``{c}`` the contract and ``{o}`` the job's own output folder.
 _RELEASE_COMMANDS: Dict[str, List[str]] = {

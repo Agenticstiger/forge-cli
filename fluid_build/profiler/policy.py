@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The contract's ``privacy`` block (schema 0.7.7 preview), enforced on a profile.
+"""The contract's ``privacy`` block (schema 0.7.7), enforced on a profile.
 
 The block is the data owner's rules for a release of the product's records, and a profile is
 such a release. Each rule only tightens what forge does without it, except

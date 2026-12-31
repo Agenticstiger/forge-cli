@@ -204,7 +204,7 @@ def contract_version() -> str:
 
     The newest stable schema (``FluidSchemaManager.latest_bundled_version``) once it carries
     the registry block, and until then the first schema that does
-    (:data:`fluid_build.schema_registry.FIRST_VERSION`, a preview today). Neither is typed
+    (:data:`fluid_build.schema_registry.FIRST_VERSION`). Neither is typed
     here, so a promotion moves the import with it.
     """
     from fluid_build.schema_manager import FluidSchemaManager, SchemaVersion

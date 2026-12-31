@@ -1,13 +1,13 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""What the two workflows of the 0.7.7 safety net promise.
+"""What the preview rehearsal and the compatibility gate promise.
 
-The nightly rehearsal (``.github/workflows/default-version-rehearsal.yml``): one line is
-changed in the job and nowhere else, the shards are those of ``ci.yml``, it can read and
-nothing more, it is no required check, and it is green when exactly the listed tests fail.
-The list (``tests/default_version_known_red.txt``) has a reason for each entry. The
-compatibility gate: ``ci.yml`` fetches the release the gate names, in one constant.
+The nightly rehearsal (``.github/workflows/preview-rehearsal.yml``): its shards are those of
+``ci.yml``, it can read and nothing more, it is no required check, and it is green when
+exactly the listed tests fail. The list (``tests/preview_known_red.txt``) has a reason for
+each entry. The compatibility gate: ``ci.yml`` fetches the release the gate names, in one
+constant.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ pytestmark = pytest.mark.unit
 
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO / ".github" / "workflows"
-REHEARSAL = WORKFLOWS / "default-version-rehearsal.yml"
+REHEARSAL = WORKFLOWS / "preview-rehearsal.yml"
 CI = WORKFLOWS / "ci.yml"
 GATE = REPO / "tests" / "fragments" / "test_compat_gate.py"
 
@@ -46,9 +46,8 @@ def _load(name: str, path: Path) -> Any:
 
 
 shards = _load("ci_test_shard_for_rehearsal", REPO / "scripts" / "ci_test_shard.py")
-rehearsal = _load(
-    "rehearse_default_version", REPO / "scripts" / "ci" / "rehearse_default_version.py"
-)
+rehearsal = _load("rehearsal_verdict", REPO / "scripts" / "ci" / "rehearsal_verdict.py")
+KNOWN_RED = Path("tests") / "preview_known_red.txt"
 
 
 def _document(path: Path) -> Dict[str, Any]:
@@ -66,22 +65,6 @@ def _step(job: Dict[str, Any], name: str) -> Dict[str, Any]:
     assert len(found) == 1, f"{len(found)} steps named {name!r}"
     step: Dict[str, Any] = found[0]
     return step
-
-
-def _committed_version_file() -> str:
-    """The version file as committed. Not the working file: the rehearsal runs this test
-    too, with the line changed."""
-    git = shutil.which("git")
-    if git is None:
-        pytest.skip("git is not installed")
-    shown = subprocess.run(
-        [git, "-C", str(REPO), "show", f"HEAD:{rehearsal.VERSION_FILE.as_posix()}"],
-        capture_output=True,
-        text=True,
-    )
-    if shown.returncode != 0:
-        pytest.skip("not a git checkout")
-    return shown.stdout
 
 
 def _scripts() -> List[str]:
@@ -135,8 +118,13 @@ def test_the_shards_are_those_of_ci_and_there_is_no_second_list_of_tests() -> No
     run = _step(job, "Run tests")["run"]
     assert 'ci_test_shard.py "$SHARD"' in run and '"${shard_args[@]}"' in run
     named = [word for script in _scripts() for word in re.findall(r"\btests/[\w./-]+", script)]
-    # tests/perf runs apart in ci.yml too; the other name is where a constant is read.
-    assert sorted(set(named)) == ["tests/fragments/test_compat_gate.py", "tests/perf"]
+    # tests/perf runs apart in ci.yml too; the other names are where a constant is read and
+    # the list the verdict judges by.
+    assert sorted(set(named)) == [
+        "tests/fragments/test_compat_gate.py",
+        "tests/perf",
+        KNOWN_RED.as_posix(),
+    ]
 
 
 def test_the_shards_install_and_fetch_as_those_of_ci_do() -> None:
@@ -153,34 +141,12 @@ def test_the_shards_take_the_recorded_versions_although_the_run_is_scheduled() -
         assert env[name].endswith("/requirements/ci-constraints.txt")
 
 
-def test_the_line_is_changed_before_the_tests_and_never_committed() -> None:
-    steps = [step.get("name") for step in _jobs()["rehearse"]["steps"]]
-    assert steps.index("Make 0.7.7 the default, in this job only") < steps.index("Run tests")
+def test_the_rehearsal_commits_nothing() -> None:
     for script in _scripts():
         assert not re.search(r"\bgit\s+(commit|push|add|tag)\b", script), script
     for name, job in _jobs().items():
         for step in job["steps"]:
             assert "create-pull-request" not in step.get("uses", ""), name
-    assert _committed_version_file().count(rehearsal.LINE_NOW) == 1, (
-        "the line the rehearsal changes is not in the repository: if 0.7.7 is the default "
-        "now, remove the rehearsal, its list and this file"
-    )
-
-
-def test_the_change_is_one_line_and_makes_the_default(tmp_path: Path) -> None:
-    schemas = tmp_path / "fluid_build" / "schemas"
-    schemas.mkdir(parents=True)
-    (tmp_path / rehearsal.VERSION_FILE).write_text(_committed_version_file(), encoding="utf-8")
-    for schema in (REPO / "fluid_build" / "schemas").glob("fluid-schema-*.json"):
-        (schemas / schema.name).touch()
-    before = (tmp_path / rehearsal.VERSION_FILE).read_text(encoding="utf-8").splitlines()
-
-    rehearsal.flip(tmp_path)
-
-    after = (tmp_path / rehearsal.VERSION_FILE).read_text(encoding="utf-8").splitlines()
-    assert sum(a != b for a, b in zip(before, after, strict=True)) == 1
-    with pytest.raises(rehearsal.Problem, match="no longer holds the line"):
-        rehearsal.flip(tmp_path)
 
 
 def test_the_verdict_runs_after_red_shards_and_judges_only_a_whole_run() -> None:
@@ -260,7 +226,7 @@ def test_ci_fetches_both_releases_the_gate_names(tmp_path: Path) -> None:
 
 
 def _known() -> Dict[str, str]:
-    known: Dict[str, str] = rehearsal.read_known(REPO / rehearsal.KNOWN_RED)
+    known: Dict[str, str] = rehearsal.read_known(REPO / KNOWN_RED)
     return known
 
 
@@ -290,7 +256,7 @@ def test_each_listed_test_exists() -> None:
             }
         if not set(rest) <= defined[path]:
             missing.append(test)
-    assert not missing, f"{rehearsal.KNOWN_RED} names no test with: {missing}"
+    assert not missing, f"{KNOWN_RED} names no test with: {missing}"
 
 
 def test_a_list_without_a_reason_or_with_a_test_twice_is_refused(tmp_path: Path) -> None:
@@ -319,9 +285,9 @@ def _run(tmp_path: Path, rest: str, known: Optional[str] = None) -> Path:
     (root / "tests").mkdir(parents=True)
     for module in ("test_a", "test_b"):
         (root / "tests" / f"{module}.py").write_text("", encoding="utf-8")
-    (root / "tests" / rehearsal.KNOWN_RED.name).write_text(
+    (root / "tests" / KNOWN_RED.name).write_text(
         known
-        or "# The header.\n\n# reason: it expects 0.7.6 as default\ntests/test_a.py::TestX::test_known[a::b.c]\n",
+        or "# The header.\n\n# reason: it expects a released contract\ntests/test_a.py::TestX::test_known[a::b.c]\n",
         encoding="utf-8",
     )
     results = tmp_path / "results"
@@ -334,8 +300,12 @@ def _run(tmp_path: Path, rest: str, known: Optional[str] = None) -> Path:
     return root
 
 
+_KNOWN = ("--known", KNOWN_RED.as_posix())
+
+
 def _verdict(root: Path, capsys: pytest.CaptureFixture[str], *extra: str) -> tuple:
-    code = rehearsal.main(["verdict", str(root.parent / "results"), *extra], root=root)
+    argv = ["verdict", str(root.parent / "results"), *_KNOWN, *extra]
+    code = rehearsal.main(argv, root=root)
     return code, capsys.readouterr().out
 
 
@@ -413,18 +383,18 @@ def test_the_printed_list_keeps_the_reasons_and_is_what_a_run_accepts(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = _run(tmp_path, _RED + _case("tests.test_b", "test_new", "failure"))
-    listed = root / rehearsal.KNOWN_RED
+    listed = root / KNOWN_RED
     proposed = tmp_path / "proposed.txt"
 
     _verdict(root, capsys, "--proposed", str(proposed))
-    assert rehearsal.main(["list", str(tmp_path / "results")], root=root) == 0
+    assert rehearsal.main(["list", str(tmp_path / "results"), *_KNOWN], root=root) == 0
     printed = capsys.readouterr().out
 
     assert printed == proposed.read_text(encoding="utf-8")
     assert printed.startswith("# The header.\n")
     listed.write_text(printed, encoding="utf-8")
     assert rehearsal.read_known(listed) == {
-        "tests/test_a.py::TestX::test_known[a::b.c]": "it expects 0.7.6 as default",
+        "tests/test_a.py::TestX::test_known[a::b.c]": "it expects a released contract",
         "tests/test_b.py::test_new": rehearsal.NO_REASON,
     }
     assert _verdict(root, capsys)[0] == 0

@@ -1,6 +1,6 @@
 # A source-aligned (SDP / Bronze) product: one CSV in, one parquet file out, run daily.
 # It names a team and no email, because the request it was written for gave none.
-fluidVersion: 0.7.6
+fluidVersion: 0.7.7
 kind: DataProduct
 id: sales.orders_raw
 name: orders_raw

@@ -166,7 +166,7 @@ def test_the_hyphen_says_what_a_preview_is_and_no_preview_is_the_default() -> No
     assert PREVIEW not in FluidSchemaManager.PREVIEW_VERSIONS
     assert _schema_versions.is_preview(PREVIEW)
     assert FluidSchemaManager.BUNDLED_VERSIONS[-2:] == ["0.7.7", PREVIEW]
-    assert FluidSchemaManager.latest_bundled_version() == "0.7.6"
+    assert FluidSchemaManager.latest_bundled_version() == "0.7.7"
 
 
 @pytest.mark.parametrize("version", ["0.8.0-preview.0", "0.8.0-preview"])

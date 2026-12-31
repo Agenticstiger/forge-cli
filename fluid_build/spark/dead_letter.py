@@ -3,7 +3,7 @@
 
 """A Spark stream's dead letters: the records it cannot land, routed instead of failing it.
 
-``properties.stream.deadLetter`` (0.7.7 preview) compiles into the job config's
+``properties.stream.deadLetter`` (schema 0.7.7) compiles into the job config's
 ``deadLetter`` block and its ``sql.check`` query; the runner holds no contract logic:
 
 - **What a dead letter is.** A value or key that is not the declared JSON (Spark's

@@ -22,7 +22,7 @@ from typing import Any, List, Mapping
 from .._schema_versions import at_least
 from ._lint import Finding, lint
 
-#: The first schema that carries these fields (a preview: ``PREVIEW_VERSIONS``).
+#: The first schema that carries these fields.
 FIRST_VERSION = "0.7.7"
 
 

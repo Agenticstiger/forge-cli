@@ -5,13 +5,13 @@
 declares.
 
 Airflow takes letters and digits (of any script), ``_``, ``.`` and ``-`` in a DAG id and a task id
-(250 characters at most, which the preview schemas leave to ``fluid validate`` to warn about). The preview schemas take the ASCII part of that rule (ASCII letters of
-either case, digits, ``_``, ``.`` and ``-``); the released ones up to 0.7.6 take lower case only.
+(250 characters at most, which the schemas from 0.7.7 on leave to ``fluid validate`` to warn
+about). Those schemas take the ASCII part of that rule (ASCII letters of either case, digits,
+``_``, ``.`` and ``-``); the ones up to 0.7.6 take lower case only.
 The importer asks the schema of the ``fluidVersion`` it writes, through the validator every
 command uses, so an id is recorded exactly as Airflow spells it when that schema takes it, and
-under the importer's lower case identifier of it when the schema does not. The day a schema that
-takes Airflow's ids is the one proposals declare, the importer records exact ids without a change
-here.
+under the importer's lower case identifier of it when the schema does not. Proposals declare the
+default version, so which ids are recorded moves with the default and no line here changes.
 """
 
 from __future__ import annotations

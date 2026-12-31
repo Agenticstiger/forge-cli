@@ -167,12 +167,12 @@ jobs:
 
       - name: Exactly the listed tests are red
         if: ${{ !inputs.print_list }}
-        run: python scripts/ci/rehearse_default_version.py verdict results --known tests/preview_known_red.txt --proposed known-red.txt
+        run: python scripts/ci/rehearsal_verdict.py verdict results --known tests/preview_known_red.txt --proposed known-red.txt
 
       - name: The list as it should be
         if: ${{ !cancelled() && (inputs.print_list || failure()) }}
         run: |
-          python scripts/ci/rehearse_default_version.py list results --known tests/preview_known_red.txt > known-red.txt
+          python scripts/ci/rehearsal_verdict.py list results --known tests/preview_known_red.txt > known-red.txt
           cat known-red.txt
 
       - name: Upload the list as it should be

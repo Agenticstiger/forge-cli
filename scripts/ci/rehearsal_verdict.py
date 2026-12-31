@@ -2,19 +2,14 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The nightly rehearsal of FLUID 0.7.7 as the default contract version.
+"""Judge a nightly rehearsal: exactly the tests on its list of known failures may fail.
 
-``.github/workflows/default-version-rehearsal.yml`` changes one line of the checkout
-(``flip``), runs the test shards of ``scripts/ci_test_shard.py`` and hands their junit
-files to ``verdict``. The tests known to fail that way are listed in
-``tests/default_version_known_red.txt``; the run is green when exactly those fail.
+``.github/workflows/preview-rehearsal.yml`` runs the test shards of ``scripts/ci_test_shard.py``
+with every contract of FLUID 0.7 read as a preview and hands their junit files to ``verdict``.
+The run is green when exactly the tests of ``tests/preview_known_red.txt`` fail.
 
-    python scripts/ci/rehearse_default_version.py flip
-    python scripts/ci/rehearse_default_version.py verdict RESULTS [--proposed FILE]
-    python scripts/ci/rehearse_default_version.py list RESULTS
-
-``verdict`` and ``list`` take ``--known FILE``, the list of another nightly run: the preview
-rehearsal (``.github/workflows/preview-rehearsal.yml``) has its own.
+    python scripts/ci/rehearsal_verdict.py verdict RESULTS --known FILE [--proposed FILE]
+    python scripts/ci/rehearsal_verdict.py list RESULTS --known FILE
 
 ``list`` prints the file as it should be after that run: the reasons of the entries that
 are still red are kept, and a new one gets ``TODO``, which the tests of the list refuse,
@@ -26,45 +21,21 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
-import runpy
 import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-VERSION_FILE = Path("fluid_build") / "_schema_versions.py"
-KNOWN_RED = Path("tests") / "default_version_known_red.txt"
-
-#: The version rehearsed, and the one line that makes it the default.
-REHEARSED = "0.7.7"
-TITLE = f"## Rehearsal: FLUID {REHEARSED} as the default"
-LINE_NOW = 'PREVIEW_VERSIONS: FrozenSet[str] = frozenset({"0.7.7"})\n'
-LINE_REHEARSED = "PREVIEW_VERSIONS: FrozenSet[str] = frozenset()\n"
 
 _REASON = "# reason:"
-NO_REASON = "TODO: say why this is red with the other default"
+NO_REASON = "TODO: say why this is red in the rehearsal"
 #: How many names one section of the summary shows.
 _SHOWN = 300
 
 
 class Problem(Exception):
     """The run cannot be judged; the message says why."""
-
-
-def flip(root: Path = REPO_ROOT) -> None:
-    """Make ``REHEARSED`` the default version in the checkout at ``root``: one line."""
-    path = root / VERSION_FILE
-    text = path.read_text(encoding="utf-8")
-    if text.count(LINE_NOW) != 1:
-        raise Problem(
-            f"{VERSION_FILE} no longer holds the line {LINE_NOW.strip()!r} exactly once. "
-            f"If {REHEARSED} is the default now, remove the rehearsal; else update the line here."
-        )
-    path.write_text(text.replace(LINE_NOW, LINE_REHEARSED), encoding="utf-8")
-    latest = runpy.run_path(str(path))["latest_bundled_version"]()
-    if latest != REHEARSED:
-        raise Problem(f"the default is {latest} after the change, not {REHEARSED}")
 
 
 # ── the results ─────────────────────────────────────────────────────────────
@@ -169,12 +140,12 @@ def differences(
     return more, fewer
 
 
-def summary(outcomes: Dict[str, str], known: Dict[str, str], listed: Path = KNOWN_RED) -> str:
+def summary(outcomes: Dict[str, str], known: Dict[str, str], listed: Path) -> str:
     """The markdown of the run's summary."""
     more, fewer = differences(outcomes, known)
     red = sum(what == "red" for what in outcomes.values())
     lines = [
-        TITLE if listed == KNOWN_RED else f"## Rehearsal listed in `{listed.as_posix()}`",
+        f"## Rehearsal listed in `{listed.as_posix()}`",
         "",
         f"{len(outcomes)} tests, {red} red, {len(known)} listed in `{listed.as_posix()}`.",
     ]
@@ -203,18 +174,14 @@ def _tell(text: str) -> None:
 def main(argv: Optional[Sequence[str]] = None, root: Path = REPO_ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("flip")
     for name in ("verdict", "list"):
         command = commands.add_parser(name)
         command.add_argument("results", type=Path, help="the folder with the junit files")
-        command.add_argument("--known", type=Path, default=KNOWN_RED, help="the list of the known")
+        command.add_argument("--known", type=Path, required=True, help="the list of the known")
         if name == "verdict":
             command.add_argument("--proposed", type=Path, help="write the list as it should be")
     args = parser.parse_args(argv)
     try:
-        if args.command == "flip":
-            flip(root)
-            return 0
         outcomes = read_results(args.results, root)
         red = [test for test, what in outcomes.items() if what == "red"]
         path = root / args.known
