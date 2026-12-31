@@ -39,13 +39,13 @@ SCHEMAS = Path(__file__).resolve().parents[1] / "fluid_build" / "schemas"
 #: The preview is one fixed set of files: a changed byte is another preview.
 DIGESTS = {
     "fluid-schema-0.8.0-preview.1.json": (
-        "5cdef1c2700e4cdcefb21b83521531b8880249adf998885de8265b9f06447f08"  # pragma: allowlist secret
+        "09c4c29731895d2f4851fc9d7b6e32d69ca1ea39f21f1eb9d938fcf70279b3b8"  # pragma: allowlist secret
     ),
     "0.8.0-preview.1/register.json": (
         "841c7fe43ea68062adddf0f28c3098c48e188bde26aca525b0ef9c5850f1c203"  # pragma: allowlist secret
     ),
     "0.8.0-preview.1/advice.json": (
-        "68710b3057f11189cdc77846ad94252b5667e2367c5e1bcb3bae38cc729ef604"  # pragma: allowlist secret
+        "ee89aed56e30e30a8e53f48f2252e8bf2d32842576fb6ced8ea05195d686e73c"  # pragma: allowlist secret
     ),
 }
 

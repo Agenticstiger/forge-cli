@@ -1,8 +1,8 @@
 ### Added
 
 - **Forge reads FLUID 0.8.0-preview.1 when a contract names it.** Set
-  `fluidVersion: 0.8.0-preview.1` to try it. The preview is not published yet and can
-  still change. The default stays 0.7.6, and contracts of FLUID 0.7 work as before.
+  `fluidVersion: 0.8.0-preview.1` to try it. A preview can still change, so it is not for
+  production. The default stays 0.7.6, and contracts of FLUID 0.7 work as before.
   Only the newest preview is read: a contract that names an earlier one is told which
   version to set.
 - **The parts of 0.7.7 that are tools are not part of 0.8.0.** Among them are Spark

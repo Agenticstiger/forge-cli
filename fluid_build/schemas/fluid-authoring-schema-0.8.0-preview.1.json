@@ -2131,7 +2131,7 @@
                           },
                           "else": {
                             "type": "string",
-                            "description": "A reference to the secret, such as vault://airbyte/token. It is never the secret itself."
+                            "description": "A reference to the secret, such as vault://kv/airbyte#token. It is never the secret itself."
                           }
                         }
                       }

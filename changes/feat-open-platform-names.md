@@ -1,7 +1,7 @@
 ### Added
 
-- **A contract of the FLUID 0.8.0 preview (not published yet) that writes a name Forge does
-  not know stops every command that acts on it.** This holds for platforms, formats, engines,
+- **A contract of the FLUID 0.8.0 preview that writes a name Forge does not know
+  stops every command that acts on it.** This holds for platforms, formats, engines,
   orchestrators, languages and catalogs. FLUID 0.8.0 takes any name, exactly as it is written,
   so Forge falls back to no default for it: `GCP` is not `gcp`, and `kafka` is not
   `kafka_topic`. The message names the place, the names Forge knows there and the likely one.

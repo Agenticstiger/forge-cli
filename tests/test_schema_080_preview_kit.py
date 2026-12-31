@@ -49,7 +49,7 @@ def _wrong(
 
 def test_the_cases_are_all_here() -> None:
     assert len(FILES) == 39
-    assert sum(len(_cases(group)) for group in FILES) == 1208
+    assert sum(len(_cases(group)) for group in FILES) == 1213
 
 
 def _of_another_version(contract: Any) -> bool:
