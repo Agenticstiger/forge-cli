@@ -26,7 +26,7 @@ from typing import (
 )
 
 from fluid_build import _column_type_gate, _tool_parts
-from fluid_build._open_names import findings
+from fluid_build._open_names import builds_that_run_nothing, findings
 from fluid_build._schema_versions import (
     at_least,
     from_08_on,
@@ -1384,6 +1384,10 @@ def _run_contract_rules(
         validation_result.add_error(
             str(unknown), event="contract_name_unknown", pointer=unknown.pointer
         )
+    for idle in builds_that_run_nothing(contract):
+        validation_result.add_note(
+            idle.note, event="contract_build_runs_nothing", pointer=idle.pointer
+        )
     contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
 
     # FLUID 0.7.1+ governance validation
@@ -2524,7 +2528,8 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
     that accepts one condition over the expose's columns with built-in functions only. On any
     other platform it reports the rule as not executed at its severity, so a rule that can never
     run there is a warning when its severity is error and a note otherwise, as for every rule that
-    cannot run. A warning fails only under --strict.
+    cannot run. A warning fails only under --strict. A rule of a contract of 0.8.0 is reported as
+    not checked there, and is a note.
     """
     from fluid_build._validation_issues import json_pointer
 
@@ -2537,6 +2542,8 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
         binding = expose.get("binding")
         platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
         runs_on = _QUALITY_RUNS_ON.get(platform)
+        # From 0.8.0 a rule that cannot be checked stops no run: a note, whatever its severity.
+        of_0_8 = from_08_on(contract.get("fluidVersion"))
         for j, entry in enumerate(entries):
             entry = entry if isinstance(entry, Mapping) else {}
             rule = entry.get("rule") if isinstance(entry.get("rule"), str) else f"quality[{j}]"
@@ -2553,12 +2560,13 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
             where = platform or "a platform with no live check"
             add = (
                 validation_result.add_warning
-                if entry.get("severity") == "error"
+                if entry.get("severity") == "error" and not of_0_8
                 else validation_result.add_note
             )
+            said = "not checked" if of_0_8 else "not executed at its severity"
             add(
                 f"exposes[{i}].contract.quality[{j}] ({rule}): `fluid test` never runs this "
-                f"expression on {where}; it reports the rule as not executed at its severity.",
+                f"expression on {where}; it reports the rule as {said}.",
                 event="contract_quality_expression",
                 pointer=pointer,
                 fix="Run the contract on local DuckDB, BigQuery or Databricks, or state the "
@@ -2720,22 +2728,33 @@ def _note_that_no_command_acts(
     validation_result: ValidationResult, contract: Mapping[str, Any]
 ) -> None:
     """A note, never a warning, for a contract this report reads and no command acts on: one of
-    a version whose schema was downloaded, say."""
+    a version whose schema was downloaded, say. From 0.8 on a required extension is an error of
+    the report, one at each entry, as a name nobody knows is."""
     unknown = why_not_act(contract)
     # These are errors of this report already.
     said = ("contract_preview_replaced", "contract_tool_part_not_read", _column_type_gate.EVENT)
-    # From 0.8 on no schema is downloaded, so the errors say it does not know the version.
-    if (
-        unknown is not None
-        and unknown[0] not in said
-        and not from_08_on(contract.get("fluidVersion"))
-    ):
+    if unknown is None or unknown[0] in said:
+        return
+    event, reason = unknown
+    if not from_08_on(contract.get("fluidVersion")):
         validation_result.add_note(
-            f"{unknown[1]} This is a report on it: no command of this data-product-forge will "
+            f"{reason} This is a report on it: no command of this data-product-forge will "
             "act on it.",
             event="contract_not_acted_on",
             pointer="/fluidVersion",
         )
+    # A version nobody knows is the schema's error: from 0.8 on no schema is downloaded.
+    elif event == "contract_required_extension_unknown":
+        required = contract.get("requiredExtensions")
+        several = isinstance(required, list)
+        for pointer in (
+            [f"/requiredExtensions/{n}" for n in range(len(required))]
+            if several
+            else ["/requiredExtensions"]
+        ):
+            validation_result.add_error(
+                f"{reason} Upgrade data-product-forge.", event=event, pointer=pointer
+            )
 
 
 def _refuse_advised_tool_part(

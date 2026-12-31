@@ -14,7 +14,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass
-from typing import Any, FrozenSet, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Any, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._schema_versions import from_08_on
 
@@ -73,6 +73,8 @@ LOCAL_LOAD_FORMATS = LOCAL_SQL_FORMATS | _names("json ndjson")
 #: and ``sql`` and ``lakeflow``, which run what the contract holds.
 _NO_SCRIPT_ENGINES = _names("airbyte debezium dlt duckdb kafka-connect lakeflow meltano sql")
 _HERE = (None, "local", "duckdb")
+#: Engines whose own tool runs a build, wherever it says it runs.
+_OWN_TOOL_ENGINES = _names("dataflow dataform")
 
 #: How many places one refusal names before it counts the rest.
 _SHOWN = 4
@@ -115,7 +117,9 @@ class UnknownName:
 
 @dataclass(frozen=True)
 class NoScript:
-    """A build at ``place`` for which Forge would run a script the contract never names."""
+    """A build at ``place`` that names nothing to run. It is valid: forge-cli runs nothing for
+    it, a script the contract does not name least of all. ``str`` says why a run of it fails,
+    :attr:`note` what ``fluid validate`` says of it."""
 
     place: str
     pattern: str
@@ -124,6 +128,19 @@ class NoScript:
     @property
     def pointer(self) -> str:
         return _pointer(self.place)
+
+    @property
+    def note(self) -> str:
+        if self.engine == "sql":
+            fix = "write properties.sql"
+        elif self.pattern == "acquisition":
+            fix = "name your script in properties.model"
+        else:
+            fix = "write properties.sql, or name your script in properties.model"
+        return (
+            f"{self.place} (pattern {self.pattern}, engine {self.engine[:64]!r}) names nothing "
+            f"to run, so forge-cli runs nothing for it. If it should, {fix}."
+        )
 
     def __str__(self) -> str:
         return (
@@ -147,12 +164,21 @@ def reads_open_names(contract: object) -> bool:
     return isinstance(contract, Mapping) and from_08_on(contract.get("fluidVersion"))
 
 
-def findings(contract: object) -> List[Union[UnknownName, NoScript]]:
+def findings(contract: object) -> List[UnknownName]:
     """Every place of ``contract`` a command that acts on it would have to guess about."""
     if not reads_open_names(contract):
         return []
     assert isinstance(contract, Mapping)
-    return [*unknown_names(contract), *_unwritten_formats(contract), *_unnamed_scripts(contract)]
+    return [*unknown_names(contract), *_unwritten_formats(contract)]
+
+
+def builds_that_run_nothing(contract: object) -> List[NoScript]:
+    """The builds of ``contract`` that name nothing to run and that no other tool runs: a
+    note of ``fluid validate``, and no reason to stop a command."""
+    if not reads_open_names(contract):
+        return []
+    assert isinstance(contract, Mapping)
+    return list(_unnamed_scripts(contract))
 
 
 def unknown_names(contract: object) -> List[UnknownName]:
@@ -288,24 +314,54 @@ def _unwritten_formats(contract: Mapping[str, Any]) -> Iterator[UnknownName]:
 
 
 def _unnamed_scripts(contract: Mapping[str, Any]) -> Iterator[NoScript]:
-    """A build the python runner would take, which names no script: it runs ``ingest.py``
-    (``build_runners/base.py``)."""
+    """A build forge-cli would run that names nothing to run: inline SQL without SQL, or a build
+    of the python runner, which runs ``ingest.py`` (``build_runners/base.py``)."""
     from fluid_build.util.contract import build_pattern
 
     for at, build in _builds(contract):
         pattern, engine = build_pattern(build), build.get("engine") or ""
-        if _at(build, "properties", "model") or not isinstance(engine, str):
+        if not isinstance(engine, str) or engine not in ENGINES | {""}:
+            continue  # an unknown one is reported as a name
+        if _at(build, "properties", "model") or runs_on_its_own_tool(build):
             continue
-        platform = _at(build, "execution", "runtime", "platform")
-        if engine in ("custom", "glue", "spark") and platform not in _HERE:
-            continue  # its platform runs it
         if pattern == "acquisition":
             unnamed = engine not in _NO_SCRIPT_ENGINES and not engine.startswith("dbt")
         else:
-            unnamed = pattern == "embedded-logic" and engine in ("", "custom", "python")
-            unnamed = unnamed and not _at(build, "properties", "sql")
-        if unnamed and engine in ENGINES | {""}:  # an unknown one is reported as a name
+            # dbt names its own models, and forge's Spark runner says itself what it lacks.
+            unnamed = not (engine.startswith(("dbt", "spark")) or names_work(build))
+        if unnamed:
             yield NoScript(at, pattern, engine or "none")
+
+
+def runs_on_its_own_tool(build: Mapping[str, Any]) -> bool:
+    """Whether another tool runs ``build``, so it needs no script here: Dataflow, Dataform, or a
+    Glue, Spark or custom job on the platform it names."""
+    engine = build.get("engine")
+    platform = _at(build, "execution", "runtime", "platform")
+    return engine in _OWN_TOOL_ENGINES or (
+        engine in ("custom", "glue", "spark") and platform not in _HERE
+    )
+
+
+def names_work(build: Mapping[str, Any]) -> bool:
+    """Whether ``build`` holds what the local planner runs: SQL, or the stages of a
+    ``multi-stage`` build."""
+    from fluid_build.util.contract import declares_sql, is_multi_stage_build
+
+    return declares_sql(build) or is_multi_stage_build(build)
+
+
+def why_no_sql(contract: Mapping[str, Any], build: Mapping[str, Any]) -> str:
+    """Why a build forge-cli runs as inline SQL cannot run: it has none. ``fluid apply`` says
+    so for a contract of any version, when it is asked to build."""
+    from fluid_build.util.contract import build_pattern
+
+    ids = [b.get("id") for b in contract.get("builds") or [] if isinstance(b, Mapping)]
+    at = f"builds[{ids.index(build.get('id'))}]" if build.get("id") in ids else "build"
+    said = str(NoScript(at, build_pattern(build), str(build.get("engine") or "none")))
+    if _at(build, "properties", "model"):
+        said = said.replace(" and no properties.model", "; SQL builds do not read properties.model")
+    return said
 
 
 def _of_properties(at: str, props: Any) -> Iterator[Tuple[str, Any, FrozenSet[str]]]:

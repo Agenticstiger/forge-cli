@@ -521,6 +521,10 @@ class LocalValidationProvider(ValidationProvider):
                 ],
                 inferred_from=_file_kind(actual_schema),
             )
+            # A CSV or TSV with a header and no rows has names and no types: DuckDB calls every
+            # column text, so only the names are compared.
+            if actual_schema.row_count == 0 and _file_kind(actual_schema) in ("csv", "tsv"):
+                schema_issues = [i for i in schema_issues if i.category != "type_mismatch"]
             issues.extend(schema_issues)
             issues.extend(
                 _null_issue(field.name, nulls[field.name.lower()], actual_schema.row_count)

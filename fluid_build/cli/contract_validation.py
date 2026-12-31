@@ -934,12 +934,31 @@ class ContractValidator:
             f"there is no live check for the {self.provider_name or 'unknown'} platform",
             "Run this contract where `fluid test` can reach the data",
         )
+        from fluid_build.util.dq_checks import reads_as_0_8
+
+        # From 0.8.0 a rule that cannot be checked is no pass and stops no run.
+        of_0_8 = reads_as_0_8((getattr(self, "contract", None) or {}).get("fluidVersion"))
         for rule in rules:
-            self._record_not_executed(
-                expose_id,
-                rule,
-                f"Rule '{rule['id']}' was not executed: {reason}. {fix}.",
-                path_prefix,
+            if not of_0_8:
+                self._record_not_executed(
+                    expose_id,
+                    rule,
+                    f"Rule '{rule['id']}' was not executed: {reason}. {fix}.",
+                    path_prefix,
+                )
+                continue
+            self.report.record_check(
+                CheckOutcome(
+                    name=f"{expose_id}.{rule['id']}",
+                    category="quality",
+                    passed=False,
+                    not_checked=True,
+                    severity=rule.get("severity", "error"),
+                    message=f"Rule '{rule['id']}' was not checked: {reason}. {fix}.",
+                    rule_id=str(rule["id"]),
+                    rule_type="expression",
+                    expose_id=expose_id,
+                )
             )
         return []
 
@@ -1483,6 +1502,7 @@ class ContractValidator:
                 "STRUCT",
                 "BYTES",
                 "BINARY",
+                "ENUM",
             ]
 
             col_type = column.get("type", "").upper()

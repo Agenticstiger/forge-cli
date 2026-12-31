@@ -25,7 +25,7 @@ from fluid_build.cli.console import cprint, cprint_literal, warning
 
 from .._contract_loader import refuse_unknown_contract
 from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
-from .._schema_versions import at_least
+from .._schema_versions import at_least, from_08_on
 
 # 11-stage pipeline: stage-6 → stage-7 plan-binding. ``plan.json`` carries
 # ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches an accidental
@@ -1360,6 +1360,12 @@ def _gate_contract_for_plan_or_apply(
             if command == "plan"
             else f"{command.replace(' ', '_')}_contract_invalid"
         )
+        # From 0.8 on a contract can be refused without being invalid: it is not consistent.
+        refused = (
+            "a contract that ``fluid validate`` reports errors in. Run it for the full report."
+            if from_08_on(contract.get("fluidVersion"))
+            else "a schema-invalid contract. Run ``fluid validate`` for the full report."
+        )
         raise CLIError(
             1,
             event,
@@ -1369,8 +1375,7 @@ def _gate_contract_for_plan_or_apply(
                 "errors": errors,
                 "message": (
                     f"Contract validation failed with {len(errors)} error(s); "
-                    f"``fluid {command}`` will not proceed on a schema-invalid "
-                    f"contract. Run ``fluid validate`` for the full report."
+                    f"``fluid {command}`` will not proceed on {refused}"
                 ),
             },
         )

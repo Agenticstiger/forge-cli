@@ -206,7 +206,7 @@ class TestWhatWouldRunOrBeWrittenByGuess:
         [
             ({"pattern": "acquisition", "engine": "python"}, True),
             ({"pattern": "embedded-logic", "engine": "python", "properties": {}}, True),
-            ({"pattern": "hybrid-reference", "engine": "python", "properties": {}}, False),
+            ({"pattern": "hybrid-reference", "engine": "python", "properties": {}}, True),
             ({"pattern": "acquisition", "engine": "duckdb", "properties": {}}, False),
             ({"pattern": "acquisition", "engine": "sql", "properties": {}}, False),
             ({"pattern": "acquisition", "engine": "python", "properties": {"model": "x"}}, False),
@@ -215,9 +215,10 @@ class TestWhatWouldRunOrBeWrittenByGuess:
     def test_a_script_the_contract_never_names(self, build: Dict[str, Any], stops: bool) -> None:
         document = contract()
         document["builds"][0] = {"id": "load", "outputs": ["sales"], **build}
-        said = _open_names.why_not_act(document)
-        assert (said is not None and "names nothing to run" in said) is stops
-        assert _open_names.why_not_act({**document, "fluidVersion": "0.7.7"}) is None
+        assert bool(_open_names.builds_that_run_nothing(document)) is stops
+        assert _open_names.why_not_act(document) is None  # it is valid: nothing stops
+        older = {**document, "fluidVersion": "0.7.7"}
+        assert not _open_names.builds_that_run_nothing(older)
 
     @pytest.mark.parametrize(
         ("pattern", "written", "stops"),

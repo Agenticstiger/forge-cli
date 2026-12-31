@@ -321,6 +321,39 @@ def is_spark_job_build(build: Mapping[str, Any]) -> bool:
     return isinstance(parameters, Mapping) and "spark" in parameters
 
 
+def is_multi_stage_build(build: Mapping[str, Any]) -> bool:
+    """``pattern: multi-stage`` with a non-empty ``properties.stages``."""
+    props = build.get("properties")
+    return (
+        str(build.get("pattern") or "").strip().lower() == "multi-stage"
+        # a build of another engine (dbt, glue, databricks ...) is that engine's to run
+        and str(build.get("engine") or "").strip().lower() in ("", "sql")
+        and isinstance(props, Mapping)
+        and bool(props.get("stages"))
+    )
+
+
+def declares_sql(build: Mapping[str, Any]) -> bool:
+    """Whether a build names SQL for the local planner to run, in the three places
+    ``providers/local/planner.py::_extract_sql`` looks: ``properties.sql``, the legacy
+    ``transformation.properties.model`` path and ``build.sql``.
+
+    It opens no file and trusts no shape: the planner's ``local_iceberg_exposes`` also runs
+    at validate, on a contract that may be invalid, and a model path is contract
+    text a gate must not open. A build that names a model has SQL to run, found
+    or not.
+    """
+    props = build.get("properties")
+    transformation = build.get("transformation")
+    trans_props = transformation.get("properties") if isinstance(transformation, Mapping) else None
+    named = (
+        props.get("sql") if isinstance(props, Mapping) else None,
+        trans_props.get("model") if isinstance(trans_props, Mapping) else None,
+        build.get("sql"),
+    )
+    return any(isinstance(value, str) and value.strip() for value in named)
+
+
 def is_externally_run_build(build: Mapping[str, Any]) -> bool:
     """True when the build's job runs on a platform forge-cli does not drive:
     its engine is ``flink``, or its ``properties.language`` is ``flink_sql``."""

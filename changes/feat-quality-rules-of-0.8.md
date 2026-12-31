@@ -25,9 +25,11 @@
 
 ### Fixed
 
-- **A list of allowed values with `|` between them is now several values in the dbt tests and
-  the ODCS export**, as `fluid test` always read it, so `GOOD | SUSPECT` no longer becomes one
-  value. This repairs a known issue of 0.57.0.
+- **A column's list of allowed values with `|` between them is now several values in the dbt
+  tests and the ODCS export**, as `fluid test` always read it. That list is a `validationRules`
+  entry of type `enum`, so `GOOD | SUSPECT` there no longer becomes one value. A list written in
+  a rule's description is split at commas only: with `|` it stays one value, in the dbt tests
+  and in `fluid test`. This repairs a known issue of 0.57.0.
 - **A `valid_values` rule that names no values takes them from its column in the dbt tests**,
   so `fluid generate dbt-tests` no longer writes a test that dbt does not find. When the column
   declares a pattern, a range or a reference, no list says it: the rule is left out with a

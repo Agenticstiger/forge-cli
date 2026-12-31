@@ -465,7 +465,6 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     "contract_name_unknown": (
         [
             "Write the name as the message gives it: a name is taken exactly as written",
-            "For a build that names nothing to run, give it properties.sql or properties.model",
             "For a platform or an engine this data-product-forge does not know, use the tool that does",
         ],
         "schema-evolution",
@@ -2430,14 +2429,23 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_build_runs_nothing": (
+        [
+            "The contract is valid: forge-cli runs nothing for this build, and `fluid apply "
+            + "--mode amend-and-build` ends with exit 1 because no data was made",
+            "If forge-cli should run it, write properties.sql, or name your script in "
+            + "properties.model",
+        ],
+        "validate",
+    ),
     "contract_quality_expression": (
         [
             "`fluid test` runs a contract.quality[] expression on local DuckDB, BigQuery and "
             + "Databricks, as one condition over the expose's columns with built-in functions "
             + "only (no aggregate, subquery, user function or comment); a NULL result fails it",
-            "On any other platform the rule is reported as not executed at its severity: run the "
-            + "contract where `fluid test` can reach the data, or state the check as a rule the "
-            + "platform's own tooling runs",
+            "On any other platform the rule is reported as not executed at its severity, and for "
+            + "a contract of FLUID 0.8.0 as not checked: run the contract where `fluid test` can "
+            + "reach the data, or state the check as a rule the platform's own tooling runs",
         ],
         "validate",
     ),
@@ -2749,6 +2757,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_data_rules": _VERBOSE,
     "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,
+    "contract_build_runs_nothing": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_quality_gate_unchecked": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,

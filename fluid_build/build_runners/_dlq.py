@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import os
+import shlex
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -46,6 +47,8 @@ class DLQConfig:
     location: Optional[str] = None  # absolute or s3:// URI
     max_records_before_abort: int = 10_000
     alert_on: List[str] = None  # type: ignore[assignment]
+    #: The field that raises the cap, as an overflow names it: empty where there is none.
+    cap_setting: str = "delivery.dlq.maxRecordsBeforeAbort"
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "DLQConfig":
@@ -88,6 +91,13 @@ def _file_stem(stream: str) -> str:
         return stem
     digest = hashlib.sha256(stream.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     return f"{encoded[: _MAX_STEM_BYTES - 17].decode('utf-8', 'ignore')}~{digest}"
+
+
+def state_root_flag(root: Path) -> List[str]:
+    """``--state-root`` for a ``fluid runs`` command that reads ``root``; nothing when it is
+    the one the command reads by itself, ``./.fluid``."""
+    default = (Path.cwd() / ".fluid").resolve()
+    return [] if Path(root).resolve() == default else ["--state-root", str(root)]
 
 
 def _marker_body(run_id: str, product_id: str, build_id: str) -> Dict[str, Any]:
@@ -210,9 +220,13 @@ class DLQWriter:
         self.config = config
         self.run_id = run_id
         loc = config.location
+        self.product_id = product_id
+        #: The state root ``fluid runs logs`` reads these records from, else ``None``.
+        self._state_root: Optional[Path] = None
         if loc is None or has_scheme(loc, "s3", "gs", "azure"):
             # Cloud sinks are deferred — fall back to local file under .fluid/dlq.
             base = default_root / "dlq"
+            self._state_root = default_root
         else:
             base = Path(loc)
         self.root = base / run_id
@@ -285,7 +299,18 @@ class DLQWriter:
                 count=self.count,
                 cap=self.config.max_records_before_abort,
                 alerts=list(self.config.alert_on or []),
+                folder=str(self.root),
+                command=self._read_command(),
+                cap_setting=self.config.cap_setting,
             )
+
+    def _read_command(self) -> str:
+        """The command that prints this run's records, as a person types it, else ``""``."""
+        if self._state_root is None:
+            return ""
+        command = ["fluid", "runs", "logs", self.product_id or "<product>", "--component", "dlq"]
+        command += ["--run-id", self.run_id, *state_root_flag(self._state_root)]
+        return shlex.join(command)
 
     def close(self) -> None:
         """Flush + close all open per-stream file handles."""
