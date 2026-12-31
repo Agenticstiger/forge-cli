@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
@@ -21,6 +22,7 @@ from fluid_build._errors import spell
 from ._catalogs import CatalogKinds
 from ._conventions import Conventions, load_conventions
 from ._fold import NOT_THE_PROJECT, missing_value
+from ._held_version import schema_takes, version_for
 from ._proposal import (
     SPLITS,
     ProposalTooLarge,
@@ -410,6 +412,8 @@ def run_import_traced(tool: str, source: str, options: Mapping[str, Any]) -> Imp
         proposal = build_proposal(
             tool=tool,
             version=contract_version(),
+            held_for=partial(version_for, options),
+            takes=_takes,
             jobs=jobs,
             conv=conv,
             split_by=split_by,
@@ -470,6 +474,12 @@ def _drop_tasks(contract: Dict[str, Any]) -> bool:
         if isinstance(airflow, dict) and airflow.pop("tasks", None) is not None:
             dropped = True
     return dropped
+
+
+def _takes(contract: Dict[str, Any]) -> bool:
+    """Whether the version ``contract`` names can say it, as :func:`_check_valid` asks: with the
+    DAG tasks, or without them."""
+    return schema_takes(contract) or (_drop_tasks(contract) and schema_takes(contract))
 
 
 #: ``fluid validate`` findings listed one by one in the report; the rest are counted, and the

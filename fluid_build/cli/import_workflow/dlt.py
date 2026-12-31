@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from fluid_build.util.source_names import usable_names
 
+from ._held_version import keep_versions
 from ._settings import as_id
 from .registry import Importer, ImportReport
 
@@ -120,6 +121,7 @@ class DltImporter(Importer):
                 }
             ],
         }
+        keep_versions([contract], options)
         return contract, report
 
     def _resolve_pipeline_path(self, source: str) -> Path:

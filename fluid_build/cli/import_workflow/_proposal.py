@@ -40,7 +40,7 @@ import copy
 import hashlib
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 
@@ -1066,12 +1066,16 @@ def build_proposal(
     topic_schema: Optional[TopicSchema] = None,
     report: Optional[ImportReport] = None,
     catalogs: Optional[CatalogKinds] = None,
+    held_for: Optional[Callable[[str, int], Optional[str]]] = None,
+    takes: Optional[Callable[[Dict[str, Any]], bool]] = None,
 ) -> Proposal:
     """The contracts the jobs (and the DAG tasks joined to them) propose, and the report.
 
     ``jobs`` are the job files, in path order, each with its ``tasks`` joined already.
     ``catalogs`` is what the scanned code says each Spark catalog is (the kind a table's
-    ``binding.location.catalog`` names).
+    ``binding.location.catalog`` names). ``held_for`` gives, for a product's id and the number of
+    products, the version of the contract that is there: that product is proposed for it, when
+    ``takes`` accepts the proposal.
     """
     report = report or ImportReport()
     ordered = sorted(jobs, key=lambda j: j.shown)
@@ -1079,12 +1083,10 @@ def build_proposal(
     outputs = _collect_outputs(ordered, conv, report)
 
     flat = sorted(outputs.values(), key=lambda o: (o.writer.shown, o.write.line, o.identity.shown))
-    # the ids every DAG and task is recorded under: what a DAG's or a task's product is named after
-    airflow_ids = _AirflowIds(
-        list({id(link.dag): link.dag for job in ordered for link in job.tasks}.values()),
-        id_rules(version),
-    )
-    groups = _groups(flat, split_by, conv, root_name, airflow_ids)
+    dags = list({id(link.dag): link.dag for job in ordered for link in job.tasks}.values())
+    # A product made of a DAG or of a task is named under the lower case rule in every version,
+    # so it keeps its id, and its file, whatever version the contract names.
+    groups = _groups(flat, split_by, conv, root_name, _AirflowIds(dags))
     if len(groups) > MAX_PRODUCTS:
         raise ProposalTooLarge(
             f"the proposal would hold {len(groups):,} products (the most is {MAX_PRODUCTS:,})"
@@ -1194,10 +1196,14 @@ def build_proposal(
         catalogs=catalogs or CatalogKinds(),
         max_consumes=listed,
         streams=streams,
-        ids=airflow_ids,
     )
-    contracts = [_product(group, group_ids[index], ctx) for index, group in enumerate(groups)]
-    ctx.ids.report(report)
+    versions = _Versions(ctx, dags, takes)
+    contracts = []
+    for index, group in enumerate(groups):
+        pid = group_ids[index]
+        held = held_for(pid, len(groups)) if held_for is not None else None
+        contracts.append(_product(group, pid, versions.context(group, pid, held)))
+    versions.report(report)
 
     external = ctx.external
     if external:
@@ -1211,6 +1217,55 @@ def build_proposal(
             f"consumes[] names them under the id the id rule gives: {listed}{more}"
         )
     return Proposal(contracts=contracts, report=report, sources=ctx.sources)
+
+
+class _Versions:
+    """The context each product is built in: the version of the proposal, or the one of the
+    contract that is there. The ids of DAGs and tasks, and the task entries made with them, are
+    one set for the versions that keep to lower case and one for those that do not."""
+
+    def __init__(
+        self,
+        ctx: _Ctx,
+        dags: Sequence[Dag],
+        takes: Optional[Callable[[Dict[str, Any]], bool]],
+    ) -> None:
+        self._base = ctx
+        self._dags = dags
+        self._takes = takes
+        self._ids: Dict[bool, Tuple[_AirflowIds, Dict[int, Optional[Dict[str, Any]]]]] = {}
+        ctx.ids, ctx.entries = self._for(ctx.version)
+
+    def _for(self, version: str) -> Tuple[_AirflowIds, Dict[int, Optional[Dict[str, Any]]]]:
+        rules = id_rules(version)
+        if rules.lower_case_only not in self._ids:
+            self._ids[rules.lower_case_only] = (_AirflowIds(self._dags, rules), {})
+        return self._ids[rules.lower_case_only]
+
+    def context(self, group: Group, pid: str, held: Optional[str]) -> _Ctx:
+        if held is None or held == self._base.version or self._takes is None:
+            return self._base
+        ids, entries = self._for(held)
+        # built once aside: nothing it says is kept, and a version that does not take the
+        # product is not used
+        used = set(ids._used)
+        aside = replace(
+            self._base,
+            version=held,
+            ids=ids,
+            entries={},
+            report=ImportReport(),
+            sources={},
+            external={},
+            reported=set(),
+        )
+        taken = self._takes(_product(group, pid, aside))
+        ids._used = used
+        return replace(self._base, version=held, ids=ids, entries=entries) if taken else self._base
+
+    def report(self, report: ImportReport) -> None:
+        for ids, _entries in self._ids.values():
+            ids.report(report)
 
 
 def _fewer_reads(counts: Sequence[int]) -> Optional[int]:

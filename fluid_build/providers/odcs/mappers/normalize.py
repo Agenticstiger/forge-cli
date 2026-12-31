@@ -110,7 +110,7 @@ _LOCATION_KEYS = (
 # --------------------------------------------------------------------------
 
 
-def resolve_declared_version(recorded: Any) -> str:
+def resolve_declared_version(recorded: Any, fallback: Optional[str] = None) -> str:
     """The FLUID schema version an imported contract may declare.
 
     ``recorded`` is whatever the source document said its FLUID version was: an
@@ -140,7 +140,7 @@ def resolve_declared_version(recorded: Any) -> str:
     from fluid_build._schema_versions import is_preview
     from fluid_build.schema_manager import FluidSchemaManager
 
-    default = FluidSchemaManager.latest_bundled_version()
+    default = fallback or FluidSchemaManager.latest_bundled_version()
     if recorded is None:
         return default
     if isinstance(recorded, str) and recorded in FluidSchemaManager.BUNDLED_VERSIONS:
@@ -331,8 +331,12 @@ def _identifier_pattern(version: str) -> Optional[re.Pattern]:
 # --------------------------------------------------------------------------
 
 
-def to_document(fluid: Mapping[str, Any], odcs: Mapping[str, Any]) -> Dict[str, Any]:
-    """Restructure the import pipeline's output into a valid FLUID contract."""
+def to_document(
+    fluid: Mapping[str, Any], odcs: Mapping[str, Any], *, fallback_version: Optional[str] = None
+) -> Dict[str, Any]:
+    """Restructure the import pipeline's output into a valid FLUID contract.
+
+    ``fallback_version`` takes the place of the default for a document that records no version."""
     work = copy.deepcopy(dict(fluid))
     bucket: Dict[str, Any] = {}
 
@@ -346,7 +350,7 @@ def to_document(fluid: Mapping[str, Any], odcs: Mapping[str, Any]) -> Dict[str, 
         # version it was authored against; only a genuinely foreign document
         # gets the default. The restored value came out of a document that may
         # be foreign or hostile, so it goes through the allowlist.
-        "fluidVersion": resolve_declared_version(recorded_version),
+        "fluidVersion": resolve_declared_version(recorded_version, fallback_version),
         "kind": work.pop("kind", None) or "DataProduct",
     }
     if recorded_version is None:

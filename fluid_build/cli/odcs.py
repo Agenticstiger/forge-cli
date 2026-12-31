@@ -12,7 +12,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 
 import click
 
@@ -212,15 +212,16 @@ def import_command(odcs_file: str, output: Optional[str], format: str, force: bo
         # Import ODCS contract
         click.echo(f"Loading ODCS contract: {odcs_file}")
         provider = OdcsProvider()
-        fluid_contract = provider.import_contract(odcs_file)
 
         # Generate output path if not specified
         if not output:
             odcs_path = Path(odcs_file)
             output = odcs_path.stem + f"-fluid.{format}"
 
+        held, fluid_contract = _imported(provider, odcs_file, output)
+
         # Write FLUID contract
-        _write_import(output, _contract_text(fluid_contract, format), force=force)
+        _write_import(output, _contract_text(fluid_contract, format), force=force, held=held)
 
         click.echo(f"✓ Successfully imported to {output}")
 
@@ -455,11 +456,25 @@ def _run_odcs_export(args):
     return 0
 
 
-def _write_import(output: str, text: str, *, force: bool) -> None:
-    """Write the imported contract, over no file that holds something else."""
-    from fluid_build.cli._existing_files import write_one
+def _imported(provider: Any, odcs_file: str, output: str) -> Tuple[Optional[str], Dict[str, Any]]:
+    """The contract imported from ``odcs_file``, and the version it kept of the one at ``output``
+    (``None``: it kept none). A version the document records stands before both."""
+    from fluid_build.cli.import_workflow._held_version import held_version, schema_takes
 
-    write_one(
+    held = held_version(Path(output))
+    if held is not None:
+        contract = provider.import_contract(odcs_file, fallback_version=held)
+        if schema_takes(contract):
+            return (held if contract["fluidVersion"] == held else None), contract
+    return None, provider.import_contract(odcs_file)
+
+
+def _write_import(output: str, text: str, *, force: bool, held: Optional[str] = None) -> None:
+    """Write the imported contract, over no file that holds something else."""
+    from fluid_build.cli._existing_files import REPLACEABLE, write_one
+    from fluid_build.cli.import_workflow._held_version import kept_line
+
+    state = write_one(
         Path(output),
         text,
         lambda content: write_report(output, content),
@@ -467,6 +482,8 @@ def _write_import(output: str, text: str, *, force: bool) -> None:
         out="--output",
         doc=_DOC,
     )
+    if held is not None and state in REPLACEABLE:
+        click.echo(kept_line(output, held))
 
 
 def _run_odcs_import(args):
@@ -479,22 +496,24 @@ def _run_odcs_import(args):
 
     # Import ODCS
     provider = OdcsProvider()
-    try:
-        fluid_contract = provider.import_contract(args.odcs_file)
-    except (UnsafeYamlError, yaml.YAMLError) as exc:
-        console_error(f"Error importing: {exc}")
-        return 1
 
     # Generate output path if not specified
     if not args.output:
         odcs_path = Path(args.odcs_file)
         args.output = odcs_path.stem + f"-fluid.{args.format}"
 
+    try:
+        held, fluid_contract = _imported(provider, args.odcs_file, args.output)
+    except (UnsafeYamlError, yaml.YAMLError) as exc:
+        console_error(f"Error importing: {exc}")
+        return 1
+
     # Write FLUID contract
     _write_import(
         args.output,
         _contract_text(fluid_contract, args.format),
         force=bool(getattr(args, "force", False)),
+        held=held,
     )
 
     from fluid_build.cli._import_runs import note_what_runs
