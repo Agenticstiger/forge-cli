@@ -209,10 +209,16 @@ def test_the_format_of_a_file(address: str, fmt: str) -> None:
     assert source_file_format("ndjson", address) == "ndjson"
 
 
-def stand_in_for_dlt_files(monkeypatch: pytest.MonkeyPatch) -> None:
+def stand_in_for_dlt_files(monkeypatch: pytest.MonkeyPatch) -> List[Any]:
+    """The functions put between dlt's files and their reader."""
+    maps: List[Any] = []
+
     class Files:
         def __or__(self, reader: str) -> str:
             return reader
+
+        def add_map(self, function: Any) -> None:
+            maps.append(function)
 
     stand_in_for_dlt(monkeypatch, transformer=lambda name: lambda function: name)
     module = ModuleType("dlt.sources.filesystem")
@@ -224,6 +230,20 @@ def stand_in_for_dlt_files(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setitem(sys.modules, "dlt.sources", ModuleType("dlt.sources"))
     monkeypatch.setitem(sys.modules, "dlt.sources.filesystem", module)
+    return maps
+
+
+@pytest.mark.parametrize(
+    "uri,marked",
+    [("in/P.CSV.GZ", True), ("in/*.json.GZ", True), ("in/p.csv.gz", False), ("in/P.CSV", False)],
+)
+def test_dlt_is_told_of_a_compressed_file_named_in_capitals(
+    monkeypatch: pytest.MonkeyPatch, uri: str, marked: bool
+) -> None:
+    maps = stand_in_for_dlt_files(monkeypatch)
+    _make_filesystem_source({"uri": uri}, {})
+    found = [function({"file_name": "P.CSV.GZ", "encoding": None}) for function in maps]
+    assert found == ([{"file_name": "P.CSV.GZ", "encoding": "gzip"}] if marked else [])
 
 
 @pytest.mark.parametrize(
@@ -540,6 +560,9 @@ def test_the_dlt_reader_of_a_json_file(
         "p.ndjson.gz",
         "p.parquet",
         "p.csv",
+        "LIST.JSON.GZ",
+        "P.NDJSON.GZ",
+        "P.CSV.GZ",
     ],
 )
 def test_a_real_dlt_lands_the_rows(work: Path, caplog: pytest.LogCaptureFixture, name: str) -> None:
@@ -550,11 +573,12 @@ def test_a_real_dlt_lands_the_rows(work: Path, caplog: pytest.LogCaptureFixture,
         "one": json.dumps(PEOPLE[0]),
         "one_pretty": json.dumps(PEOPLE[0], indent=2),
     }
-    text = texts.get(name.split(".")[0], CSV if name.endswith(".csv") else LINES)
+    small = name.lower()
+    text = texts.get(small.split(".")[0], CSV if ".csv" in small else LINES)
     count = 1 if name.startswith("one") else 2
     if name.endswith(".parquet"):
         put_parquet(name)
-    elif name.endswith(".gz"):
+    elif small.endswith(".gz"):
         Path(name).write_bytes(gzip.compress(text.encode("utf-8")))
     else:
         put(name, text)
@@ -584,7 +608,7 @@ def test_a_real_dlt_lands_the_rows(work: Path, caplog: pytest.LogCaptureFixture,
             landed_tables[table] = (columns, len(found.fetchall()))
     finally:
         con.close()
-    reader = {"parquet": "_read_parquet", "csv": "_read_csv"}.get(name.rsplit(".")[-1])
+    reader = {"parquet": "_read_parquet", "csv": "_read_csv"}.get(small.split(".")[1])
     assert landed_tables == {reader or "_read_jsonl": (["id", "email"], count)}
     assert f'"records_total": {count}' in records(work)
     assert warnings_of(caplog, "no_row_landed") == []

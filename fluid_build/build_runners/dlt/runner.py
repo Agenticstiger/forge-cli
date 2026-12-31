@@ -118,6 +118,12 @@ def _read_json(items: Any, chunksize: int = 500) -> Iterator[Any]:
                 yield [json.loadb(line) for line in lines]
 
 
+def _gzip(item: Any) -> Any:
+    """``item``, a file dlt found, marked as compressed."""
+    item["encoding"] = "gzip"
+    return item
+
+
 def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) -> Any:
     """Build a dlt filesystem source from connection + reader spec."""
     from dlt.sources.filesystem import filesystem, read_csv
@@ -133,6 +139,8 @@ def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) 
         LOG.warning("dlt.source.format %s", warning)
     fmt = source_file_format(declared, uri)
     fs = filesystem(bucket_url=os.path.dirname(uri), file_glob=os.path.basename(uri))
+    if uri.lower().endswith(".gz") and not uri.endswith(".gz"):
+        fs.add_map(_gzip)  # dlt knows the ending in small letters only
     if fmt == "csv":
         return fs | read_csv()
     if fmt == "parquet":
