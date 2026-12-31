@@ -387,6 +387,18 @@ def as_written(contract: Mapping[str, Any], *, anywhere: bool = True) -> Any:
     return put_back(contract, "")
 
 
+def text_as_written(place: str, rendered: Any, contract: Mapping[str, Any]) -> Any:
+    """What the author of ``contract`` wrote for ``rendered``, the text that stands at ``place``
+    (``metadata.layer``) now. The text itself where no variable was filled in."""
+    if not isinstance(rendered, str):
+        return rendered
+    with _FILLED_LOCK:
+        filled = dict(_FILLED.get(str(contract.get("id")), {}))
+    # For a caller that names another place than the author's: the same text of any place.
+    anywhere = min((t for (_, now), t in filled.items() if now == rendered != t), default=rendered)
+    return filled.get((place, rendered), anywhere)
+
+
 def message_as_written(message: str, contract: Mapping[str, Any]) -> str:
     """``message``, about ``contract`` as it was rendered, quoting each placeholder as its author
     wrote it and not what the variable held (:func:`remember_filled`).
