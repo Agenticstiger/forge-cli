@@ -186,6 +186,20 @@ class TestBeforeFluid08OnlyTheRefusedColumnChanges:
         assert load(document, work) == 0
         assert landed()[0] == {"id": "BIGINT", "weight": "DOUBLE"}
 
+    @pytest.mark.parametrize("sql", ["DATE", "TIMESTAMP"])
+    def test_a_date_of_a_table_is_not_spelled_anew(self, work: Path, sql: str) -> None:
+        """The scanner gives a DATE column its own spelling, so its text is not the table's."""
+        document = parcels(
+            "sqlite",
+            "0.7.7",
+            {"id": "integer", "sent_on": "string"},
+            [{"id": 1, "sent_on": "2003-01-14"}],
+            ddl=f"id INTEGER, sent_on {sql}",
+        )
+        with pytest.raises(SchemaDriftError):
+            load(document, work)
+        assert nothing_landed(work)
+
     def test_a_second_stream_of_a_run_that_passes_is_left_alone(self, work: Path) -> None:
         """The gate looks at the first stream: a run it passes reads every stream as before."""
         columns = {"id": "integer", "v": "integer"}

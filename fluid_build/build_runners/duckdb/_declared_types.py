@@ -598,9 +598,10 @@ def _typed_sqlite(
 
 def _can_cast(guess: str, duck: str) -> bool:
     """Whether DuckDB casts an SQLite column of ``guess`` to ``duck`` at all, and without
-    dropping a part of every value. Bytes have no text of their own."""
+    dropping a part of every value. Bytes have no text of their own, and of a date or a time the
+    scanner gives its own spelling, not the table's."""
     if duck == "VARCHAR":
-        return guess != "BLOB"
+        return guess in ("BIGINT", "DOUBLE", "BOOLEAN")
     if duck in _DROPS_NOTHING:
         return guess == "VARCHAR" or guess in _DROPS_NOTHING[duck]
     if duck in ("UUID", "JSON"):

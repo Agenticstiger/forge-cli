@@ -145,3 +145,66 @@ def test_a_statement_duckdb_refuses_shows_no_value(way, sql, monkeypatch, capfd,
     assert "{{ env.GARDEN_WORD }}" in shown
     assert WORD not in shown.lower()
     assert _holding(WORD) == []
+
+
+#: name -> (the variable, the SQL, what of the variable may stand nowhere)
+HARD_TO_FIND = {
+    "cut by DuckDB": (
+        "customer zq7Kx9mTr2 of the northern garden shop, second floor on the left",
+        "select cast('{{ env.GARDEN_WORD }}' as json) as plant",
+        ["zq7Kx9mTr2", "northern garden", "second floor"],
+    ),
+    "a doubled quote": (
+        "O''Brien-Rosewood",
+        "select cast('{{ env.GARDEN_WORD }}' as integer) as plant",
+        ["Brien-Rosewood", "Rosewood"],
+    ),
+}
+
+
+@pytest.mark.parametrize("way", ["plain", "plan", "amend-and-build"])
+@pytest.mark.parametrize("case", sorted(HARD_TO_FIND))
+def test_nor_a_part_of_it(case, way, monkeypatch, capfd, caplog) -> None:
+    value, sql, parts = HARD_TO_FIND[case]
+    shown = _refused(sql, value, way, monkeypatch, capfd, caplog)
+    for part in parts:
+        assert part.lower() not in shown.lower()
+        assert _holding(part) == []
+    assert "its words are left out" in shown
+    assert "The statement as written: select cast('{{ env.GARDEN_WORD }}' as " in shown
+
+
+@pytest.mark.parametrize("way", ["plain", "plan", "amend-and-build"])
+def test_nor_where_a_later_statement_reads_it(way, monkeypatch, capfd, caplog) -> None:
+    contract = _contract(SELECT, stages=True)
+    later = contract["builds"][0]["properties"]["stages"][1]
+    later["properties"]["sql"] = "select cast(plant as integer) as plant from first"
+    shown = _refused(contract, WORD, way, monkeypatch, capfd, caplog)
+    assert WORD not in shown.lower()
+    assert "{{ env.GARDEN_WORD }}" in shown
+    assert _holding(WORD) == []
+
+
+@pytest.mark.parametrize("way", ["plain", "plan", "amend-and-build"])
+def test_other_words_of_duckdb_stay(way, monkeypatch, capfd, caplog) -> None:
+    sql = "select '{{ env.GARDEN_WORD }}' as plant from no_such_table"
+    shown = _refused(sql, WORD, way, monkeypatch, capfd, caplog)
+    assert "Table with name no_such_table does not exist" in shown
+    assert WORD not in shown.lower()
+
+
+def _refused(what: Any, value: str, way: str, monkeypatch, capfd, caplog) -> str:
+    """All that a run which DuckDB refuses shows, with ``value`` in the variable."""
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("GARDEN_WORD", value)
+    _write(_contract(what) if isinstance(what, str) else what)
+    if way == "plan":
+        assert main(["plan", "contract.fluid.yaml", "--out", "plan.json"]) == 0
+    apply = {
+        "plain": ["contract.fluid.yaml"],
+        "plan": ["plan.json"],
+        "amend-and-build": ["contract.fluid.yaml", *BUILD],
+    }
+    assert main(["apply", *apply[way], "--yes"]) == 1
+    said = capfd.readouterr()
+    return said.out + said.err + caplog.text

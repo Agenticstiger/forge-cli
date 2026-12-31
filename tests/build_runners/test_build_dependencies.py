@@ -134,19 +134,76 @@ def test_three_in_a_row_listed_backwards(way, c_waits, written, capsys) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "way,reads",
-    [(PLAIN, "result_a"), (BUILD, "read_csv('out/a.csv')")],
-    ids=["plain", "amend-and-build"],
-)
-def test_a_build_runs_after_the_one_it_waits_for(way, reads) -> None:
+@WAYS
+@pytest.mark.parametrize("condition", ["success", None, "completion"])
+def test_a_build_reads_the_file_that_the_build_it_waits_for_wrote_now(way, condition) -> None:
+    Path("out").mkdir()
+    Path("out/a.csv").write_text("id\n1\n")  # of an earlier run
     contract = _contract(
-        _build("b", f"select id + 1 as id from {reads}", a="success"),
-        _build("a", "select 1 as id"),
+        _build("c", "select id + 1 as id from read_csv('out/b.csv')", b=condition),
+        _build("b", "select id + 1 as id from read_csv('out/a.csv')", a=condition),
+        _build("a", "select 100 as id"),
     )
 
     assert _run(contract, *way) == 0
-    assert Path("out/b.csv").read_text().split() == ["id", "2"]
+    assert Path("out/b.csv").read_text().split() == ["id", "101"]
+    assert Path("out/c.csv").read_text().split() == ["id", "102"]
+
+
+def test_a_saved_plan_does_so_too() -> None:
+    Path("out").mkdir()
+    Path("out/a.csv").write_text("id\n1\n")
+    contract = _contract(
+        _build("b", "select id + 1 as id from read_csv('out/a.csv')", a="success"),
+        _build("a", "select 100 as id"),
+    )
+    Path("contract.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False), "utf-8")
+
+    assert main(["plan", "contract.fluid.yaml", "--out", "plan.json"]) == 0
+    assert main(["apply", "plan.json", "--yes"]) == 0
+    assert Path("out/b.csv").read_text().split() == ["id", "101"]
+
+
+@WAYS
+def test_a_file_that_cannot_be_written_is_a_failure_of_its_build(way) -> None:
+    Path("out/a.csv").mkdir(parents=True)  # a folder where the file belongs
+    contract = _contract(_build("a", "select 1 as id"), _build("b", "select 2 as id", a="success"))
+
+    assert _run(contract, *way) == 1
+    assert not Path("out/b.csv").exists()
+
+
+@WAYS
+def test_a_build_without_an_id_waits_too(way) -> None:
+    second = _build("b", "select 2 as id", a="success")
+    del second["id"]
+    contract = _contract(_build("a", FAILS), _build("b", "select 2 as id"))
+    contract["builds"][1] = second
+
+    assert _run(contract, *way) == 1
+    assert _written() == []
+
+
+@WAYS
+def test_an_entry_that_cannot_be_read_leaves_the_others(way, capsys) -> None:
+    second = _build("b", "select 2 as id", a="success")
+    second["dependencies"].insert(0, {"condition": "success"})
+    contract = _contract(_build("a", FAILS), second)
+
+    assert _run(contract, *way) == 1
+    assert _written() == []
+    assert "dependencies[0] names no buildId" in capsys.readouterr().out
+
+
+def test_a_plain_apply_says_which_build_it_does_not_run(capfd) -> None:
+    script = {"id": "a", "pattern": "hybrid-reference", "engine": "python", "outputs": []}
+    contract = _contract(_build("b", "select 2 as id", a="success"))
+    contract["builds"].insert(0, script)
+
+    assert _run(contract) == 0
+    assert _written() == ["b"]
+    said = capfd.readouterr()
+    assert "Build b waits for a, which this apply does not run" in said.out + said.err
 
 
 @WAYS

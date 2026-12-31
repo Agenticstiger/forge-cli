@@ -268,10 +268,34 @@ def _with_placeholders(text: str, values: Dict[str, str]) -> str:
     )
 
 
-def _quoting_placeholders(run: Any, values: Dict[str, str]) -> Any:
-    """``run``, whose DuckDB errors quote ``{{ env.NAME }}`` and not one of ``values``. DuckDB
-    also quotes the statement, cut short (``LINE 1: ...``) and so maybe within a value: those
-    lines go."""
+#: A piece of a value, this long, that stands in a message is taken for the value.
+_PIECE = 6
+
+
+def _said_as_written(said: str, values: Dict[str, str], written: str) -> str:
+    """``said``, DuckDB's words, with ``{{ env.NAME }}`` for each of ``values``. DuckDB cuts a long
+    value short, reads the quotes of a text and quotes the statement (``LINE 1: ...``). Where a
+    piece of a value is left, its words are left out and the statement is shown as ``written``."""
+    if not values:
+        return said
+    text = re.sub(r"(?m)^\s*(LINE \d+:.*|\^)$\n?", "", said).rstrip()
+    text = _with_placeholders(text, values)
+    shown, known = text.lower(), written.lower()
+    for name, value in values.items():
+        low = value.lower()
+        pieces = {low[i : i + _PIECE] for i in range(len(low) - _PIECE + 1)}
+        if any(piece in shown and piece not in known for piece in pieces):
+            kind = re.match(r"[A-Z][A-Za-z ]* Error", said)
+            statement = f" The statement as written: {written.strip()[:400]}" if written else ""
+            return (
+                f"{kind[0] if kind else 'DuckDB error'}: its words are left out, because they "
+                f"quote a part of what {{{{ env.{name} }}}} holds.{statement}"
+            )
+    return text
+
+
+def _quoting_placeholders(run: Any, values: Dict[str, str], written: str) -> Any:
+    """``run``, whose DuckDB errors are said by :func:`_said_as_written`."""
     if not values:
         return run
     import duckdb
@@ -280,8 +304,7 @@ def _quoting_placeholders(run: Any, values: Dict[str, str]) -> Any:
         try:
             return run()
         except duckdb.Error as exc:
-            text = re.sub(r"(?m)^\s*(LINE \d+:.*|\^)$\n?", "", str(exc)).rstrip()
-            raise type(exc)(_with_placeholders(text, values)) from None
+            raise type(exc)(_said_as_written(str(exc), values, written)) from None
 
     return asked
 
@@ -716,7 +739,7 @@ class LocalProvider(BaseProvider):
             )
 
         contract = self._masking_contract(plan, kwargs)
-        needs, build_of = self._build_waits(norm_actions, contract)
+        self._say_passed_over(norm_actions, contract)
 
         # ---- create-only: refuse an existing target before anything is written ----
         self._refuse_existing_files(norm_actions)
@@ -741,12 +764,28 @@ class LocalProvider(BaseProvider):
             failed_builds: set = set()  # builds whose stage failed: their later stages do not run
             self._written_files: set = set()  # what this run wrote: all a publish may read
             unsuccessful: set[str] = set()  # builds that failed or were not run
-            not_made: set[str] = set()  # the tables of the builds that were not run
+            self._sql_values: Dict[str, str] = {}  # of every variable the run has filled in
             for idx, action in enumerate(norm_actions):
-                of_build = build_of.get(idx)
-                skipped = self._skip_waiting(idx, action, of_build, needs, unsuccessful, not_made)
-                if skipped is not None:
-                    results.append(skipped)
+                of_build, waits_for = self._waits(action)
+                missing = next((b for b in waits_for if b in unsuccessful), None)
+                if missing is not None:
+                    if of_build not in unsuccessful:
+                        cprint(
+                            f"⏭️  Build '{of_build}' skipped: it waits for build "
+                            f"'{missing}', which did not succeed.",
+                            markup=False,
+                        )
+                    unsuccessful.add(str(of_build))
+                    results.append(
+                        {
+                            "i": idx,
+                            "status": "skipped",
+                            "skipped": True,
+                            "reason": "dependency_not_successful",
+                            "build": of_build,
+                            "waits_for": missing,
+                        }
+                    )
                     continue
                 build_key = self._stage_build(action)
                 if build_key is not None and build_key in failed_builds:
@@ -782,11 +821,13 @@ class LocalProvider(BaseProvider):
                     # (``CAST('{{ env.X }}' AS INTEGER)`` echoes X's value), and the
                     # result is printed by the build runner and appended to
                     # ``runtime/out/local_apply_log.jsonl``: both get it redacted.
-                    logged, values = action, _env_values(action)
+                    logged, values = action, self._sql_values
+                    written = ""
+                    if values and isinstance(action, dict) and isinstance(action.get("sql"), str):
+                        written = _with_placeholders(action["sql"], values)
+                        logged = {**action, "sql": written}
                     error_text = redact_secret_text(user_error_text(e))
-                    error_text = _with_placeholders(error_text, values)
-                    if values:
-                        logged = {**action, "sql": _with_placeholders(action["sql"], values)}
+                    error_text = _said_as_written(error_text, values, written)
                     self._log_error(
                         "local_apply_action_error",
                         {"i": idx, "error": error_text, "action": redact_value(logged)},
@@ -1493,76 +1534,26 @@ class LocalProvider(BaseProvider):
 
     # ------------- builds[].dependencies and {{ env.NAME }} ------------- #
 
-    def _skip_waiting(
-        self,
-        idx: int,
-        action: Any,
-        of_build: Optional[str],
-        needs: Dict[str, Tuple[str, ...]],
-        unsuccessful: set[str],
-        not_made: set[str],
-    ) -> Optional[Dict[str, Any]]:
-        """The result of an action that is not run: the SQL of a build that waits for one that
-        did not succeed, or the file of a table such a build would have made. ``None`` for any
-        other action. Adds to ``unsuccessful`` and ``not_made``."""
+    @staticmethod
+    def _waits(action: Any) -> Tuple[Optional[str], List[str]]:
+        """The build ``action`` is of, and the builds that have to succeed before it. The planner
+        writes both where a build of the contract waits for another."""
         payload = action.get("payload") if isinstance(action, dict) else None
         payload = payload if isinstance(payload, dict) else {}
-        waits_for = next((u for u in needs.get(of_build or "", ()) if u in unsuccessful), None)
-        if waits_for is not None:
-            if of_build not in unsuccessful:
-                cprint(
-                    f"⏭️  Build '{of_build}' skipped: it waits for build "
-                    f"'{waits_for}', which did not succeed.",
-                    markup=False,
-                )
-            unsuccessful.add(str(of_build))
-            not_made.add(str(payload.get("output_table")))
-        elif self._op_name(action) != "materialize" or payload.get("source_table") not in not_made:
-            return None
-        return {
-            "i": idx,
-            "status": "skipped",
-            "skipped": True,
-            "reason": "dependency_not_successful",
-            **({"build": of_build, "waits_for": waits_for} if of_build else {}),
-        }
+        return payload.get("of_build"), payload.get("waits_for") or []
 
-    def _build_waits(
-        self, actions: List[Any], contract: Any
-    ) -> Tuple[Dict[str, Tuple[str, ...]], Dict[int, str]]:
-        """``(needs, build_of)``: the builds each build waits for to succeed, and the build of
-        each planned SQL action by position. Both empty unless the actions are the planner's.
-        """
-        planned = [
-            (idx, action)
-            for idx, action in enumerate(actions)
-            if isinstance(action, dict) and self._op_name(action) == "execute_sql"
-        ]
+    def _say_passed_over(self, actions: List[Any], contract: Any) -> None:
+        """One warning about the ``builds[].dependencies`` entries that cannot hold, where the
+        planner's SQL is about to run."""
         builds = contract.get("builds") if isinstance(contract, dict) else None
+        planned = any(self._op_name(a) == "execute_sql" for a in actions if isinstance(a, dict))
         if not planned or not isinstance(builds, list):
-            return {}, {}
+            return
         from fluid_build.util.build_dependencies import build_graph
 
-        from .planner import _result_table
-
-        graph = build_graph(builds)
-        if graph.warning:
-            cprint(f"⚠️  {graph.warning}", markup=False)
-        needs = {str(builds[p].get("id")): ids for p, ids in graph.needs.items() if ids}
-        if not needs:
-            return {}, {}
-        tables = {
-            str(b.get("output_table") or _result_table(b.get("id"))): str(b.get("id"))
-            for b in builds
-            if isinstance(b, dict) and b.get("id")
-        }
-        build_of: Dict[int, str] = {}
-        for idx, action in planned:
-            payload = action.get("payload") or {}
-            found = payload.get("build") or tables.get(str(payload.get("output_table")))
-            if found:
-                build_of[idx] = str(found)
-        return needs, build_of
+        warning = build_graph(builds).warning
+        if warning:
+            cprint(f"⚠️  {warning}", markup=False)
 
     # ----------------------- SQL (DuckDB) execution --------------------- #
 
@@ -1579,8 +1570,9 @@ class LocalProvider(BaseProvider):
         # A planned action keeps ``{{ env.NAME }}`` as written, in the plan and in the logs
         # of this run; only the statement DuckDB gets has the value. The build runner's
         # actions arrive filled in.
-        self._sql_values = _env_values(action)
-        shown_sql = _with_placeholders(sql, self._sql_values)
+        # What a later statement reads can hold the value of an earlier one.
+        self._sql_values = {**getattr(self, "_sql_values", {}), **_env_values(action)}
+        self._shown_sql = shown_sql = _with_placeholders(sql, self._sql_values)
         if self._op_name(action) == "execute_sql" and "{{" in sql:
             from fluid_build.build_runners.base import _resolve_for_sql
 
@@ -1601,12 +1593,12 @@ class LocalProvider(BaseProvider):
             )
         finally:
             con.close()
-            self._sql_values = {}
 
     def _retried(self, run: Any, max_attempts: int = 3) -> Any:
-        """``with_retry`` of a step of the SQL action that runs: what DuckDB says of it quotes
-        ``{{ env.NAME }}`` and not the value."""
-        run = _quoting_placeholders(run, getattr(self, "_sql_values", {}))
+        """``with_retry`` of a step of the run: what DuckDB says of it quotes ``{{ env.NAME }}``
+        and not the value."""
+        written = getattr(self, "_shown_sql", "")
+        run = _quoting_placeholders(run, getattr(self, "_sql_values", {}), written)
         return with_retry(run, logger=self.logger, max_attempts=max_attempts)
 
     def _run_sql_on(
