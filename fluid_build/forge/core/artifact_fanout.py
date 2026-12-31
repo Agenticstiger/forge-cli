@@ -776,6 +776,23 @@ def _emit_schedule(
     return files
 
 
+def _refuse_unkept_rules(contract_path: Path) -> None:
+    """A Lakekeeper grant past a rule on rows or columns is refused before anything under
+    ``--out`` changes (:mod:`fluid_build.policy.unkept_rules`). Every other error is the
+    emitters' to report."""
+    from fluid_build.policy import unkept_rules
+
+    contract = _load_contract(contract_path)
+    if not unkept_rules.may_refuse(contract):
+        return
+    from fluid_build.policy.compiler import compile_policy
+
+    try:
+        compile_policy(contract)
+    except unkept_rules.UnkeptRuleError as exc:
+        raise FanoutError(str(exc), key="policies") from exc
+
+
 def _restrictions_out(expose: Mapping[str, Any], expose_id: Any) -> List[Any]:
     """The expose's column restrictions as ``bindings.json`` carries them, which holds no
     schema: an entry that selects its columns by tag (``tag: pii``) is written with the
@@ -1532,6 +1549,16 @@ def run_fanout(
             # removed or written, so an earlier run's artifacts and MANIFEST stay as they
             # were (emit() checks again).
             custom_scaffold_artifacts.refuse_on_change_request(_load_contract(resolved_contract))
+        if "schedule" in emits and schedule_contract is not None:
+            # A task that asks for an approval: no schedule file waits for one.
+            from fluid_build.schedulers._approval import ApprovalNotWaitedError, refuse_unapproved
+
+            try:
+                refuse_unapproved(schedule_contract)
+            except ApprovalNotWaitedError as exc:
+                raise FanoutError(str(exc), key="schedule") from exc
+        if "policies" in emits:
+            _refuse_unkept_rules(resolved_contract)
         # A version no exporter writes, named by an option or an environment pin, is refused
         # here as well (the CLI refuses it earlier, as a typed error), so an earlier run's
         # artifacts stay as they were.

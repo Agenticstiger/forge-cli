@@ -289,6 +289,7 @@ def run(args: Any, logger: logging.Logger) -> int:
             _say_task_names(plan, contract)
             _say_builds_left_out(contract)
             owner = (fluid_apply.validate_id(contract.get("id"), kind="contract.id"), dag_env or "")
+            _say_builds_that_run_nothing(contract)
             return _write_files(args, files, scheduler_name, owner=owner)
 
         # Synthesize orchestration from builds when the contract lacks one.
@@ -481,6 +482,15 @@ def _only_provider_actions(
     if not messages:
         cprint("Note: the contract's providerActions are not in this schedule.")
     return bool(messages)
+
+
+def _say_builds_that_run_nothing(contract: Dict[str, Any]) -> None:
+    """A build that names nothing to run is valid, and each run its DAG starts fails: said here,
+    where the schedule is written, and not only in the first run."""
+    from fluid_build._open_names import builds_that_run_nothing
+
+    for idle in builds_that_run_nothing(contract):
+        cprint_literal(idle.note)
 
 
 def _say_builds_left_out(contract: Dict[str, Any]) -> None:

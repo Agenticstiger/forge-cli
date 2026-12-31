@@ -68,8 +68,8 @@ class TestTheRulesOfFluid080:
         [
             (_rule("accuracy", "id", threshold=0.99), "It is an accuracy rule"),
             (_rule("completeness", "id", window="P7D"), "It names a window ('P7D')"),
-            (_rule("valid_values", "note"), "It has no list of allowed values"),
-            (_rule("valid_values", "state,note"), "It has no list of allowed values"),
+            (_rule("valid_values", "note"), "It has nothing to compare with: column 'note'"),
+            (_rule("valid_values", "state,note"), "It has nothing to compare with: column 'note'"),
         ],
     )
     def test_a_rule_that_is_not_checked_is_left_out_with_why(

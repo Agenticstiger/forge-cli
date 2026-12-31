@@ -117,6 +117,7 @@ from fluid_build.alerts.routes import AlertPlan
 from fluid_build.build_runners._ids import IdentifierViolation, validate_identifier
 from fluid_build.observability.run_id import SCHEDULER_JOB_ENV, SCHEDULER_RUN_ID_ENV
 from fluid_build.providers.common.codegen_utils import py_str_literal
+from fluid_build.schedulers._approval import refuse_unapproved
 from fluid_build.schedulers.airflow import _container
 from fluid_build.schedulers.airflow._alerts import (
     RenderedAlerts,
@@ -2470,6 +2471,7 @@ def render_fluid_apply_dags(
     pod (:mod:`._container`); a ``task_plan`` (:func:`._container.task_plan_from_args`) gives
     each build its own, as the contract's ``taskRunner`` blocks and the flags say.
     """
+    refuse_unapproved(contract)
     raw_id: Any = contract.get("id")
     product_id = validate_id(raw_id, kind="contract.id")
     env_value = validate_env_name(env) if env else None

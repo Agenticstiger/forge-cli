@@ -1549,7 +1549,8 @@ def _layout_of(expose_id: str, expose: Mapping[str, Any], contract: Mapping[str,
     index = next((i for i, e in enumerate(exposes) if e.get("exposeId") == expose_id), 0)
     binding = expose.get("binding")
     try:
-        return glue_layout(expose, index, binding if isinstance(binding, Mapping) else {})
+        binding = binding if isinstance(binding, Mapping) else {}
+        return glue_layout(expose, index, binding, contract.get("fluidVersion"))
     except UnsupportedBindingError:
         return None
 

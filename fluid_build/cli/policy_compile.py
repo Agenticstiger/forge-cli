@@ -77,11 +77,12 @@ def _compiler_schema_errors(contract: Any) -> List[str]:
 
 def _compile_failed(contract: Any, exc: Exception) -> CLIError:
     """The error for an exception inside ``compile_policy``: ``policy_compile_refused`` for a
-    grant the compiler refuses, reported as itself (its message names the grant and the fix),
+    grant the compiler refuses (a rule it cannot keep among them), reported as itself (its message names the grant and the fix),
     else ``policy_compiler_crashed``."""
     from fluid_build.policy.compiler import SnowflakePermissionError
+    from fluid_build.policy.unkept_rules import UnkeptRuleError
 
-    if isinstance(exc, SnowflakePermissionError):
+    if isinstance(exc, (SnowflakePermissionError, UnkeptRuleError)):
         return CLIError(
             1, "policy_compile_refused", {"error": f"policy compile refused a grant: {exc}"}
         )

@@ -88,10 +88,10 @@ def _digest(product_id: Any, build_id: Any) -> str:
 
 
 def own_slot_name(product_id: Any, build_id: Any) -> str:
-    """The replication slot of a new connector: ``fluid_<product>_<build>`` in ``[a-z0-9_]``."""
+    """The replication slot of a new connector: ``fluid_<product>_<build>_<digest>`` in
+    ``[a-z0-9_]``. The digest tells apart what reads the same without it: ``orders`` with the
+    build ``eu_cdc`` and ``orders_eu`` with ``cdc``, ``sales.eu`` and ``sales-eu``."""
     name = re.sub(r"[^a-z0-9_]", "_", f"fluid_{product_id}_{build_id}".lower())
-    if len(name) <= _SLOT_NAME_LENGTH:
-        return name
     return f"{name[: _SLOT_NAME_LENGTH - 9]}_{_digest(product_id, build_id)[:8]}"
 
 

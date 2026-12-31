@@ -12,7 +12,7 @@ import argparse
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import click
 
@@ -218,10 +218,11 @@ def import_command(odcs_file: str, output: Optional[str], format: str, force: bo
             odcs_path = Path(odcs_file)
             output = odcs_path.stem + f"-fluid.{format}"
 
-        held, fluid_contract = _imported(provider, odcs_file, output)
+        held, note, fluid_contract = _imported(provider, odcs_file, output)
 
         # Write FLUID contract
-        _write_import(output, _contract_text(fluid_contract, format), force=force, held=held)
+        text = _contract_text(fluid_contract, format)
+        _write_import(output, text, force=force, held=held, note=note)
 
         click.echo(f"✓ Successfully imported to {output}")
 
@@ -456,20 +457,68 @@ def _run_odcs_export(args):
     return 0
 
 
-def _imported(provider: Any, odcs_file: str, output: str) -> Tuple[Optional[str], Dict[str, Any]]:
-    """The contract imported from ``odcs_file``, and the version it kept of the one at ``output``
-    (``None``: it kept none). A version the document records stands before both."""
-    from fluid_build.cli.import_workflow._held_version import held_version, schema_takes
+def _imported(
+    provider: Any, odcs_file: str, output: str
+) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
+    """The contract imported from ``odcs_file``; the version it kept of the one at ``output``
+    (``None``: it kept none); and, when a version held there was not kept, the line that says why.
+
+    The version is kept only when the document says as much in it as in the version the import
+    writes by itself. A version the document records stands before both."""
+    from fluid_build.cli.import_workflow._held_version import (
+        held_version,
+        not_kept_line,
+        schema_takes,
+    )
 
     held = held_version(Path(output))
-    if held is not None:
-        contract = provider.import_contract(odcs_file, fallback_version=held)
-        if schema_takes(contract):
-            return (held if contract["fluidVersion"] == held else None), contract
-    return None, provider.import_contract(odcs_file)
+    contract = provider.import_contract(odcs_file)
+    if held is None or held == contract.get("fluidVersion"):
+        return held, None, contract
+    written = contract["fluidVersion"]
+    aside = provider.import_contract(odcs_file, fallback_version=held)
+    if aside == contract:  # the document records its version
+        return None, None, contract
+    lost = _lost(contract, aside)
+    if aside["fluidVersion"] == held and not lost and schema_takes(aside):
+        return held, None, aside
+    return None, not_kept_line(output, held, lost, written), contract
 
 
-def _write_import(output: str, text: str, *, force: bool, held: Optional[str] = None) -> None:
+def _lost(written: Mapping[str, Any], kept: Mapping[str, Any]) -> List[str]:
+    """What ``written`` says in its own fields that ``kept``, the same document imported for
+    another version, does not: each field by its path.
+
+    ``extensions`` is where a version keeps what it has no field for, so it is not counted, and
+    neither is the contract's own ``version``, which a version without a root field for it keeps
+    there and repeats on the expose."""
+    found: Dict[str, None] = {}
+
+    def walk(ours: Any, theirs: Any, path: str) -> None:
+        if isinstance(ours, Mapping) and isinstance(theirs, Mapping):
+            for key, value in ours.items():
+                below = f"{path}.{key}" if path else str(key)
+                if key in theirs:
+                    walk(value, theirs[key], below)
+                else:
+                    found[below] = None
+        elif isinstance(ours, list) and isinstance(theirs, list) and len(ours) == len(theirs):
+            for one, other in zip(ours, theirs, strict=True):
+                walk(one, other, path)
+        elif ours != theirs:
+            found[path] = None
+
+    apart = {"fluidVersion", "extensions"}
+    bucket = (kept.get("extensions") or {}).get("odcs") or {}
+    if "version" not in kept and bucket.get("version") == written.get("version"):
+        apart.add("version")
+    walk({k: v for k, v in written.items() if k not in apart}, kept, "")
+    return ["column quality rules" if p == "exposes.contract.schema.quality" else p for p in found]
+
+
+def _write_import(
+    output: str, text: str, *, force: bool, held: Optional[str] = None, note: Optional[str] = None
+) -> None:
     """Write the imported contract, over no file that holds something else."""
     from fluid_build.cli._existing_files import REPLACEABLE, write_one
     from fluid_build.cli.import_workflow._held_version import kept_line
@@ -484,6 +533,8 @@ def _write_import(output: str, text: str, *, force: bool, held: Optional[str] = 
     )
     if held is not None and state in REPLACEABLE:
         click.echo(kept_line(output, held))
+    if note is not None:
+        click.echo(note)
 
 
 def _run_odcs_import(args):
@@ -503,7 +554,7 @@ def _run_odcs_import(args):
         args.output = odcs_path.stem + f"-fluid.{args.format}"
 
     try:
-        held, fluid_contract = _imported(provider, args.odcs_file, args.output)
+        held, note, fluid_contract = _imported(provider, args.odcs_file, args.output)
     except (UnsafeYamlError, yaml.YAMLError) as exc:
         console_error(f"Error importing: {exc}")
         return 1
@@ -514,6 +565,7 @@ def _run_odcs_import(args):
         _contract_text(fluid_contract, args.format),
         force=bool(getattr(args, "force", False)),
         held=held,
+        note=note,
     )
 
     from fluid_build.cli._import_runs import note_what_runs

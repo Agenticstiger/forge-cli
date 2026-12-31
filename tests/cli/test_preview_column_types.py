@@ -16,6 +16,7 @@ import pytest
 from fluid_build import _column_type_gate, _schema_versions
 from fluid_build._contract_loader import read_upstream_contract
 from fluid_build.providers.local.column_types import local_type_refusals
+from fluid_build.util.one_type import is_one_type
 from tests.cli import test_unknown_version_stops_every_command as every_command
 
 pytestmark = pytest.mark.unit
@@ -32,6 +33,21 @@ def _contract(kind: str = BAD, version: str = PREVIEW) -> Dict[str, Any]:
     contract = {**copy.deepcopy(every_command._BASE), "fluidVersion": version}
     contract["exposes"][0]["contract"]["schema"] = [{"name": "id", "type": kind}]
     return contract
+
+
+@pytest.mark.parametrize(
+    ("kind", "one"),
+    [
+        ("ARRAY(NUMBER NOT NULL)", True),  # Snowflake's structured types
+        ("MAP(VARCHAR, NUMBER(10,2) NOT NULL)", True),
+        ("OBJECT(size NUMBER NOT NULL, label VARCHAR)", True),
+        ("NUMBER NOT NULL", False),  # a constraint of a column is no part of its type
+        ("ARRAY(NUMBER NOT)", False),
+        ("ARRAY(NUMBER NOT NULL DEFAULT 1)", False),
+    ],
+)
+def test_not_null_belongs_to_a_part_of_a_type_only(kind: str, one: bool) -> None:
+    assert is_one_type(kind) is one
 
 
 class TestTheGate:

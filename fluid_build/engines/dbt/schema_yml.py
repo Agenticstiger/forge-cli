@@ -1166,7 +1166,9 @@ def _build_column_tests(
         seen_cols.add(col_name)
 
         key_part = len(key) > 1 and col_name in key
-        tests = _tests_for_column(col, rules_by_col.get(col_name, []), key_part=key_part)
+        tests = _tests_for_column(
+            col, rules_by_col.get(col_name, []), key_part=key_part, fluid_version=fluid_version
+        )
         col_entry: Dict[str, Any] = {"name": col_name}
         if col.get("description"):
             col_entry["description"] = col["description"]
@@ -1192,6 +1194,7 @@ def _tests_for_column(
     rule_tests: List[Any],
     *,
     key_part: bool = False,
+    fluid_version: Any = None,
 ) -> List[Any]:
     """Merge already-mapped DQ-rule tests with inline column constraints.
 
@@ -1202,7 +1205,8 @@ def _tests_for_column(
     this path previously did not surface.
     """
     # dq-rule tests win over the generic constraint-derived form on collision.
-    tests = _tm.merge_tests(list(rule_tests), _tm.constraint_tests(col_def, key_part=key_part))
+    own = _tm.constraint_tests(col_def, key_part=key_part, fluid_version=fluid_version)
+    tests = _tm.merge_tests(list(rule_tests), own)
     if isinstance(col_def.get("placeholders"), dict):
         # A placeholder is exempt from the column's own value checks (RFC-data-rules.md 4).
         from fluid_build.data_rules._dbt import exempt_placeholders

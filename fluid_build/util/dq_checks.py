@@ -65,7 +65,9 @@ answers ``None``. In a 0.8.0 contract ``completeness``, ``uniqueness``, ``valid_
 ``accuracy`` are shares of rows from 0 to 1, held to ``operator`` (``>=`` when none is named),
 and without a ``threshold`` the share has to be 1. ``accuracy`` is the share of rows that are
 right, as the description says, which forge cannot check. ``freshness`` compares the age of the
-newest value with ``window`` by ``operator`` (``<=`` when none is named). A rule forge cannot
+newest value with ``window`` by ``operator`` (``<=`` when none is named). A ``valid_values``
+rule of 0.8.0 asks the column alone, and everything it says
+(``util/quality_rule_readers.py::allowed_by_column``). A rule forge cannot
 check is **not checked**: never passed, and it stops no run. A rule whose data holds nothing to
 measure (no rows, a column without any value) is a third result of the same kind,
 **nothing to measure**, which only a run can tell.
@@ -81,6 +83,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from fluid_build._schema_versions import from_08_on
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.dq_rule_kind import is_condition
+from fluid_build.util.quality_rule_readers import Allowed, allowed_by_column
 
 #: ``dqRule.severity`` -> the level its checks run at.
 SEVERITIES: Dict[str, str] = {"critical": "error", "error": "error", "warn": "warn", "info": "warn"}
@@ -138,6 +141,23 @@ class Reading:
         return (self.operator, self.limit)
 
 
+def unsaid(allowed: Allowed, name: str) -> Optional[Tuple[str, str]]:
+    """``(reason, fix)`` why a ``valid_values`` rule cannot pass on column ``name``, whatever
+    its values: it says nothing, or something forge-cli cannot read. ``None`` otherwise."""
+    if allowed.unread:
+        return (
+            f"reads column '{name}', of which forge-cli cannot read "
+            f"{' and '.join(allowed.unread)}",
+            "Write it as an enum, regex or range validationRule: until then the rule cannot pass",
+        )
+    if not allowed.readable:
+        return (
+            f"has nothing to compare with: column '{name}' does not say what is allowed",
+            "Write it in its type, such as enum('a','b'), or in its validationRules",
+        )
+    return None
+
+
 def reading_of(rule: Any, columns: Any, fluid_version: Any) -> Optional[Reading]:
     """``rule`` of an expose whose ``contract.schema`` is ``columns``, read as FLUID 0.8.0
     defines it; ``None`` for a contract before 0.8.0, which every reader reads as it did.
@@ -188,11 +208,9 @@ def _share_reading(
 ) -> Reading:
     from fluid_build.providers.quality_engine import (
         UniquenessKeyError,
-        ValueDomain,
         is_column_list,
         rule_columns,
         uniqueness_key,
-        value_domain,
     )
 
     window = _window(rule)
@@ -210,13 +228,10 @@ def _share_reading(
         except UniquenessKeyError as exc:
             return _cannot(exc.problem, exc.fix)
     if kind in ("valid_values", "validity"):
-        declared = [dict(c) for c in columns]
-        if all(value_domain(dict(rule), declared, name) == ValueDomain() for name in names):
-            return _cannot(
-                "has no list of allowed values: its column declares none",
-                "Declare them on the column, with a type such as enum('a','b') or with its "
-                "validationRules",
-            )
+        found = [allowed_by_column(columns, name) for name in names]
+        left = unsaid(found[0], names[0])
+        if left and not any(allowed.readable for allowed in found):
+            return _cannot(*left)
     threshold = rule.get("threshold")
     if threshold is None:
         return Reading(operator="==", limit=1.0)
@@ -582,6 +597,7 @@ class _Rule:
         base = _base_name(self.rule_id)
         columns = {item.get("column") for item in found}
         per_column: Dict[Any, int] = {}
+        of_kind: Dict[Any, int] = {}
         for item in found:
             per_column[item.get("column")] = per_column.get(item.get("column"), 0) + 1
         checks = []
@@ -591,6 +607,10 @@ class _Rule:
                 parts.append(_base_name(item["column"]))
             if per_column[item.get("column")] > 1:
                 parts.append(item["kind"])
+                key = (item.get("column"), item["kind"])
+                of_kind[key] = of_kind.get(key, 0) + 1
+                if of_kind[key] > 1:  # a 0.8.0 column with two lists, or two patterns
+                    parts.append(str(of_kind[key]))
             checks.append(
                 DqCheck(
                     name="__".join(parts),
@@ -644,7 +664,8 @@ class _Rule:
         share = self._share()
         found: List[Dict[str, Any]] = []
         for name in columns:
-            for item in self._allowed(name) or []:
+            allowed = self._all_it_says(name) if self.of_0_8 else self._allowed(name)
+            for item in allowed or []:
                 found.append({**item, "column": name, "share": share})
         return found
 
@@ -867,6 +888,33 @@ class _Rule:
             )
             return None
         return declared
+
+    def _all_it_says(self, name: str) -> Optional[List[Dict[str, Any]]]:
+        """:meth:`_allowed` for a 0.8.0 contract: a check for each thing the column says
+        (``allowed_by_column``), or a refusal when the checks would say only a part."""
+        column = self.columns[name]
+        allowed = allowed_by_column([column], name)
+        left = unsaid(allowed, name)
+        if left:
+            self.refuse(left[0], f"{left[1]}.")
+            return None
+        refused = len(self.refusals)
+        lists = [allowed.one_list] if allowed.one_list else allowed.lists
+        found = [self._values(name, values) for values in lists]
+        found += [self._regex(name, pattern) for pattern in allowed.patterns]
+        if allowed.bounds:
+            found.append(self._range(name, " and ".join(allowed.ranges), allowed.bounds))
+        if allowed.reference is not None:
+            found.append(self._labelled_reference(name, column))
+        if len(found) > 1 and self.reading is not None and self.reading.share is not None:
+            self.refuse(
+                f"asks for a share of the rows, and column {name!r} says several things, "
+                "which a check of each does not measure together",
+                "Check it with fluid test.",
+            )
+        if len(self.refusals) > refused:
+            return None
+        return [item for item in found if item is not None]
 
     def _values(self, name: str, values: Sequence[Any]) -> Optional[Dict[str, Any]]:
         texts = tuple(str(value) for value in values)

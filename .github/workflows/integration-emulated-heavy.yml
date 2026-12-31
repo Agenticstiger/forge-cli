@@ -1098,7 +1098,9 @@ jobs:
   #   - a second one on that slot gets no change, and the apply of either is
   #     refused with nothing written;
   #   - a new slot name alone ends with exit 1, because the task fails;
-  #   - the requests the refusal prints lead to a new first copy and two slots.
+  #   - the requests the refusal prints lead to a new first copy and two slots;
+  #   - a task that failed for a full server is restarted by the same apply
+  #     once the slots are free.
   #
   # Keyless and self-contained (every image pinned by digest, the only password
   # one the test makes up), so there is no `environment:` and no deployment

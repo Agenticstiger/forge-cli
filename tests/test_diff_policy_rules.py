@@ -93,14 +93,14 @@ AGENTS = "exposes[0].policy.agentPolicy"
             {"allowedModels": ["m-1"], "deniedModels": ["m-2"]},
             ("info", "agent_policy_changed", "deniedModels"),
         ),
-        # Permissions: only ``false`` takes one away.
-        ({}, {"canStore": False}, ("breaking", "agent_policy_narrowed", "canStore")),
+        # Permissions: a block gives one only by saying ``true``.
+        ({}, {"canStore": True}, ("non_breaking", "agent_policy_widened", "canStore")),
         (
             {"canReason": True},
             {"canReason": False},
             ("breaking", "agent_policy_narrowed", "canReason"),
         ),
-        ({"canStore": False}, {}, ("non_breaking", "agent_policy_widened", "canStore")),
+        ({"canStore": True}, {}, ("breaking", "agent_policy_narrowed", "canStore")),
         # The rest is said, not graded.
         ({}, {"auditRequired": False}, ("info", "agent_policy_changed", "auditRequired")),
         (
@@ -109,8 +109,8 @@ AGENTS = "exposes[0].policy.agentPolicy"
             ("info", "agent_policy_changed", "retentionPolicy"),
         ),
         # A permission written out, or left out again, with the same effect.
-        ({"canStore": True}, {}, ("info", "agent_policy_changed", "canStore")),
-        ({}, {"canReason": True}, ("info", "agent_policy_changed", "canReason")),
+        ({"canStore": False}, {}, ("info", "agent_policy_changed", "canStore")),
+        ({}, {"canReason": False}, ("info", "agent_policy_changed", "canReason")),
         # The gateway refuses calls by the token limits.
         (
             {"maxTokensPerRequest": 8192},
@@ -125,17 +125,48 @@ AGENTS = "exposes[0].policy.agentPolicy"
             {"maxTokensPerDay": 32.0},
             ("info", "agent_policy_changed", "maxTokensPerDay"),
         ),
-        # The gateway audits an expose with a policy unless the policy says no.
-        (None, {}, ("info", "agent_policy_changed", "auditRequired")),
     ],
 )
 def test_ai_access(old, new, expected) -> None:
     severity, kind, key = expected
     found = _found(_with(old), _with(new))
-    if None in (old, new) and key != "auditRequired":
-        # A policy that comes or goes whole turns the audit on or off with it.
+    if None in (old, new):
+        # A policy that comes or goes whole turns the audit on or off with it, and takes or
+        # gives back the two permissions it does not say.
         found.remove(("info", "agent_policy_changed", f"{AGENTS}.auditRequired"))
+        for permission in ("canReason", "canStore"):
+            found.remove((severity, kind, f"{AGENTS}.{permission}"))
     assert found == [(severity, kind, f"{AGENTS}.{key}")]
+
+
+@pytest.mark.parametrize(
+    "old, new, severity, kind",
+    [
+        # A block that says nothing gives neither permission.
+        (None, {}, "breaking", "agent_policy_narrowed"),
+        ({}, None, "non_breaking", "agent_policy_widened"),
+    ],
+)
+def test_a_block_that_says_nothing_comes_or_goes(old, new, severity, kind) -> None:
+    assert _found(_with(old), _with(new)) == sorted(
+        [
+            ("info", "agent_policy_changed", f"{AGENTS}.auditRequired"),
+            (severity, kind, f"{AGENTS}.canReason"),
+            (severity, kind, f"{AGENTS}.canStore"),
+        ]
+    )
+
+
+def test_a_permission_nobody_wrote_is_named_as_the_default() -> None:
+    report = compare_contracts(_with(None), _with({"canReason": True}))
+
+    (change,) = [c for c in report.breaking if c.kind == "agent_policy_narrowed"]
+    assert change.path == f"{AGENTS}.canStore"
+    assert change.description == (
+        "AI systems may no longer store the data of expose 'loans' (agentPolicy does not say "
+        "canStore, so FLUID's default counts: no)"
+    )
+    assert (change.before, change.after) == (None, None)
 
 
 def test_a_list_in_another_order_is_no_change() -> None:

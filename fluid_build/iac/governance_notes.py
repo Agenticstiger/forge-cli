@@ -242,10 +242,11 @@ def governance_findings(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
 
     Databricks and Snowflake are not here: they refuse what they cannot apply.
     """
+    from ..schedulers._approval import task_access_findings
     from .access import grants_covering, normalize_access_grants
 
     all_grants = normalize_access_grants(contract)
-    found: List[Tuple[str, str]] = []
+    found: List[Tuple[str, str]] = task_access_findings(contract)
     for index, exposure in enumerate(contract.get("exposes") or []):
         if not isinstance(exposure, Mapping):
             continue

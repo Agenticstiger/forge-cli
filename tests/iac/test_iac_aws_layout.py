@@ -353,7 +353,7 @@ def test_a_key_name_ending_in_a_newline_is_refused():
 
 def test_an_enum_value_ending_in_a_newline_is_not_projected(monkeypatch):
     """A value with a final newline is not one path segment Athena can project."""
-    monkeypatch.setattr(aws_layout, "_enum_values", lambda column: ["eu", "us\n"])
+    monkeypatch.setattr(aws_layout, "_enum_values", lambda column, *_: ["eu", "us\n"])
     schema = [
         {"name": "id", "type": "string"},
         {"name": "region", "type": "string", "required": True},

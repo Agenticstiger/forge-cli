@@ -319,7 +319,9 @@ def _expose_to_model(
     elif key_tests:
         untested_keys.append(f"{name}: {', '.join(key)}")
 
-    columns = _columns_with_tests(expose, tests_by_column, tests_key=tests_key)
+    columns = _columns_with_tests(
+        expose, tests_by_column, tests_key=tests_key, fluid_version=fluid_version
+    )
     description = expose.get("description") or expose.get("title") or ""
 
     model: dict[str, Any] = {
@@ -450,6 +452,7 @@ def _columns_with_tests(
     tests_by_column: Mapping[str, list[Any]],
     *,
     tests_key: str = TESTS_KEY_LEGACY,
+    fluid_version: Any = None,
 ) -> list[dict[str, Any]]:
     """Build the dbt ``columns:`` block, attaching per-column tests.
 
@@ -496,7 +499,9 @@ def _columns_with_tests(
             col,
             _tm.merge_tests(
                 list(tests_by_column.get(name) or []),
-                _tm.constraint_tests(col, key_part=len(key) > 1 and name in key),
+                _tm.constraint_tests(
+                    col, key_part=len(key) > 1 and name in key, fluid_version=fluid_version
+                ),
             ),
         )
         if col_tests:

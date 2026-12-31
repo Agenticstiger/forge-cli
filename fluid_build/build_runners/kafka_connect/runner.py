@@ -18,10 +18,25 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Dict, FrozenSet, List, Mapping, Optional
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
+from urllib.parse import unquote
 
 from fluid_build.api.runner import (
     RunContext,
@@ -189,6 +204,12 @@ class KafkaConnectRestClient:
         r = self._client.get(f"/connectors/{name}/status")
         r.raise_for_status()
         return r.json()
+
+    def restart(self, name: str, task: Optional[int] = None) -> int:
+        """Restart a connector, or one task of it; every release of Kafka Connect has these two
+        requests. The status code: 409 while the workers rebalance."""
+        part = "" if task is None else f"/tasks/{task}"
+        return int(self._client.post(f"/connectors/{name}{part}/restart").status_code)
 
 
 # ── The connector's place in the database ──────────────────────────────
@@ -365,6 +386,85 @@ def _changes(existing: Optional[Mapping[str, Any]], config: Mapping[str, Any]) -
     return existing is not None and stored(existing.get("config") or {}) != stored(config)
 
 
+class _Health(NamedTuple):
+    """What :func:`_poll_connector_health` found. The traces are as Connect gave them: they may
+    quote a password, and only :func:`_judge` shows one."""
+
+    state: str
+    ok: bool
+    #: Of the failed tasks.
+    traces: List[str]
+    #: What had failed before forge restarted it; ``None`` when it restarted nothing.
+    before: Optional[List[str]] = None
+    #: Why forge could not restart it.
+    refused: str = ""
+
+
+class _Answer(NamedTuple):
+    """One answer of ``/status``, read."""
+
+    state: str
+    #: It names a task, and each one it names is RUNNING or FAILED.
+    settled: bool
+    #: RUNNING, and no task of it has failed.
+    healthy: bool
+    #: Of the failed tasks.
+    traces: List[str]
+    #: Of the connector itself, when that has failed.
+    own_trace: List[str]
+    #: What a restart can name: ``None`` for the connector itself, and the ids of the failed
+    #: tasks. Empty for a connector that a person paused or stopped.
+    failed_parts: List[Optional[int]]
+
+    @property
+    def terminal(self) -> bool:
+        return self.state in ("FAILED", "PAUSED") or (self.state == "RUNNING" and self.settled)
+
+
+def _read_answer(status: Mapping[str, Any]) -> _Answer:
+    connector = status.get("connector") or {}
+    state = connector.get("state", "UNKNOWN")
+    tasks = status.get("tasks") or []
+    down = [task for task in tasks if task.get("state") == "FAILED"]
+    parts: List[Optional[int]] = [None] if state == "FAILED" else []
+    if state in ("RUNNING", "FAILED"):
+        parts += [task["id"] for task in down if task.get("id") is not None]
+    return _Answer(
+        state=state,
+        settled=bool(tasks) and all(task.get("state") in ("RUNNING", "FAILED") for task in tasks),
+        healthy=state == "RUNNING" and not down,
+        traces=[task["trace"] for task in down if task.get("trace")],
+        own_trace=[connector["trace"]] if state == "FAILED" and connector.get("trace") else [],
+        failed_parts=parts,
+    )
+
+
+def _restart_failed(
+    client: "KafkaConnectRestClient",
+    name: str,
+    parts: Sequence[Optional[int]],
+    asked: Set[Optional[int]],
+) -> Tuple[bool, str]:
+    """Restart each of ``parts`` (a task id, or ``None`` for the connector) that is not in
+    ``asked`` yet, and add it there. Returns whether Connect is rebalancing, so the rest is for
+    later, and why it refused, without the body of its answer."""
+    for part in parts:
+        if part in asked:
+            continue
+        try:
+            code = client.restart(name, part)
+        except DeploymentHostError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - no answer at all
+            return False, type(exc).__name__
+        if code == 409:
+            return True, ""
+        if not 200 <= code < 300:
+            return False, f"HTTP {code}"
+        asked.add(part)
+    return False, ""
+
+
 def _poll_connector_health(
     client: "KafkaConnectRestClient",
     name: str,
@@ -372,8 +472,8 @@ def _poll_connector_health(
     timeout: float,
     interval: float,
     changed: bool = False,
-) -> "tuple[str, bool, List[str]]":
-    """Poll a connector until terminal; return (connector_state, ok, traces).
+) -> _Health:
+    """Poll a connector until terminal, and restart once what has failed.
 
     A RUNNING connector is terminal once ``/status`` names a task and each one it names is
     RUNNING or FAILED: a new connector names none for a moment. At the deadline the last answer
@@ -384,31 +484,28 @@ def _poll_connector_health(
     can report ``state=RUNNING`` while a task is ``FAILED`` (observed in the
     spike, RFC §14B; Kafka Connect does not auto-restart failed tasks), so
     checking only ``connector.state`` reports a broken sink as healthy.
-    ``traces`` carries each failed task's trace for the run record.
+
+    Connect leaves the task of a connector whose settings did not change as it is, so a run
+    after the cause was repaired would read the same failure. Where the terminal answer names a
+    FAILED connector or task, each is restarted once; then no answer is terminal for the
+    restart wait again, the deadline starts again, and only tasks that report count as healed.
+    A PAUSED or STOPPED connector is left alone: a person did that.
 
     This per-task ``/status`` check mirrors the canonical OSS healthcheck
     (devshawn/kafka-connect-healthcheck, which flags unhealthy if ANY task is
     FAILED); done inline against the existing REST client rather than adding a
     healthcheck sidecar/dependency.
     """
+    wait = min(_RESTART_SECONDS, timeout)
     deadline = time.time() + timeout
-    fresh_from = time.time() + (min(_RESTART_SECONDS, timeout) if changed else 0.0)
-    state = "UNKNOWN"
-    failed = False
-    traces: List[str] = []
+    fresh_from = time.time() + (wait if changed else 0.0)
+    answer = _read_answer({})
+    busy = restarted = False
+    before: List[str] = []
+    asked: Set[Optional[int]] = set()
     while time.time() < deadline:
         try:
-            status = client.get_status(name)
-            state = (status.get("connector", {}) or {}).get("state", "UNKNOWN")
-            tasks = status.get("tasks") or []
-            traces = [
-                t.get("trace") for t in tasks if t.get("state") == "FAILED" and t.get("trace")
-            ]
-            failed = any(t.get("state") == "FAILED" for t in tasks)
-            settled = bool(tasks) and all(t.get("state") in ("RUNNING", "FAILED") for t in tasks)
-            terminal = state in ("FAILED", "PAUSED") or (state == "RUNNING" and settled)
-            if terminal and time.time() >= fresh_from:
-                return state, state == "RUNNING" and not failed, traces
+            answer = _read_answer(client.get_status(name))
         except DeploymentHostError:
             # Not transient, and not something polling can resolve: the guard
             # refused the host this client dials. Retrying to the deadline
@@ -416,8 +513,182 @@ def _poll_connector_health(
             raise
         except Exception as exc:  # noqa: BLE001 — eventual consistency
             LOG.debug("kafka_connect.status_poll.transient name=%s err=%s", name, exc)
+            time.sleep(interval)
+            continue  # the answer before this one is not judged again
+        if answer.terminal and time.time() >= fresh_from:
+            if restarted or not answer.failed_parts:
+                was = before if asked else None
+                return _Health(answer.state, answer.healthy, answer.traces, was)
+            before = before or [*answer.own_trace, *answer.traces]
+            busy, refused = _restart_failed(client, name, answer.failed_parts, asked)
+            if refused:
+                was = before if asked else None
+                return _Health(answer.state, False, answer.traces, was, refused)
+            if not busy:
+                restarted = True
+                fresh_from = time.time() + wait
+                deadline = time.time() + timeout
         time.sleep(interval)
-    return state, state == "RUNNING" and not failed, traces
+    ok = answer.healthy and (answer.settled or not restarted)
+    refused = "HTTP 409, Kafka Connect is rebalancing" if busy and not (ok or restarted) else ""
+    return _Health(answer.state, ok, answer.traces, before if asked else None, refused)
+
+
+# ── What a run says about its connectors ───────────────────────────────
+
+
+#: A line that ends the message of a "Caused by" block: a stack frame, the count of the frames
+#: left out, or the next block.
+_END_OF_MESSAGE_RE = re.compile(r"\tat |\s*\.\.\. \d+ |\s*Suppressed:|\s*Caused by:")
+#: Java class names in front of a message. A class name alone is the message.
+_CLASS_NAMES_RE = re.compile(r"^(?:(?:[a-z_]\w*\.)+[A-Z][\w$]*: +(?=\S))+")
+_REASON_PART = 300
+
+
+def _without_dumps(text: str) -> str:
+    """``text`` with ``[...]`` for each long part in square brackets: Debezium prints its whole
+    position there, before the words that say what to do."""
+    kept, depth, start = "", 0, 0
+    for at, sign in enumerate(text):
+        if sign == "[":
+            start = start if depth else at
+            depth += 1
+        elif sign == "]" and depth:
+            depth -= 1
+            if not depth:
+                part = text[start : at + 1]
+                kept += part if len(part) <= 60 else "[...]"
+        elif not depth:
+            kept += sign
+    return kept + text[start:] if depth else kept
+
+
+def _reason(trace: str) -> str:
+    """Why, in one line: the top of ``trace`` and, in brackets, what its last "Caused by" says,
+    with the lines that belong to it (a PostgreSQL error has a "Hint:" line). An indented
+    "Caused by" belongs to a suppressed exception and is not the cause."""
+    lines = trace.splitlines()
+    top = next((line for line in lines if line.strip()), "")
+    cause: List[str] = []
+    for position in reversed(range(len(lines))):
+        if lines[position].startswith("Caused by: "):
+            cause = [lines[position][len("Caused by: ") :]]
+            for line in lines[position + 1 :]:
+                if _END_OF_MESSAGE_RE.match(line):
+                    break
+                cause.append(line)
+            break
+    said = [
+        _without_dumps(_CLASS_NAMES_RE.sub("", " ".join(part.split())))[:_REASON_PART].rstrip(".")
+        for part in (top, " ".join(cause))
+    ]
+    return f"{said[0]} ({said[1]})" if said[1] and said[1] != said[0] else said[0]
+
+
+def _kept_trace(trace: str) -> str:
+    """What the run record keeps of a trace: its start, and the last "Caused by" block when that
+    one reaches past it."""
+    start = trace.rfind("\nCaused by: ") + 1
+    block = trace[start : start + 500] if start else ""
+    return f"{trace[:1000]}\n{block}" if start + len(block) > 1000 and block else trace[:1000]
+
+
+#: The end of a connector setting that holds an address: of it only the password is secret.
+_ADDRESS_KEY_ENDS = ("url", "uri", "string", "dsn", "endpoint", "servers", "address")
+
+#: The password inside an address: after the user name, or as a parameter.
+_PASSWORD_IN_ADDRESS_RE = (
+    re.compile(r"://[^/?#\s:@]*:([^/?#\s]+)@"),
+    re.compile(r"(?i)[?&;](?:password|pwd|secret|token|sig)=([^&;\s]+)"),
+)
+
+
+def _connector_secrets(configs: Sequence[Mapping[str, Any]]) -> List[str]:
+    """The credentials of the connector configs, for a trace that quotes one with nothing around
+    it to say so. Of an address only its password is one, so that the host stays readable; an
+    ``env:`` or ``${...}`` reference is none."""
+    from fluid_build.observability.secret_redactor import collect_secret_values
+
+    found: List[str] = []
+    for config in configs:
+        for key, value in config.items():
+            if not isinstance(value, str) or value.startswith(("env:", "${")):
+                continue
+            # Connect's keys are dotted; the redactor reads words joined by "_".
+            words = str(key).replace(".", "_").replace("-", "_").lower()
+            if "://" in value:
+                for pattern in _PASSWORD_IN_ADDRESS_RE:
+                    for password in pattern.findall(value):
+                        found.extend({password, unquote(password)})
+                if words.endswith(_ADDRESS_KEY_ENDS):
+                    continue
+            found.extend(collect_secret_values({words: value}))
+    return found
+
+
+class _Verdict(NamedTuple):
+    """What a run says about its connectors, with no password in any part."""
+
+    ok: bool
+    error: Optional[str]
+    #: For the run record.
+    failed_task_traces: List[str]
+    restarted: List[Dict[str, str]]
+
+
+def _judge(
+    engine: str,
+    outcomes: Sequence[Tuple[str, _Health]],
+    configs: Sequence[Mapping[str, Any]],
+) -> _Verdict:
+    """The verdict over ``outcomes`` (connector name and its health), for both engines. A run
+    that ends well after a restart warns, because what failed once can fail again."""
+    from fluid_build.observability.secret_redactor import redact_secret_text
+
+    secrets = _connector_secrets(configs)
+
+    def masked(traces: Sequence[str]) -> List[str]:
+        return [redact_secret_text(str(t), extra_secrets=secrets) for t in traces]
+
+    ok = all(health.ok for _, health in outcomes)
+    kept: List[str] = []
+    restarted: List[Dict[str, str]] = []
+    wrong: List[str] = []
+    advice = ""
+    for name, health in outcomes:
+        traces = masked(health.traces)
+        kept.extend(_kept_trace(trace) for trace in traces)
+        if health.before is not None:
+            before = masked(health.before)
+            why = _reason(before[0]) if before else "no trace from Kafka Connect"
+            restarted.append({"connector": name, "reason": why})
+            if ok:
+                _say_restarted(f"{engine}: connector {name!r} had failed: {why.rstrip('.')}.")
+        if health.ok:
+            continue
+        if traces:
+            wrong.append(f"a task of connector {name!r} FAILED: {_reason(traces[0]).rstrip('.')}")
+            advice = (
+                advice or ". Repair the cause and run `fluid apply` again: it restarts the task."
+            )
+        else:
+            wrong.append(
+                f"connector {name!r} is not running (state {health.state}); "
+                f"see GET /connectors/{name}/status"
+            )
+        if health.refused:
+            wrong.append(f"forge could not restart it ({health.refused})")
+            advice = ". Repair the cause, restart it in Kafka Connect and run `fluid apply` again."
+    error = f"{engine}: {'. '.join(wrong)}{advice}" if wrong else None
+    return _Verdict(ok, error, kept, restarted)
+
+
+def _say_restarted(had: str) -> None:
+    """Printed, not logged: a runner's log line is lost with ``--log-level ERROR``. On stderr,
+    so that what the command writes to stdout stays as it is."""
+    from fluid_build._console import shown_error
+
+    sys.stderr.write(f"\n⚠️  {shown_error(had)} forge restarted it and it runs.\n")
 
 
 def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
@@ -677,7 +948,7 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         # the connector reports a terminal state or the timeout lapses.
         status_timeout = float(kc_props.get("status_timeout_seconds") or 15.0)
         poll_interval = float(kc_props.get("poll_interval_seconds") or 0.5)
-        connector_state, ok, traces = _poll_connector_health(
+        source = _poll_connector_health(
             client,
             connector_name,
             timeout=status_timeout,
@@ -687,19 +958,20 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
         # The Iceberg SINK connector is where catalog/credential errors surface —
         # poll it too. A source RUNNING + sink task FAILED was reported as success
         # before this (spike §14B).
+        outcomes = [(connector_name, source)]
         sink_state: Optional[str] = None
         if sink_name:
-            sink_state, sink_ok, sink_traces = _poll_connector_health(
+            sink = _poll_connector_health(
                 client,
                 sink_name,
                 timeout=status_timeout,
                 interval=poll_interval,
                 changed=sink_changed,
             )
-            ok = ok and sink_ok
-            traces = traces + sink_traces
-        # Truncate each captured failure trace so the run record stays bounded.
-        failed_task_traces = [str(t)[:1000] for t in traces if t]
+            outcomes.append((sink_name, sink))
+            sink_state = sink.state
+        verdict = _judge("kafka-connect", outcomes, [base_config, sink_config or {}])
+        ok = verdict.ok
 
         stream_results = [
             StreamResult(
@@ -720,15 +992,17 @@ def _execute(ctx: RunContext, runner: KafkaConnectRunner) -> RunResult:
             records_total=0,
             bytes_total=0,
             dlq_records=0,
+            error=verdict.error,
             facets={
                 "engine": "kafka-connect",
                 "duration_seconds": time.time() - t_start,
                 "connector_name": connector_name,
                 "connector_class": connector_class,
                 "sink_connector_name": sink_name,
-                "connector_state": connector_state,
+                "connector_state": source.state,
                 "sink_connector_state": sink_state,
-                "failed_task_traces": failed_task_traces,
+                "failed_task_traces": verdict.failed_task_traces,
+                "restarted": verdict.restarted,
                 "late_arrival_enabled": bool(late_arrival_policy.get("enabled")),
                 "late_arrival_budget_seconds": late_arrival_policy.get("allowed_lateness_seconds"),
                 "late_arrival_side_output_table": late_arrival_policy.get("side_output_table"),

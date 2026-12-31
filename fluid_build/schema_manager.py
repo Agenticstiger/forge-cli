@@ -803,6 +803,8 @@ class ValidationResult:
     #: Per message of FLUID 0.8 (``fluid_build._spec_results``): the rule of consistency an
     #: error breaks, or the id of a note that is advice.
     spec_ids: Dict[str, str] = field(default_factory=dict)
+    #: FLUID 0.8 accepts the contract, so what fails it is a check of this package's own.
+    valid_fluid: bool = False
 
     def _tag(
         self, message: str, event: Optional[str], pointer: Optional[str], fix: Optional[str]
@@ -856,6 +858,12 @@ class ValidationResult:
             summary = f"✅ Valid {self.subject} (schema v{self.schema_version})"
             if self.warnings:
                 summary += f"\n⚠️  {len(self.warnings)} warning(s)"
+        elif self.valid_fluid:
+            # Never "Valid FLUID contract": that is what a passed run prints.
+            summary = (
+                f"❌ This data-product-forge cannot run the contract ({len(self.errors)} "
+                f"error(s)). It is valid FLUID {self.schema_version}."
+            )
         else:
             only_rules = self.errors and all(error in self.spec_ids for error in self.errors)
             what = "Not consistent" if only_rules else "Invalid"
@@ -1383,7 +1391,8 @@ class FluidSchemaManager:
             valid = self._validate_managed_streaming(contract, result) if schema_valid else True
             # From 0.8 on, FLUID has five rules of consistency, the two id rules among them.
             if schema_valid and _spec_results.has_rules(contract):
-                valid = _spec_results.add_consistency(result, contract) and valid
+                result.valid_fluid = _spec_results.add_consistency(result, contract)
+                valid = result.valid_fluid and valid
             else:
                 # Read apart from the schema's verdict: it looks at the ids only and skips
                 # every other shape, so a contract with this and another problem reports both.

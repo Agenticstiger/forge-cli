@@ -342,10 +342,13 @@ Drop any one and the others still defend.
    `deniedUseCases`
 4. **Respect token limits** — honour `maxTokensPerRequest` and `maxTokensPerDay`
    (declarative-only today; runtime enforcement is P2)
-5. **Respect storage rules** — if `canStore: false`, do not persist any data
-   beyond the session (advisory; the gateway surfaces this in `describe`)
-6. **Respect retention** — if `retentionPolicy.requireDeletion: true`, delete
-   data after `maxRetentionDays` (declarative-only)
+5. **Respect storage rules** — unless the block says `canStore: true`, do not
+   persist any data beyond the session (advisory). A block that leaves a word
+   out gets the schema's default: `canStore` and `canReason` no,
+   `retentionPolicy.requireDeletion` yes. The `describe` tool sends the three
+   answers as `agentPolicyHints`, each marked `contract` or `FLUID default`
+6. **Respect retention** — unless `retentionPolicy.requireDeletion` is `false`,
+   delete data after `maxRetentionDays` (declarative-only)
 7. **Log access** if `auditRequired: true` — the gateway already writes a
    `data_access` audit event on every decision regardless
 

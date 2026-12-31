@@ -591,6 +591,25 @@
         }
       },
       "$comment": "On every other binding, topic is a member like any other.",
+      "allOf": [
+        {
+          "properties": {
+            "platform": {
+              "not": {
+                "enum": [
+                  "athena",
+                  "composer",
+                  "glue",
+                  "mwaa",
+                  "redshift"
+                ]
+              },
+              "title": "service-as-platform",
+              "description": "This is a service of a cloud provider. The platform of a binding is the provider: aws for athena, glue, mwaa and redshift, and gcp for composer."
+            }
+          }
+        }
+      ],
       "if": {
         "required": [
           "platform",
@@ -1250,6 +1269,11 @@
       "title": "secret-variable-name",
       "description": "The name of this variable does not begin with FLUID_PII_. The environment also holds other secrets, and a contract could name one of them. So a tool can refuse this name."
     },
+    "ownedByPlatform": {
+      "const": "shared",
+      "title": "container-of-the-platform",
+      "description": "A product does not create a container of this kind, because the platform owns it. Write shared."
+    },
     "packaging": {
       "type": "object",
       "properties": {
@@ -1272,6 +1296,14 @@
             ],
             "title": "unknown-name",
             "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          },
+          "properties": {
+            "cluster": {
+              "$ref": "#/$defs/ownedByPlatform"
+            },
+            "mwaaEnvironment": {
+              "$ref": "#/$defs/ownedByPlatform"
+            }
           }
         }
       }

@@ -41,6 +41,12 @@ from typing import (
 )
 
 from fluid_build.policy._common import iter_exposes, mapping_at
+from fluid_build.policy.agent_policy import (
+    agent_policy_block,
+    default_said,
+    may_reason,
+    may_store,
+)
 from fluid_build.policy.sovereignty import (
     DEFAULT_CROSS_BORDER_TRANSFER,
     DEFAULT_DATA_RESIDENCY,
@@ -124,9 +130,12 @@ class _Agents(NamedTuple):
 MODELS = _Agents("allowedModels", "deniedModels", "model", deny_asks=True)
 USE_CASES = _Agents("allowedUseCases", "deniedUseCases", "use case", deny_asks=False)
 
-#: Permissions a policy takes away by saying ``false``. One that says nothing gives them, as
-#: ``policy/agent_policy.py`` and, for ``canStore``, the MCP gateway read it.
-_PERMISSIONS = {"canReason": "reason over the data", "canStore": "store the data"}
+#: Permissions an ``agentPolicy`` block gives only by saying ``true``: one it leaves out counts
+#: as FLUID's default, no (``policy/agent_policy.py``). An expose without the block gives both.
+_PERMISSIONS = {
+    "canReason": ("reason over the data", may_reason),
+    "canStore": ("store the data", may_store),
+}
 
 #: Limits the gateway refuses a call by. One that is absent, or not a number above zero, is none.
 _LIMITS = {
@@ -200,13 +209,19 @@ def _lists_moved(
 
 
 def _permissions_moved(
-    before: Mapping[str, Any], after: Mapping[str, Any], path: str, expose_id: str
+    before: Optional[Mapping[str, Any]],
+    after: Optional[Mapping[str, Any]],
+    path: str,
+    expose_id: str,
 ) -> List[Change]:
-    """A permission written out or left out, with the same effect, is not in the result."""
+    """A permission written out or left out, with the same effect, is not in the result.
+    ``None`` is an expose without the block."""
     changes: List[Change] = []
-    for key, what in _PERMISSIONS.items():
-        had, has = before.get(key) is not False, after.get(key) is not False
+    for key, (what, may) in _PERMISSIONS.items():
+        had, has = (block is None or may(block) for block in (before, after))
         if had != has:
+            # Say that nobody wrote ``false``, where the default is what takes it away.
+            default = None if has or after is None else default_said(after, key)
             changes.append(
                 Change(
                     path=f"{path}.{key}",
@@ -214,10 +229,10 @@ def _permissions_moved(
                     severity=SEV_BREAKING if had else SEV_NON_BREAKING,
                     description=(
                         f"AI systems may {'no longer' if had else 'now'} {what} of expose "
-                        f"'{expose_id}'"
+                        f"'{expose_id}'" + (f" ({default})" if default else "")
                     ),
-                    before=before.get(key),
-                    after=after.get(key),
+                    before=(before or {}).get(key),
+                    after=(after or {}).get(key),
                 )
             )
     return changes
@@ -257,7 +272,7 @@ def diff_agent_policy(
     """What AI systems may do with one expose: ``policy.agentPolicy``."""
     before, after = (mapping_at(expose, "policy", "agentPolicy") for expose in (base, new))
     path = f"exposes[{idx}].policy.agentPolicy"
-    single = _permissions_moved(before, after, path, expose_id)
+    single = _permissions_moved(agent_policy_block(base), agent_policy_block(new), path, expose_id)
     single += _limits_moved(before, after, path, expose_id)
     audited = _audit_changed(base, new)
     if audited is not None:

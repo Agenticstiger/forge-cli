@@ -26,6 +26,8 @@ import re
 from typing import Any, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._errors import FluidUserError, doc_url
+from fluid_build._schema_versions import from_08_on
+from fluid_build.util.quality_rule_readers import allowed_by_column
 
 #: A quote, a backslash, ``${``, a control character or one of dbt-glue's control words.
 _UNSAFE = re.compile(
@@ -125,12 +127,17 @@ def _sites(
             where = f"exposes[{i}].contract.dq.rules[{k}]"
             yield f"{where}.selector", rule.get("selector")
             values = list(tm.valid_values(rule))
-            if not values and tm.rule_type(rule) == "valid_values":
+            of_0_8 = from_08_on((contract or {}).get("fluidVersion"))
+            if (of_0_8 or not values) and tm.rule_type(rule) == "valid_values":
                 # The values the rule takes from its columns are written too.
                 selector = str(rule.get("selector") or "")
                 for name in filter(None, (part.strip() for part in selector.split(","))):
                     columns = schema if isinstance(schema, list) else []
-                    values += tm.allowed_values(rule, columns, name) or []
+                    if of_0_8:  # any of its lists may be the one that is written
+                        for listed in allowed_by_column(columns, name).lists:
+                            values += listed
+                    else:
+                        values += tm.allowed_values(rule, columns, name) or []
             for value in values:
                 yield f"{where} valid values", str(value)
     properties = build.get("properties") if isinstance(build, Mapping) else None

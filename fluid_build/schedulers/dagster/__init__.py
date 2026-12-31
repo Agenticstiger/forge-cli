@@ -20,6 +20,7 @@ from fluid_build.providers.common.codegen_utils import (
     task_edges,
 )
 from fluid_build.providers.common.schedule_operations import DAGSTER_OPERATIONS
+from fluid_build.schedulers._approval import refuse_unapproved
 from fluid_build.schedulers._codegen import checked_contract, intended_section, need, task_id
 from fluid_build.schedulers._schedule_rule import schedule_refusals
 from fluid_build.schedulers.base import (
@@ -84,6 +85,7 @@ def render_job(
     this engine has no code for, by name; ``allow_unmapped`` in ``provider_config`` renders those
     as tasks that only log, with a WARNING.
     """
+    refuse_unapproved(contract)
     config = dict(provider_config or {})
     allow = bool(config.pop("allow_unmapped", False))
     cloud, contract = checked_contract(_TASK_RULE, contract, provider, allow=allow)

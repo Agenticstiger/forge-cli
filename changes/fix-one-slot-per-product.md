@@ -7,14 +7,14 @@
   product got its first copy and then no change, while `fluid apply` ended with 0 and the
   connector said RUNNING. On MySQL every `debezium` connector had the server id 184054, and
   two readers with one id throw each other out. A new connector now gets its own slot,
-  `fluid_<product id>_<build id>`, or its own server id. A connector that exists keeps what
-  it has. `slot_name`, `publication_name` and `server_id` in `source.connection` are used
-  with both engines.
+  `fluid_<product id>_<build id>_` and eight characters, or its own server id. A connector
+  that exists keeps what it has. `slot_name`, `publication_name` and `server_id` in
+  `source.connection` are used with both engines.
 - **A `debezium` connector with a failed task is a failed run.** Kafka Connect says RUNNING
   for a connector whose task has stopped, and `fluid apply` ended with 0. Both engines now
-  wait for the tasks to report, and `debezium` ends with 1 and the first line of the task's
-  error. Where the run changed a connector, they first give Kafka Connect 10 seconds to
-  restart its tasks, because it shows the earlier ones until then.
+  wait for the tasks to report, and `debezium` ends with 1 and says why the task failed.
+  Where the run changed a connector, they first give Kafka Connect 10 seconds to restart its
+  tasks, because it shows the earlier ones until then.
 - **`fluid validate` refuses two builds that would read one replication slot of one
   database.**
 
@@ -32,6 +32,9 @@
 - **Breaking: a contract in which two builds name one replication slot of one database is
   refused by `fluid validate`, `plan` and `apply`.** Give one of them another
   `source.connection.slot_name`.
+- The same contract applied to two Kafka Connect clusters that read one database needs
+  another `source.connection.slot_name` for one of them, because Forge sees only the cluster
+  it talks to.
 - Each new connector takes a replication slot of its own. Check that `max_replication_slots`
   and `max_wal_senders` of the PostgreSQL server leave room for them.
 - If a `kafka-connect` build has `source.connection.slot_name` or `publication_name`, it is

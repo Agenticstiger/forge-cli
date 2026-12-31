@@ -774,6 +774,12 @@ def run(args, logger: logging.Logger) -> int:
         else:
             _display_plan_simple(plan, logger, output_path=args.out)
 
+        # A build that names nothing to run is valid and in the plan, and nothing runs for it.
+        from fluid_build._open_names import builds_that_run_nothing
+
+        for idle in builds_that_run_nothing(contract):
+            cprint_literal(idle.note)
+
         # A Spark build's EMR on EC2 cluster where Spot can take its driver or application
         # master: warned, never refused, and not in plan.json (the cluster is its owner's).
         from fluid_build.cli._spark_apply import plan_posture
@@ -1382,6 +1388,16 @@ def _gate_contract_for_plan_or_apply(
 
     if served_only:
         return  # what follows is about what a build or a provider would make of the contract
+
+    # A task that asks for an approval, where something is declared to start by itself: what
+    # plan and apply would create starts it without one.
+    if command in ("plan", "apply", "generate iac"):
+        from ..schedulers._approval import ApprovalNotWaitedError, refuse_unapproved_schedule
+
+        try:
+            refuse_unapproved_schedule(contract)
+        except ApprovalNotWaitedError as exc:
+            raise CLIError(1, "task_approval_not_waited", context={"error": str(exc)}) from exc
 
     # Gate 4 - a data profile the providers would plan as a table: every planner and emitter
     # reads a binding by its platform and format, never by the expose's kind, so this is the

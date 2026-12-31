@@ -217,6 +217,48 @@ def text_of(space: genie.Space) -> str:
     return "".join(space.serialized["instructions"]["text_instructions"][0]["content"])
 
 
+# ---------------------------------------------------------------------- what the policy leaves out
+
+_STORE = "AI systems may not cache or store this data"
+_REASON = "Answer by direct retrieval, without multi-step reasoning over this data"
+
+
+def _policy_text(agent_policy: Any) -> str:
+    doc = site_contract()
+    policy = doc["exposes"][0]["policy"]
+    if agent_policy is None:
+        del policy["agentPolicy"]
+    else:
+        policy["agentPolicy"] = agent_policy
+    return text_of(space_of(doc))
+
+
+def test_a_block_that_says_nothing_tells_the_space_not_to_store_and_not_to_reason() -> None:
+    text = _policy_text({})
+
+    assert (
+        f"{_STORE} (agentPolicy does not say canStore, so FLUID's default counts: no)." in text
+    ), text
+    assert (
+        f"{_REASON} (agentPolicy does not say canReason, so FLUID's default counts: no)." in text
+    ), text
+
+
+def test_a_written_false_is_named_as_written() -> None:
+    text = _policy_text({"canStore": False, "canReason": False})
+
+    assert f"{_STORE} (agentPolicy canStore: false)." in text
+    assert f"{_REASON} (agentPolicy canReason: false)." in text
+    assert "FLUID's default" not in text
+
+
+@pytest.mark.parametrize("agent_policy", [None, {"canStore": True, "canReason": True}])
+def test_nothing_is_taken_away_without_a_block_or_where_the_words_allow(agent_policy) -> None:
+    text = _policy_text(agent_policy)
+
+    assert _STORE not in text and _REASON not in text
+
+
 # ---------------------------------------------------------------------- what the space holds
 
 

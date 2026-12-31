@@ -427,3 +427,90 @@ def test_a_registry_import_is_not_written_as_a_version_without_the_registry(
     _fluid(capfd, *argv, "--force")
 
     assert _written()["fluidVersion"] == "0.7.7"
+
+
+# ── ``fluid odcs import``: the version is kept only when it can say as much ────
+
+
+def _odcs_with_a_column_rule(root: Path, fluid_version: str) -> List[str]:
+    argv = _odcs(root)
+    document = yaml.safe_load((root / "loans.odcs.yaml").read_text(encoding="utf-8"))
+    rule = {"type": "library", "metric": "nullValues", "mustBe": 0}
+    document["schema"][0]["properties"].append(
+        {"name": "st", "logicalType": "string", "quality": [rule]}
+    )
+    (root / "loans.odcs.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
+    assert main(argv) == 0
+    contract = _written()
+    contract["fluidVersion"] = fluid_version
+    Path("out.fluid.yaml").write_text(yaml.safe_dump(contract, sort_keys=False), "utf-8")
+    return argv
+
+
+def _column_rules() -> List[Any]:
+    return [c.get("quality") for c in _written()["exposes"][0]["contract"]["schema"]]
+
+
+@pytest.mark.parametrize("held", ["0.7.1", "0.7.3", "0.7.4", "0.7.5"])
+def test_an_odcs_import_over_an_older_contract_loses_no_column_rule(
+    held: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    _default(monkeypatch, "0.7.6")
+    argv = _odcs_with_a_column_rule(tmp_path, held)
+
+    code, said = _fluid(capfd, *argv, "--force")
+
+    assert code == 0, said
+    assert _written()["fluidVersion"] == "0.7.6"
+    assert _column_rules()[1], "the rule of column st is gone"
+    assert f"out.fluid.yaml names {held}, which has no place for" in said
+    assert "written for 0.7.6" in said and "Kept fluidVersion" not in said
+    if held >= "0.7.3":
+        assert "no place for column quality rules: written for 0.7.6" in said
+
+
+@pytest.mark.parametrize("held, now", [("0.7.6", "0.7.6"), ("0.7.7", "0.7.6"), ("0.7.6", "0.7.7")])
+def test_an_odcs_import_keeps_a_version_that_holds_the_column_rule(
+    held: str,
+    now: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture,
+) -> None:
+    _default(monkeypatch, held)
+    argv = _odcs_with_a_column_rule(tmp_path, held)
+    assert _fluid(capfd, *argv, "--force")[0] == 0
+    before = Path("out.fluid.yaml").read_bytes()
+    _default(monkeypatch, now)
+
+    code, said = _fluid(capfd, *argv)
+
+    assert code == 0 and "Unchanged" in said, said
+    assert Path("out.fluid.yaml").read_bytes() == before
+    assert _written()["fluidVersion"] == held and _column_rules()[1]
+    assert "no place for" not in said
+
+
+def test_an_odcs_document_that_records_its_version_wins_over_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    _default(monkeypatch, "0.7.6")
+    argv = _odcs_with_a_column_rule(tmp_path, "0.7.6")
+    assert _fluid(capfd, *argv, "--force")[0] == 0
+    authored = _written()
+    del authored["extensions"]  # a contract a person wrote: its export records its version
+    Path("out.fluid.yaml").write_text(yaml.safe_dump(authored, sort_keys=False), "utf-8")
+    export = ["generate", "standard", "out.fluid.yaml", "--format", "odcs", "--out", "back.yaml"]
+    assert main(export) == 0
+    document = yaml.safe_load(Path("back.yaml").read_text(encoding="utf-8"))
+    assert "0.7.6" in yaml.safe_dump(document), "the export records its version"
+    older = _written()
+    older["fluidVersion"] = "0.7.5"
+    Path("out.fluid.yaml").write_text(yaml.safe_dump(older, sort_keys=False), "utf-8")
+
+    argv = ["odcs", "import", "back.yaml", "--output", "out.fluid.yaml", "--force"]
+    code, said = _fluid(capfd, *argv)
+
+    assert code == 0, said
+    assert _written()["fluidVersion"] == "0.7.6"
+    assert "Kept fluidVersion" not in said and "no place for" not in said

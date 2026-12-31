@@ -742,6 +742,29 @@ def landed_exposes(ctx: Any, engine: Optional[str] = None) -> List[Dict[str, Any
     return [e for e in exposes if e.get("kind") != "data_profile"][:1]
 
 
+def _say_not_compared(ctx: Any, runner: Any, contract_block: Mapping[str, Any]) -> None:
+    """Say that nobody holds this run to the declared columns, where the contract asks for a
+    stop: a rule that is not kept must not look like one that is."""
+    policy = contract_block.get("schemaPolicy")
+    asked = [f"schemaPolicy: {policy}"] if policy in ("strict", "discover_and_freeze") else []
+    overrides = contract_block.get("evolutionOverrides")
+    if isinstance(overrides, Mapping):
+        asked += [
+            f"evolutionOverrides.{event}: fail"
+            for event in ("onAddedColumn", "onRemovedColumn", "onTypeChange")
+            if overrides.get(event) == "fail"
+        ]
+    if asked:
+        LOG.warning(
+            "schema_policy_not_checked build=%s engine=%s: %s is not checked. This engine names "
+            "the columns of its source only while it loads, so a new, missing or changed column "
+            "does not stop the run. Only a DuckDB build compares them before it writes.",
+            getattr(ctx, "build_id", None),
+            str(getattr(runner, "name", "")).replace("_", "-") or "-",
+            ", ".join(asked),
+        )
+
+
 def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     """Apply the schema-evolution decision matrix to ``ctx``'s stream.
 
@@ -754,8 +777,9 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
 
     Best-effort: when the contract has no baseline schema or the runner's
     fingerprint method raises (typical for runners that don't yet
-    implement deep schema introspection), this function silently
-    no-ops. The runner falls through to its normal execution path.
+    implement deep schema introspection), this function no-ops, and says
+    so where the contract asks for a stop (:func:`_say_not_compared`). The
+    runner falls through to its normal execution path.
 
     Called at the top of each runner's ``_execute`` so the user gets
     a structured error before any side-effecting writes. All 6
@@ -819,6 +843,7 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
         # Runner doesn't support fingerprinting yet (e.g. some engines
         # only know the upstream schema after the connector is created).
         # Skip the check rather than blocking the run.
+        _say_not_compared(ctx, runner, contract_block)
         return
     except Exception as exc:  # noqa: BLE001 - the run itself reports a source it cannot read
         # The type alone: the message can quote a connection string.
@@ -838,10 +863,10 @@ def enforce_schema_policy_or_raise(ctx: Any, runner: Any) -> None:
     # against the contract's real columns produces spurious added/removed
     # decisions. The runner declares a placeholder by setting
     # SchemaFingerprint.is_placeholder=True (or using
-    # SchemaFingerprint.placeholder(...)). Skip the gate in that case — drift
-    # gets detected at run-time by the engine itself once it actually reads
-    # the source.
+    # SchemaFingerprint.placeholder(...)). Skip the gate in that case: the
+    # engine takes a changed column as it comes.
     if getattr(current_fp, "is_placeholder", False):
+        _say_not_compared(ctx, runner, contract_block)
         return
 
     plan = resolve_decisions(

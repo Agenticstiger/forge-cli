@@ -531,7 +531,9 @@ def _schema_object(
     provider = _expose_provider(expose)
     dialect = _rule_dialect(expose)
     properties = [
-        _field_to_property(fld, provider, include_quality, dialect, version)
+        _field_to_property(
+            fld, provider, include_quality, dialect, version, fluid.get("fluidVersion")
+        )
         for fld in columns
         if isinstance(fld, Mapping)
     ]
@@ -732,6 +734,7 @@ def _field_to_property(
     include_quality: bool = True,
     dialect: Optional[str] = None,
     version: str = DEFAULT_VERSION,
+    fluid_version: Any = None,
 ) -> Dict[str, Any]:
     prop: Dict[str, Any] = {
         "name": fld.get("name", "unknown"),
@@ -812,7 +815,7 @@ def _field_to_property(
     if include_quality:
         from . import quality as quality_mapper  # local import to avoid cycle
 
-        qchecks = quality_mapper.to_odcs_property(fld, dialect)
+        qchecks = quality_mapper.to_odcs_property(fld, dialect, fluid_version)
         if qchecks:
             prop["quality"] = qchecks
 
@@ -847,7 +850,7 @@ def _field_to_property(
     elif fld.get("tags") and any(t in ("primary-key", "primaryKey") for t in fld["tags"]):
         prop["primaryKey"] = True
 
-    _add_canonical_type(prop, fld, provider, include_quality, version)
+    _add_canonical_type(prop, fld, provider, include_quality, version, fluid_version)
     return prop
 
 
@@ -905,6 +908,7 @@ def _add_canonical_type(
     provider: Optional[str],
     include_quality: bool,
     version: str = DEFAULT_VERSION,
+    fluid_version: Any = None,
 ) -> None:
     """Add the native ODCS tree and the canonical FLUID type of a nested column.
 
@@ -918,12 +922,18 @@ def _add_canonical_type(
     dtype = parse_type(fld, path=str(fld.get("name")))
     if dtype.kind == "struct":
         prop["properties"] = [
-            _field_to_property(child, provider, include_quality, version=version)
+            _field_to_property(
+                child, provider, include_quality, version=version, fluid_version=fluid_version
+            )
             for child in fld["fields"]
         ]
     elif dtype.kind == "array":
         prop["items"] = _field_to_property(
-            {"name": "element", **fld["element"]}, provider, include_quality, version=version
+            {"name": "element", **fld["element"]},
+            provider,
+            include_quality,
+            version=version,
+            fluid_version=fluid_version,
         )
     _apply_nested_lineage(prop, get_field_passthrough(fld).get("nested_lineage"))
     # ODCS has native object/array trees, but no typed-map/key nullability

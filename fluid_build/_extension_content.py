@@ -6,9 +6,9 @@
 From FLUID 0.8.0 ``extensions`` stands at the contract, an expose, its binding, a column, a
 build, a consumed input, a consumer, an environment and an environment's expose. What it says is
 written by and for a tool this data-product-forge may not know, so an export, a catalog entry,
-the page of a plan and the record beside a table leave it out. What carries the contract as written keeps it: the
-plan, the bundle and what ``fluid publish`` sends to the Command Center. A contract before
-0.8.0 is never changed.
+the page of a plan, the record beside a table and what the MCP gateway hands a model leave it
+out. What carries the contract as written keeps it: the plan, the bundle and what ``fluid
+publish`` sends to the Command Center. A contract before 0.8.0 is never changed.
 """
 
 from __future__ import annotations
@@ -56,6 +56,14 @@ def leave_out_extensions(contract: Any, where: str, *, once: bool = False) -> An
         else:
             LOG.warning("%s", line)
     return kept
+
+
+def expose_without_extensions(contract: Any, expose: Any) -> Any:
+    """``expose``, one of ``contract``'s, without the content of its extensions, its binding's
+    and its columns'. ``expose`` itself when there is nothing to leave out."""
+    if not reads_open_names(contract):
+        return expose
+    return _expose(expose, "the expose", [])
 
 
 def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:

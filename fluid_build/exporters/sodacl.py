@@ -443,34 +443,39 @@ def _convert_read_rule(
     selector = str(rule.get("selector") or "").strip()
     if rule_type == "anomaly_detection" and selector == "*" and reading.limit is None:
         return [], "it states no threshold, so there is nothing to compare the rows with"
-    if rule_type in _VALIDITY:
-        from fluid_build.providers.quality_engine import rule_columns
+    if rule_type not in _VALIDITY:
+        return _convert_dq_rule({**rule, "operator": reading.operator}, rule_type, columns)
 
-        for column in rule_columns(selector):
-            # The reason for one column of a list, in the words of this version.
-            of_column = reading_of({**rule, "selector": column}, columns, fluid_version)
-            if of_column is not None and of_column.not_checked is not None:
-                reason, fix = of_column.not_checked
-                return [], f"column {column!r}: the rule {reason}. {fix}"
-    if rule_type not in _VALIDITY or reading.share is None:
-        checked = {**rule, "operator": reading.operator}
-        if rule_type in _VALIDITY:
-            checked.pop("threshold", None)
-        return _convert_dq_rule(checked, rule_type, columns)
+    from fluid_build.providers.quality_engine import rule_columns, whole_domain
 
-    from fluid_build.providers.quality_engine import rule_columns
-
-    operator, share = reading.share
-    if operator not in (">=", ">") or (operator == ">" and share >= 1.0):
-        return [], f"SodaCL has no check of a share of allowed values that is {operator} {share:g}"
+    bound = None
+    if reading.share is not None:
+        operator, share = reading.share
+        if operator not in (">=", ">") or (operator == ">" and share >= 1.0):
+            return (
+                [],
+                f"SodaCL has no check of a share of allowed values that is {operator} {share:g}",
+            )
+        bound = _num(_invalid_bound(share))
     checks: list[Any] = []
     for column in rule_columns(selector):
-        every_value = {k: v for k, v in rule.items() if k not in ("threshold", "operator")}
-        emitted, reason = _convert_dq_rule({**every_value, "selector": column}, rule_type, columns)
-        if not emitted:
+        # The reason for one column of a list, in the words of this version.
+        of_column = reading_of({**rule, "selector": column}, columns, fluid_version)
+        if of_column is not None and of_column.not_checked is not None:
+            reason, fix = of_column.not_checked
+            return [], f"column {column!r}: the rule {reason}. {fix}"
+        domain = whole_domain(columns, column)
+        if domain is None:
+            return [], f"column {column!r}: SodaCL cannot say all that the column allows"
+        if not _SAFE_COLUMN.fullmatch(column):
+            return [], f"selector {column!r} is not a plain SQL identifier"
+        config, reason = _validity_config(domain)
+        if not config:
             return [], reason
-        ((_, config),) = emitted[0].items()
-        checks.append({f"invalid_percent({column}) <= {_num(_invalid_bound(share))}": config})
+        name = f"invalid_count({column}) = 0"
+        if bound is not None:
+            name = f"invalid_percent({column}) <= {bound}"
+        checks.append({name: config})
     return checks, ""
 
 
@@ -606,24 +611,9 @@ def _valid_values_checks(
     from fluid_build.providers.quality_engine import valid_values_share, value_domain
 
     domain = value_domain(dict(rule), columns, selector)
-    config: dict[str, Any] = {}
-    if domain.values:
-        config["valid values"] = list(domain.values)
-    if domain.pattern:
-        config["valid regex"] = domain.pattern
-    for op, bound in domain.bounds:
-        if op not in (">=", "<="):
-            return [], (
-                f"range bound {op} {bound:g} has no SodaCL equivalent (valid min and "
-                "valid max are inclusive)"
-            )
-        config["valid min" if op == ">=" else "valid max"] = _num_value(bound)
-    if domain.reference is not None:
-        product, column = domain.reference
-        return [], (
-            f"the column references {product}.{column}, another product's table, "
-            "which SodaCL cannot look up"
-        )
+    config, reason = _validity_config(domain)
+    if reason:
+        return [], reason
     if not config:
         return [], (
             "valid_values rule declares no allowed values — declare them in "
@@ -635,6 +625,30 @@ def _valid_values_checks(
         return [{f"invalid_count({selector}) = 0": config}], ""
     bound = _num(_invalid_bound(share[1]))
     return [{f"invalid_percent({selector}) <= {bound}": config}], ""
+
+
+def _validity_config(domain: Any) -> tuple[dict[str, Any], str]:
+    """``domain`` (``quality_engine.ValueDomain``) as Soda's validity configuration, or why
+    Soda cannot say it."""
+    config: dict[str, Any] = {}
+    if domain.values:
+        config["valid values"] = list(domain.values)
+    if domain.pattern:
+        config["valid regex"] = domain.pattern
+    for op, bound in domain.bounds:
+        if op not in (">=", "<="):
+            return {}, (
+                f"range bound {op} {bound:g} has no SodaCL equivalent (valid min and "
+                "valid max are inclusive)"
+            )
+        config["valid min" if op == ">=" else "valid max"] = _num_value(bound)
+    if domain.reference is not None:
+        product, column = domain.reference
+        return {}, (
+            f"the column references {product}.{column}, another product's table, "
+            "which SodaCL cannot look up"
+        )
+    return config, ""
 
 
 def _invalid_bound(threshold: float) -> float:

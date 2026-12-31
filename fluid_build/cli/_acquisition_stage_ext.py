@@ -544,6 +544,9 @@ def schedule_sync_acquisition(
     By default emits Airflow + cron; ``orchestrators`` overrides that.
     Artifacts land under ``.fluid/artifacts/<contract-id>/schedule/``.
     """
+    from fluid_build.schedulers._approval import refuse_unapproved
+
+    refuse_unapproved(contract)
     chosen = orchestrators or ["airflow", "cron"]
     contract_id = _validate_identifier(contract.get("id", "unknown"), kind="contract.id")
     artifacts_parent = workdir / ".fluid" / "artifacts"

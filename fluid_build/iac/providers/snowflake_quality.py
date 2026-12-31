@@ -450,7 +450,11 @@ def _valid_values(
     *,
     typed: bool = False,
 ) -> List[str]:
-    from fluid_build.providers.quality_engine import valid_values_share, value_domain
+    from fluid_build.providers.quality_engine import (
+        valid_values_share,
+        value_domain,
+        whole_domain,
+    )
 
     names = _named(rule.get("selector"))
     if not names:
@@ -469,8 +473,10 @@ def _valid_values(
         # place from a rule that lists its values.
         # A 0.8.0 contract reads the type: no table of one was applied without it.
         untyped = [{k: v for k, v in c.items() if typed or k != "type"} for c in columns]
-        domain = value_domain(dict(rule), untyped, name)
-        if not domain.values:
+        domain = whole_domain(untyped, name) if typed else value_domain(dict(rule), untyped, name)
+        if domain is None:
+            reasons.append("ACCEPTED_VALUES cannot say all that its column allows")
+        elif not domain.values:
             reasons.append("it lists no values")
         elif domain.pattern or domain.bounds or domain.reference is not None:
             reasons.append(

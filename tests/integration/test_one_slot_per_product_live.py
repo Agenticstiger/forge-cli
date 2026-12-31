@@ -15,7 +15,9 @@ Postgres, Kafka and Debezium's Kafka Connect:
 * a second one on that slot gets no change, and ``fluid apply`` refuses both, writing nothing;
 * a new slot name alone ends with exit 1, because the task finds no position in that slot;
 * the way out the refusal prints (stop, delete the offsets, delete the connector, apply) ends
-  with a slot of its own, a new first copy, and both following.
+  with a slot of its own, a new first copy, and both following;
+* with every replication slot of the server taken, ``fluid apply`` ends with 1 and says so; with
+  the slots freed, the same ``fluid apply`` restarts the task and the product follows.
 
 Gating: ``integration`` + ``emulated_heavy``; self-skips unless ``FLUID_TEST_CDC=1`` and Docker
 is reachable. It runs in the ``cdc-integration`` job of
@@ -64,6 +66,15 @@ pytestmark = [
 _PG_PASSWORD = "fluid-cdc-live-test-only"  # pragma: allowlist secret
 _POSTGRES_CLASS = "io.debezium.connector.postgresql.PostgresConnector"
 _SLOT_IS_TAKEN = 'replication slot "fluid_slot" is active'
+_TAKE_EVERY_SLOT = (
+    "select pg_create_physical_replication_slot('taken' || n) from generate_series(1, "
+    "(select setting::int from pg_settings where name = 'max_replication_slots') "
+    "- (select count(*)::int from pg_replication_slots)) as n"
+)
+_FREE_THOSE_SLOTS = (
+    "select pg_drop_replication_slot(slot_name) from pg_replication_slots "
+    "where slot_name like 'taken%'"
+)
 
 _COMPOSE = """\
 services:
@@ -524,3 +535,27 @@ def test_a_slot_that_two_read_and_the_way_out(stack: _Stack, tmp_path: Path) -> 
         second.insert(3)
         first.wait_for(4)
         second.wait_for(3)
+
+
+@pytest.mark.parametrize("engine, tag", [("debezium", "fulldbz"), ("kafka-connect", "fullkc")])
+def test_a_second_apply_heals_a_failed_task(
+    engine: str, tag: str, stack: _Stack, tmp_path: Path
+) -> None:
+    product = _Product(stack, tmp_path, engine, tag)
+    with stack.logs_on_failure(f"heal-{tag}"):
+        product.create_table()
+        stack.sql(_TAKE_EVERY_SLOT)
+        try:
+            code, output = product.apply()
+            assert code == 1, output
+            assert "all replication slots are in use" in output
+            assert "max_replication_slots" in output
+        finally:
+            stack.sql(_FREE_THOSE_SLOTS)
+        # The settings are the same, so Kafka Connect would leave the failed task as it is.
+        code, output = product.apply()
+        assert code == 0, output
+        assert "forge restarted it and it runs" in output
+        product.wait_for(1)
+        product.insert(2)
+        product.wait_for(2)

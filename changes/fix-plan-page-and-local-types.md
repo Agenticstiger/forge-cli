@@ -21,7 +21,9 @@
 - A page that `fluid plan --html` or `fluid viz-plan` wrote before may hold a password. Delete
   it, and change the password if the page was passed on.
 - A password belongs in `secretRef`, not in the contract. A source connection takes one. In
-  `extra_config` and `sink_connector_config`, write `{{ env.NAME }}` instead.
+  `sink_connector_config`, write `{{ env.NAME }}` instead and list `NAME` in
+  `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST` where `fluid apply` runs. The entry then holds for
+  every host, because Forge does not read the host inside a JDBC address.
 - **Breaking: in a contract of the FLUID 0.8.0 preview, `fluid validate` fails on a local
   column type that DuckDB has none of.** Declare a type such as `string`, `integer`,
   `decimal(12,2)` or `timestamp`.

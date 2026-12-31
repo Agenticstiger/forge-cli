@@ -105,7 +105,7 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
-from . import _glue_partitions
+from . import _csv_types, _glue_partitions
 
 if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
@@ -1996,16 +1996,17 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
     """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached."""
     kind = ctx.source.kind
     conn = dict(ctx.source.connection.raw)
-    if kind == "filesystem":
+    if kind in ("filesystem", "http"):
         uri = conn.get("uri") or stream
         fmt = ctx.source.reader.format if ctx.source.reader else "csv"
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
-        return _build_select_for_filesystem(uri, fmt or "csv", opts)
-    if kind == "http":
-        uri = conn.get("uri") or stream
-        fmt = ctx.source.reader.format if ctx.source.reader else "csv"
-        opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
-        return _build_select_for_http(uri, fmt or "csv", opts)
+        build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
+        select_sql = build(uri, fmt or "csv", opts)
+        if not _csv_types.applies(ctx):
+            return select_sql
+        return _csv_types.select_as_declared(
+            con, ctx, stream, select_sql, _build_expose(ctx), _json_column_type
+        )
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)
@@ -3013,6 +3014,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
+    _csv_types.warn_options_not_read(ctx, LOG)
     # Two builds that run under one id cannot be told apart: neither may take the other's
     # expose or quality gates.
     try:
@@ -3221,8 +3223,15 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 from fluid_build.distortion._apply import safe_message
 
                 LOG.error("duckdb.masking.check_failed err=%s", type(exc).__name__)
+                reason = _csv_types.said_without_values(
+                    exc, ctx, stream, _build_expose(ctx), _json_column_type
+                )
                 return _refused_run(
-                    ctx, streams_to_run, started_at, t_start, f"masking: {safe_message(exc)}"
+                    ctx,
+                    streams_to_run,
+                    started_at,
+                    t_start,
+                    f"masking: {reason or safe_message(exc)}",
                 )
         for name in unchecked_gates(quality_gates):
             LOG.warning("duckdb.quality.gate_not_checked gate=%s: no DuckDB build checks it", name)
@@ -3416,7 +3425,12 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     type(exc).__name__,
                 )
                 failures += 1
-                if isinstance(exc, DLQOverflowError):
+                csv_said = _csv_types.said_without_values(
+                    exc, ctx, stream, _build_expose(ctx), _json_column_type
+                )
+                if csv_said is not None:
+                    shown = csv_said
+                elif isinstance(exc, DLQOverflowError):
                     # Its own text is two words: the reason and the folder are in these.
                     shown = f"{exc.what}: {exc.why} {exc.fix}"
                 elif masker is not None and masker.has_distortion:
@@ -3728,10 +3742,16 @@ def _stream_files_refusal(ctx: RunContext, streams: List[str], out_dir: Path) ->
         return None
     for stream in streams:
         if ".." in Path(stream).parts and not url_scheme(stream):
+            # Every stream of a build reads source.connection.uri, where there is one.
+            way_out = (
+                "or give it a build of its own, which names it in source.connection.uri"
+                if len(streams) > 1
+                else "or name it in source.connection.uri and give the stream a plain name"
+            )
             return (
                 f"stream {stream!r} cannot name a file in {out_dir.name}/: the rows of a stream "
                 f"go to {out_dir.name}/<stream>, so it may not hold '..'. Name the file without "
-                "it, or name it in source.connection.uri and give the stream a plain name."
+                f"it, {way_out}."
             )
     # macOS and Windows take "People" and "people" for one file.
     one_case = (out_dir.parent / out_dir.name.upper()).exists()
@@ -4329,7 +4349,8 @@ def _glue_layout_of(ctx: RunContext) -> Optional["GlueLayout"]:
     exposes = ctx.contract.get("exposes") or []
     index = next((i for i, e in enumerate(exposes) if e is expose), 0)
     try:
-        return glue_layout(expose, index, _binding_and_location(ctx)[0])
+        version = ctx.contract.get("fluidVersion")
+        return glue_layout(expose, index, _binding_and_location(ctx)[0], version)
     except UnsupportedBindingError:
         return None
     except Exception as exc:  # noqa: BLE001 - a layout nothing can read never fails a build

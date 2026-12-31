@@ -67,8 +67,6 @@ import logging
 import re
 from typing import Any, Mapping, Sequence
 
-from ...util.column_type import read_enum_list
-
 # Key recognition lives in ``util.contract`` so ``fluid diff`` judges a key the way this
 # engine builds one without importing every engine; re-exported for ``_tm.*`` callers.
 from ...util.contract import (  # noqa: F401
@@ -79,7 +77,7 @@ from ...util.contract import (  # noqa: F401
 )
 from ...util.dq_checks import Reading, reading_of
 from ...util.dq_rule_kind import is_condition
-from ...util.quality_rule_readers import valid_values_share
+from ...util.quality_rule_readers import read_enum_constraint, valid_values_share
 
 logger = logging.getLogger(__name__)
 
@@ -535,13 +533,13 @@ def _rules_of_type(col: Mapping[str, Any], kind: str) -> list[Mapping[str, Any]]
     ]
 
 
-def column_enum_values(col: Mapping[str, Any]) -> list[Any]:
+def column_enum_values(col: Mapping[str, Any], fluid_version: Any = None) -> list[Any]:
     """Return the accepted-value list declared on a column, if any.
 
     Reads the inline ``enum`` / ``acceptedValues`` keys and the
     schema-canonical ``validationRules[] {type: enum, constraint: "a,b,c"}``
-    (the spelling the shipped examples and the dbt importer use; ``|`` separates
-    values too, as ``fluid test`` reads the list).
+    (the spelling the shipped examples and the dbt importer use; before FLUID 0.8.0
+    ``|`` separates values too, as ``fluid test`` reads the list).
     """
     for key in _ENUM_KEYS:
         raw = col.get(key)
@@ -552,7 +550,7 @@ def column_enum_values(col: Mapping[str, Any]) -> list[Any]:
     for rule in _rules_of_type(col, "enum"):
         constraint = rule.get("constraint")
         if isinstance(constraint, str):
-            vals = read_enum_list(constraint, "|,")
+            vals = read_enum_constraint(constraint, fluid_version)
             if vals:
                 return vals
     return []
@@ -681,7 +679,9 @@ def primary_key_tests(key: Sequence[str], model_tests: Sequence[Any]) -> list[An
     return [unique_combination_test(key)]
 
 
-def constraint_tests(col: Mapping[str, Any], *, key_part: bool = False) -> list[Any]:
+def constraint_tests(
+    col: Mapping[str, Any], *, key_part: bool = False, fluid_version: Any = None
+) -> list[Any]:
     """Translate one schema column's field-level constraints to dbt tests.
 
     ``required`` → ``not_null``; a declared key → ``unique``; ``enum`` /
@@ -708,7 +708,7 @@ def constraint_tests(col: Mapping[str, Any], *, key_part: bool = False) -> list[
     if rel is not None:
         tests.append(relationships_test(*rel))
 
-    values = column_enum_values(col)
+    values = column_enum_values(col, fluid_version)
     if values:
         tests.append(accepted_values_test(values, field=str(col.get("name") or "")))
 
@@ -775,7 +775,8 @@ def valid_values(rule: Mapping[str, Any]) -> list[Any]:
 def allowed_values(
     rule: Mapping[str, Any], schema_cols: Sequence[Any], column: str
 ) -> list[Any] | None:
-    """The values the test of a ``valid_values`` rule takes for ``column``: the rule's own
+    """For a contract before 0.8.0, the values the test of a ``valid_values`` rule takes for
+    ``column``: the rule's own
     (:func:`valid_values`), else the column's list, read as ``fluid test`` reads it
     (``quality_engine.value_domain``). ``[]`` when neither declares anything, ``None`` when the
     column declares a pattern, a range or a reference, which a list of values does not say."""
@@ -958,7 +959,12 @@ def _tests_of_reading(
     (``None``: a test of the model); a ``str`` says why no dbt test says it."""
     if reading.not_checked is not None:
         return f"it {reading.not_checked[0]}"
-    from ...providers.quality_engine import is_column_list, rule_columns, uniqueness_key
+    from ...providers.quality_engine import (
+        is_column_list,
+        rule_columns,
+        uniqueness_key,
+        whole_domain,
+    )
 
     kind = rule_type(rule)
     selector = rule.get("selector")
@@ -992,9 +998,10 @@ def _tests_of_reading(
     if kind == "valid_values":
         found: list[tuple[str | None, Any]] = []
         for name in names:
-            values = allowed_values(rule, schema_cols, name)
-            if not values:
+            domain = whole_domain(schema_cols, name)
+            if domain is None or domain.pattern or domain.bounds or domain.reference is not None:
                 return f"no list of values says what column {name} allows"
+            values = list(domain.values)
             test = accepted_values_test(values, field=name)
             if share is not None:
                 if share[0] not in (">=", ">"):

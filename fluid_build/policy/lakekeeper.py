@@ -377,6 +377,13 @@ def _target_key(target: Mapping[str, Any]) -> Tuple[str, str, Tuple[str, ...], s
     )
 
 
+def table_key_of(named: Any) -> Tuple[str, str, Tuple[str, ...], str]:
+    """The table a compiled binding, or the ``binding`` of an expose, names in Lakekeeper."""
+    if isinstance(named.get("location"), Mapping):
+        named = _table_target(named)[0]
+    return _target_key(named)
+
+
 def plan_changes(
     desired: Iterable[Assignment], current: Iterable[Assignment]
 ) -> Tuple[List[Assignment], List[Assignment]]:

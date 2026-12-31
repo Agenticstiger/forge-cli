@@ -2652,7 +2652,9 @@ def _reference_check(
                 else None
             )
             columns = expose_columns(expose)
-            wanted = set(rule_references(rules if isinstance(rules, list) else [], columns))
+            version = contract.get("fluidVersion")
+            declared = rules if isinstance(rules, list) else []
+            wanted = set(rule_references(declared, columns, version))
             for k, column in enumerate(columns):
                 labels = column.get("labels")
                 text = labels.get("references") if isinstance(labels, Mapping) else None

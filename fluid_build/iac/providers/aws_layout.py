@@ -174,7 +174,12 @@ def _declared(value: Any) -> bool:
     return value not in (None, "", [], (), {})
 
 
-def glue_layout(exposure: Mapping[str, Any], index: int, binding: Mapping[str, Any]) -> GlueLayout:
+def glue_layout(
+    exposure: Mapping[str, Any],
+    index: int,
+    binding: Mapping[str, Any],
+    fluid_version: Any = None,
+) -> GlueLayout:
     """The layout the Glue table of ``exposure`` declares; refuses what Glue cannot
     lay out as declared, naming the field. Call it only for a binding the emitter
     writes a Glue table for (``aws._glue_table_declared``)."""
@@ -211,7 +216,7 @@ def glue_layout(exposure: Mapping[str, Any], index: int, binding: Mapping[str, A
             "table keeps its partition columns in the paths, so its files would hold none.",
             ("Keep at least one column out of partitionBy.",),
         )
-    projection, unprojected = _projection(keys, columns)
+    projection, unprojected = _projection(keys, columns, fluid_version)
     return GlueLayout(keys=keys, projection=projection, unprojected=unprojected)
 
 
@@ -325,14 +330,16 @@ def _refuse_duplicates(names: Sequence[str], where: str) -> None:
 
 
 def _projection(
-    keys: Sequence[PartitionKey], columns: Mapping[str, Mapping[str, Any]]
+    keys: Sequence[PartitionKey],
+    columns: Mapping[str, Mapping[str, Any]],
+    fluid_version: Any = None,
 ) -> Tuple[Dict[str, str], Tuple[str, ...]]:
     """Athena's projection parameters for ``keys``, or ``({}, why)`` when one key's
     values are not known. Athena refuses a projected table with a key left out."""
     params: Dict[str, str] = {}
     unprojected: List[str] = []
     for key in keys:
-        found = _key_projection(key, columns[key.name])
+        found = _key_projection(key, columns[key.name], fluid_version)
         if isinstance(found, str):
             unprojected.append(found)
             continue
@@ -342,7 +349,7 @@ def _projection(
     return {"projection.enabled": "true", **params}, ()
 
 
-def _key_projection(key: PartitionKey, column: Mapping[str, Any]) -> Any:
+def _key_projection(key: PartitionKey, column: Mapping[str, Any], fluid_version: Any = None) -> Any:
     """One key's projection properties, or the reason it has none (a ``str``).
 
     A key that may be null is not projected: writers put its null rows under
@@ -361,7 +368,7 @@ def _key_projection(key: PartitionKey, column: Mapping[str, Any]) -> Any:
                 "[{type: range, constraint: 'between 0 and 99'}])"
             )
         return {"type": "integer", "range": f"{bounds[0]},{bounds[1]}"}
-    values = _enum_values(column)
+    values = _enum_values(column, fluid_version)
     if not values:
         return (
             f"{key.name} declares no values (an enum(...) type or validationRules "
@@ -397,15 +404,16 @@ def _integer_range(column: Mapping[str, Any]) -> Optional[Tuple[int, int]]:
     return int(start), int(end)
 
 
-def _enum_values(column: Mapping[str, Any]) -> List[str]:
+def _enum_values(column: Mapping[str, Any], fluid_version: Any = None) -> List[str]:
     from ...providers.quality_engine import column_constraint
     from ...util.column_type import read_enum_list, split_type_params
+    from ...util.quality_rule_readers import read_enum_constraint
 
     base, params = split_type_params(str(column.get("type") or ""))
     if base.lower() == "enum" and params:
         return read_enum_list(params, ",")
     constraint = column_constraint([column], str(column.get("name")), "enum")
-    return read_enum_list(constraint, "|,") if constraint else []
+    return read_enum_constraint(constraint, fluid_version) if constraint else []
 
 
 # ── validate, plan notes and the data-loss gate ──────────────────────────
@@ -423,7 +431,8 @@ def _glue_layouts(contract: Mapping[str, Any]) -> Iterable[Tuple[int, Mapping[st
         if not _glue_table_declared(binding):
             continue
         try:
-            yield index, exposure, glue_layout(exposure, index, binding)
+            version = contract.get("fluidVersion")
+            yield index, exposure, glue_layout(exposure, index, binding, version)
         except UnsupportedBindingError as exc:
             yield index, exposure, exc
 

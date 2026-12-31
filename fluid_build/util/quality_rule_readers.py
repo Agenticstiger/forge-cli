@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from fluid_build.util.column_type import read_enum_list
+from fluid_build._schema_versions import from_08_on
+from fluid_build.util.column_reference import split_reference
+from fluid_build.util.column_type import read_enum_list, read_type_enum_levels, split_type_params
 
 
 def column_constraint(columns: Any, name: str, kind: str) -> Optional[str]:
@@ -38,6 +41,88 @@ def column_constraint(columns: Any, name: str, kind: str) -> Optional[str]:
             if isinstance(constraint, str) and constraint.strip():
                 return constraint.strip()
     return None
+
+
+def read_enum_constraint(constraint: str, fluid_version: Any = None) -> List[str]:
+    """The values of an ``enum`` validationRule: split at commas from FLUID 0.8.0 on, as that
+    version writes them, and at ``|`` too before."""
+    return read_enum_list(constraint, "," if from_08_on(fluid_version) else "|,")
+
+
+@dataclass(frozen=True)
+class Allowed:
+    """What a column of a 0.8.0 contract says about its values: a value is allowed when it
+    meets all of it. A rule's description and keys outside the schema say nothing."""
+
+    #: The levels of an ``enum(...)`` type, then each ``enum`` validationRule's values.
+    lists: Tuple[Tuple[str, ...], ...] = ()
+    patterns: Tuple[str, ...] = ()
+    #: Each ``range`` validationRule as written, and the bounds of all of them.
+    ranges: Tuple[str, ...] = ()
+    bounds: Tuple[Tuple[str, float], ...] = ()
+    reference: Optional[Tuple[str, str]] = None
+    #: Each declaration forge-cli cannot read, named.
+    unread: Tuple[str, ...] = ()
+
+    @property
+    def readable(self) -> bool:
+        return bool(self.lists or self.patterns or self.bounds or self.reference)
+
+    @property
+    def one_list(self) -> Optional[Tuple[str, ...]]:
+        """The list that says every list, being part of each; ``None`` when none does."""
+        return next((a for a in self.lists if all(set(a) <= set(b) for b in self.lists)), None)
+
+
+def allowed_by_column(columns: Any, name: str) -> Allowed:
+    """:class:`Allowed` of the column called ``name``: exact, else in any case."""
+    found = [c for c in columns or [] if isinstance(c, Mapping)]
+    exact = [c for c in found if c.get("name") == name]
+    lists: List[Tuple[str, ...]] = []
+    patterns: List[str] = []
+    ranges: List[str] = []
+    bounds: List[Tuple[str, float]] = []
+    reference = None
+    unread: List[str] = []
+    for column in exact or [c for c in found if str(c.get("name", "")).lower() == name.lower()]:
+        declared = column.get("type")
+        base, params = split_type_params(str(declared or ""))
+        if base.lower() == "enum" and params is not None:
+            levels = read_type_enum_levels(declared)
+            if levels:
+                lists.append(levels)
+            else:
+                unread.append(f"the type {declared!r}")
+        rules = column.get("validationRules")
+        for entry in rules if isinstance(rules, list) else []:
+            entry = entry if isinstance(entry, Mapping) else {}
+            kind = str(entry.get("type") or "").strip().lower()
+            constraint = entry.get("constraint")
+            text = constraint.strip() if isinstance(constraint, str) else ""
+            values = tuple(read_enum_list(text)) if kind == "enum" else ()
+            if values:
+                lists.append(values)
+            elif kind == "regex" and text:
+                patterns.append(text)
+            elif kind == "range" and parse_range(text):
+                ranges.append(text)
+                bounds += parse_range(text)
+            else:
+                unread.append(f"the {kind or 'untyped'} validationRule {constraint!r}")
+        labels = column.get("labels")
+        target = labels.get("references") if isinstance(labels, Mapping) else None
+        if target:
+            reference = split_reference(target)
+            if reference is None:
+                unread.append(f"the labels.references {target!r}")
+    return Allowed(
+        tuple(lists),
+        tuple(patterns),
+        tuple(ranges),
+        tuple(bounds),
+        reference,
+        tuple(unread),
+    )
 
 
 _NUMBER = r"-?\d+(?:\.\d+)?"

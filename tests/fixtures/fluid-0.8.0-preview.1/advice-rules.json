@@ -3069,6 +3069,419 @@
       },
       "valid": true,
       "advice": []
+    },
+    {
+      "description": "a service of a cloud provider as the platform of a binding",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips_athena",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "athena",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_composer",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "composer",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_glue",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "glue",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_mwaa",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "mwaa",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_redshift",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "redshift",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/binding/platform",
+          "id": "service-as-platform"
+        },
+        {
+          "pointer": "/exposes/1/binding/platform",
+          "id": "service-as-platform"
+        },
+        {
+          "pointer": "/exposes/2/binding/platform",
+          "id": "service-as-platform"
+        },
+        {
+          "pointer": "/exposes/3/binding/platform",
+          "id": "service-as-platform"
+        },
+        {
+          "pointer": "/exposes/4/binding/platform",
+          "id": "service-as-platform"
+        }
+      ]
+    },
+    {
+      "description": "the providers as the platform of a binding, and a service as the platform that a build runs on",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips_aws",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "aws",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_gcp",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "gcp",
+              "format": "iceberg",
+              "location": {
+                "database": "mobility",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "athena",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "execution": {
+              "runtime": {
+                "platform": "athena"
+              }
+            }
+          },
+          {
+            "id": "composer",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "execution": {
+              "runtime": {
+                "platform": "composer"
+              }
+            }
+          },
+          {
+            "id": "glue",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "execution": {
+              "runtime": {
+                "platform": "glue"
+              }
+            }
+          },
+          {
+            "id": "mwaa",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "execution": {
+              "runtime": {
+                "platform": "mwaa"
+              }
+            }
+          },
+          {
+            "id": "redshift",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "execution": {
+              "runtime": {
+                "platform": "redshift"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "containers that the platform owns, and that a product says it creates",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "packaging": {
+          "mode": "isolated",
+          "containers": {
+            "cluster": "isolated",
+            "mwaaEnvironment": "isolated",
+            "bucket": "isolated"
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/packaging/containers/cluster",
+          "id": "container-of-the-platform"
+        },
+        {
+          "pointer": "/packaging/containers/mwaaEnvironment",
+          "id": "container-of-the-platform"
+        }
+      ]
+    },
+    {
+      "description": "the same containers as shared ones",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "packaging": {
+          "mode": "isolated",
+          "pool": "mobility",
+          "containers": {
+            "cluster": "shared",
+            "mwaaEnvironment": "shared"
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "such a container in the packaging of one output",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "packaging": {
+                "containers": {
+                  "cluster": "isolated"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/binding/packaging/containers/cluster",
+          "id": "container-of-the-platform"
+        }
+      ]
     }
   ]
 }
