@@ -470,13 +470,20 @@ class ContractValidator:
 
             if not result.is_valid:
                 for err in result.errors:
-                    self.report.add_issue("error", "schema", err, "")
+                    self._add_schema_issue("error", err)
 
             for warn in result.warnings:
-                self.report.add_issue("warning", "schema", warn, "")
+                self._add_schema_issue("warning", warn)
 
         except Exception as e:
-            self.report.add_issue("error", "schema", f"Schema validation failed: {e}", "")
+            self._add_schema_issue("error", f"Schema validation failed: {e}")
+
+    def _add_schema_issue(self, severity: str, message: str) -> None:
+        """A finding of the schema check. It judges the contract with its variables filled in, and
+        quotes a ``{{ env.NAME }}`` as the contract writes it."""
+        from ..util.env_templates import message_as_written
+
+        self.report.add_issue(severity, "schema", message_as_written(message, self.contract), "")
 
     def _validate_structural_types(self) -> None:
         """Check top-level container fields are the expected JSON type.
