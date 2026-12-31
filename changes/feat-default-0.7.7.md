@@ -7,16 +7,8 @@
   then fails until the operator allows that secret to be sent to that host. A script that runs an
   import and then `fluid validate` or `fluid apply` now stops: set
   `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST` to the line the import prints.
-- **Breaking: `fluid import airflow` and `pyspark` record a DAG id and a task id as Airflow
-  spells them, and `--check` reports drift on contracts imported before.** Where a DAG id or a
-  task id has a capital letter, an earlier import recorded it in lower case. `fluid import ...
-  --check` now ends with exit code 1 for a changed DAG id, and with `--strict` also for a changed
-  task id. In each such contract, write `fluidVersion: 0.7.7` and the ids as Airflow spells them.
-  Running the import again with `--force` does the same, but replaces what a person wrote. A
-  scheduler treats a DAG with a new id as a new DAG.
-- **Breaking: running an import again over a contract that an earlier release wrote now stops.**
-  The contract differs in its `fluidVersion`, so `fluid import` writes nothing and ends with exit
-  code 1. Name another file with `--out`, or pass `--force` to overwrite it.
+- `fluid import` over a contract that is there keeps the FLUID version that contract names; in a
+  new contract, `airflow` and `pyspark` now record a DAG id and a task id as Airflow spells them.
 - **FLUID 0.7.7 is the default version.** It is no longer a preview. `fluid init`, `fluid forge`,
   the templates and blueprints, `fluid market --instantiate`, `fluid product-new`, `fluid demo`
   and `fluid import` now write `fluidVersion: 0.7.7`, and `fluid version` shows it as the default.
