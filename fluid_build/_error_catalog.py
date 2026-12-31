@@ -1985,6 +1985,8 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         [
             "Leave the build whose connector runs as it is (the one that ran last), and set "
             + "connector_name, and for Debezium server_name too, on the other build",
+            "Two builds that read one replication slot: give one of them another "
+            + "source.connection.slot_name",
         ],
         "validate",
     ),

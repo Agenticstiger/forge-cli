@@ -51,7 +51,11 @@ from .._acquisition_common import (
     utc_now_iso,
     write_run_record_and_finalize,
 )
-from ..kafka_connect.runner import KafkaConnectRestClient
+from ..kafka_connect.runner import (
+    KafkaConnectRestClient,
+    _poll_connector_health,
+    settle_database_reader,
+)
 
 LOG = logging.getLogger("fluid.acquire.debezium")
 
@@ -437,27 +441,33 @@ def _execute_kafka_connect(
     client = KafkaConnectRestClient(server_url, engine="debezium")
     try:
         existing = client.get_connector(connector_name)
+        refusal = settle_database_reader(
+            client,
+            ctx,
+            connector_name,
+            config,
+            existing=existing,
+            server_url=server_url,
+            engine="debezium",
+            extra=dbz_props.get("extra_config") or {},
+        )
+        if refusal:
+            return _failed(ctx, started_at, t_start, refusal)
         if existing is None:
             client.create_connector(connector_name, config)
         else:
             client.update_config(connector_name, config)
 
         # Connect is eventually consistent — /status returns 404 for the
-        # first 1–2s after a fresh /connectors POST. Poll until terminal.
-        status_timeout = float(dbz_props.get("status_timeout_seconds") or 30.0)
-        poll_interval = float(dbz_props.get("poll_interval_seconds") or 0.5)
-        deadline = time.time() + status_timeout
-        connector_state = "UNKNOWN"
-        while time.time() < deadline:
-            try:
-                status = client.get_status(connector_name)
-                connector_state = (status.get("connector") or {}).get("state", "UNKNOWN")
-                if connector_state in ("RUNNING", "FAILED", "PAUSED"):
-                    break
-            except Exception as exc:  # noqa: BLE001 — eventual consistency
-                LOG.debug("debezium.status_poll.transient err=%s", exc)
-            time.sleep(poll_interval)
-        ok = connector_state == "RUNNING"
+        # first second or two after a fresh /connectors POST. The connector says RUNNING
+        # while a task of it is FAILED, so the tasks are asked too.
+        connector_state, ok, traces = _poll_connector_health(
+            client,
+            connector_name,
+            timeout=float(dbz_props.get("status_timeout_seconds") or 30.0),
+            interval=float(dbz_props.get("poll_interval_seconds") or 0.5),
+        )
+        failed_task_traces = _masked_traces(traces, config)
 
         stream_results = [
             StreamResult(
@@ -477,6 +487,7 @@ def _execute_kafka_connect(
             records_total=0,
             bytes_total=0,
             dlq_records=0,
+            error=None if ok else _not_running(connector_name, connector_state, failed_task_traces),
             facets={
                 "engine": "debezium",
                 "mode": "kafka-connect",
@@ -485,6 +496,7 @@ def _execute_kafka_connect(
                 "connector_class": connector_class,
                 "snapshot_mode": snapshot_mode,
                 "connector_state": connector_state,
+                "failed_task_traces": failed_task_traces,
                 "server_name": server_name,
                 "late_arrival_enabled": bool(late_arrival_policy.get("enabled")),
                 "late_arrival_budget_seconds": late_arrival_policy.get("allowed_lateness_seconds"),
@@ -496,6 +508,28 @@ def _execute_kafka_connect(
         return _failed(ctx, started_at, t_start, str(exc))
     finally:
         client.close()
+
+
+def _masked_traces(traces: List[str], config: Mapping[str, Any]) -> List[str]:
+    """The traces of the failed tasks as the run record keeps them: cut, and without the
+    passwords the connector was given."""
+    from ...observability.secret_redactor import redact_secret_text
+
+    keys = ("database.password", "mongodb.password")
+    secrets = [str(config[key]) for key in keys if config.get(key)]
+    return [redact_secret_text(str(t), extra_secrets=secrets)[:1000] for t in traces]
+
+
+def _not_running(connector_name: str, connector_state: str, traces: List[str]) -> str:
+    """Why the run failed, in one line: the first line of the first failed task's trace."""
+    for trace in traces:
+        if trace.strip():
+            line = trace.strip().splitlines()[0][:300]
+            return f"debezium: a task of connector {connector_name!r} FAILED: {line}"
+    return (
+        f"debezium: connector {connector_name!r} is not running (state {connector_state}); "
+        f"see GET /connectors/{connector_name}/status"
+    )
 
 
 def _properties_line(key: str, value: object) -> str:
@@ -690,6 +724,7 @@ def _execute_debezium_server(
     # store, such as Kafka's, ignores them.
     state_dir = workdir.resolve()
     offsets_path = state_dir / _OFFSETS_FILE
+    _settle_server_reader(ctx, source_config, config_path, offsets_path)
     source_config = {
         **source_config,
         "offset.storage.file.filename": str(offsets_path),
@@ -1098,6 +1133,55 @@ def _server_environment(
         env[name] = " ".join(part for part in (os.environ.get(name, "").strip(), prop) if part)
     env["PWD"] = str(cwd)
     return env
+
+
+def _settle_server_reader(
+    ctx: RunContext, config: Dict[str, Any], config_path: Path, offsets_path: Path
+) -> None:
+    """The slot, publication or server id of a Debezium Server's source: the contract's, else
+    those of the run that left offsets, else its own."""
+    from fluid_build.util.connector_names import settle_reader
+
+    project = Path(ctx.workdir)
+    settle_reader(
+        config,
+        connection=ctx.source.connection.raw,
+        extra={},
+        existing=_previous_reader(project, config_path, offsets_path, config["connector.class"]),
+        product_id=ctx.product_id,
+        build_id=ctx.build_id,
+    )
+
+
+def _previous_reader(
+    project_dir: Path, config_path: Path, offsets_path: Path, connector_class: str
+) -> Optional[Dict[str, str]]:
+    """What the server of an earlier run read its changes as, or ``None`` when none ran.
+
+    An offsets file says that one did (forge's, or the project's older one that
+    :func:`_migrate_project_offsets` copies), and forge's config file of that run says what it
+    used. Without that file it is what forge wrote for every product before.
+    """
+    old = project_dir / "data" / _OFFSETS_FILE
+    linked = old.is_symlink() or old.parent.is_symlink()
+    if not (offsets_path.is_file() or (old.is_file() and not linked)):
+        return None
+    previous = {
+        "connector.class": connector_class,
+        "slot.name": "fluid_slot",
+        "publication.name": "fluid_pub",
+        "database.server.id": "184054",
+    }
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return previous
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        name = key.removeprefix("debezium.source.")
+        if name != key and name in previous:
+            previous[name] = value.replace("\\\\", "\\")
+    return previous
 
 
 def _migrate_project_offsets(project_dir: Path, offsets_path: Path) -> None:

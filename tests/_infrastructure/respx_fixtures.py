@@ -246,6 +246,11 @@ class AirbyteMockServer:
 class KafkaConnectMockServer:
     """In-memory Kafka Connect cluster."""
 
+    #: What ``GET /connectors?expand=info`` answers with; another status is a failure.
+    expand_status = 200
+    #: The ``tasks`` of each ``/status`` answer in turn, the last one for all that follow.
+    task_answers: Any = None
+
     def __init__(self) -> None:
         self.connectors: Dict[str, Dict[str, Any]] = {}
         self.calls: List[str] = []
@@ -270,6 +275,12 @@ class KafkaConnectMockServer:
         import httpx
 
         self.calls.append("list")
+        if request.url.params.get("expand") == "info":
+            if self.expand_status != 200:
+                return httpx.Response(self.expand_status)
+            return httpx.Response(
+                200, json={name: {"info": info} for name, info in self.connectors.items()}
+            )
         return httpx.Response(200, json=list(self.connectors.keys()))
 
     def _create(self, request: Any) -> Any:
@@ -321,9 +332,14 @@ class KafkaConnectMockServer:
             json={
                 "name": name,
                 "connector": {"state": "RUNNING", "worker_id": "test"},
-                "tasks": [{"id": 0, "state": "RUNNING"}],
+                "tasks": self._tasks(),
             },
         )
+
+    def _tasks(self) -> Any:
+        if not self.task_answers:
+            return [{"id": 0, "state": "RUNNING"}]
+        return self.task_answers.pop(0) if len(self.task_answers) > 1 else self.task_answers[0]
 
 
 class DataHubMockServer:
