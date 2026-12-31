@@ -20,7 +20,7 @@ import os
 import stat
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Mapping, Optional
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence
 
 import yaml
 
@@ -116,3 +116,11 @@ def kept_line(path: object, version: str) -> str:
         f"Kept fluidVersion {version} of {path}. To change it, write that version in the "
         "contract and run the import again with --force."
     )
+
+
+def not_kept_line(path: object, version: str, lost: Sequence[str], written: str) -> str:
+    """What is said when the version of the contract that is there was not kept."""
+    what = ", ".join(lost[:3]) or "part of what the source says"
+    if len(lost) > 3:
+        what += f" and {len(lost) - 3} more"
+    return f"{path} names {version}, which has no place for {what}: written for {written}."

@@ -11,4 +11,6 @@
   wins over the one of the contract that is there.
 - A new file declares the default version. So does a contract that cannot be written for the
   version the file names: one this release does not know, 0.8.0 and later, and one too old for
-  what the source holds, such as dbt relationships.
+  what the source holds, such as dbt relationships. `fluid odcs import` also writes the default
+  version where the file's version has no field for something the document says, such as a column
+  quality rule, and a line names it.
