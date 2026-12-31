@@ -109,6 +109,8 @@ _SHIPPED = {
     "fluid-schema-0.7.7.json": BUNDLED_077_COLUMN_TYPE,
     "fluid-authoring-schema-0.7.7.json": BUNDLED_077_COLUMN_TYPE,
 }
+#: 0.8.0 takes any type name, so its files hold no pattern that names a type.
+_OPEN_TYPES = ("fluid-schema-0.8.0-preview.1.json", "fluid-authoring-schema-0.8.0-preview.1.json")
 
 #: Every column type pattern a validator may be handed: the bundled ones, and the 0.7.7
 #: preview's earlier texts, which a cached or vendored copy of that schema still holds.
@@ -136,7 +138,8 @@ def test_each_schema_file_holds_the_pattern_the_module_names() -> None:
         found[path.name] = [
             p for p in map(json.loads, members) if "uniqueidentifier" in p or "[uU][uU][iI" in p
         ]
-    assert found == {name: [pattern] for name, pattern in _SHIPPED.items()}
+    expected = {name: [pattern] for name, pattern in _SHIPPED.items()}
+    assert found == {**expected, **{name: [] for name in _OPEN_TYPES}}
 
 
 def test_every_column_type_pattern_runs_a_linear_one() -> None:
@@ -426,7 +429,10 @@ def _contract(version: str, column_type: str) -> Dict[str, Any]:
 
 
 @pytest.mark.timeout(120)
-@pytest.mark.parametrize("version", list(FluidSchemaManager.BUNDLED_VERSIONS))
+@pytest.mark.parametrize(
+    "version",
+    [v for v in FluidSchemaManager.BUNDLED_VERSIONS if f"fluid-schema-{v}.json" not in _OPEN_TYPES],
+)
 def test_a_long_type_is_judged_quickly(version: str) -> None:
     """A long bad type is refused and a long good one accepted, as before, and the cost
     of judging both grows no faster than the type does."""

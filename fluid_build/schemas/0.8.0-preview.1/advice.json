@@ -1,0 +1,1412 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Advice for FLUID 0.8.0-preview.1, edition 1, with edition 1 of the register",
+  "description": "For contracts that are valid. What this schema refuses is advice, and the contract stays valid. Show the description of the rule and not the message of the validator, which can repeat a secret. The title of the rule is the id of the advice. A failed rule without a description is a part of a larger one.",
+  "type": "object",
+  "properties": {
+    "extensions": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/extensionName"
+      }
+    },
+    "requiredExtensions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/extensionName"
+      }
+    },
+    "exposes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/expose"
+      }
+    },
+    "consumes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/consumeRef"
+      }
+    },
+    "builds": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/build"
+      }
+    },
+    "build": {
+      "$ref": "#/$defs/build"
+    },
+    "machineLearning": {
+      "$ref": "#/$defs/machineLearning"
+    },
+    "environments": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/environmentConfig"
+      },
+      "properties": {}
+    },
+    "sovereignty": {
+      "$ref": "#/$defs/sovereignty"
+    },
+    "orchestration": {
+      "$ref": "#/$defs/orchestration"
+    },
+    "consumers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/consumerRef"
+      }
+    },
+    "packaging": {
+      "$ref": "#/$defs/packaging"
+    }
+  },
+  "$defs": {
+    "acquisitionCatalog": {
+      "type": "object",
+      "properties": {
+        "register": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "datahub",
+              "datamesh_manager",
+              "glue",
+              "openmetadata",
+              "snowflake_horizon",
+              "unity"
+            ],
+            "title": "unknown-name",
+            "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          }
+        }
+      }
+    },
+    "acquisitionDelivery": {
+      "type": "object",
+      "properties": {
+        "dlq": {
+          "type": "object",
+          "properties": {
+            "sink": {
+              "type": "object",
+              "properties": {
+                "format": {
+                  "enum": [
+                    "athena_table",
+                    "avro",
+                    "bigquery_table",
+                    "csv",
+                    "delta",
+                    "delta_table",
+                    "duckdb_table",
+                    "gcs_file",
+                    "glue_table",
+                    "grpc_api",
+                    "http_api",
+                    "iceberg",
+                    "json",
+                    "kafka_topic",
+                    "ndjson",
+                    "orc",
+                    "other",
+                    "parquet",
+                    "pgvector_table",
+                    "postgres_table",
+                    "pubsub_topic",
+                    "redshift_external_schema",
+                    "redshift_serverless",
+                    "redshift_table",
+                    "s3_file",
+                    "snowflake_table",
+                    "snowflake_view"
+                  ],
+                  "title": "unknown-name",
+                  "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "acquisitionDeployment": {
+      "type": "object",
+      "properties": {
+        "auth": {
+          "type": "object",
+          "properties": {
+            "secretRef": {
+              "$ref": "#/$defs/secretReference"
+            },
+            "token": {
+              "$ref": "#/$defs/useSecretRef"
+            }
+          }
+        },
+        "managed": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "enum": [
+                "docker",
+                "kubernetes",
+                "opentofu",
+                "terraform"
+              ],
+              "title": "unknown-name",
+              "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+            },
+            "secrets": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "$ref": "#/$defs/secretReference"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "acquisitionPattern": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/acquisitionSource"
+        },
+        "sink": {
+          "$ref": "#/$defs/acquisitionSink"
+        },
+        "delivery": {
+          "$ref": "#/$defs/acquisitionDelivery"
+        },
+        "catalog": {
+          "$ref": "#/$defs/acquisitionCatalog"
+        },
+        "airbyte": {
+          "type": "object",
+          "properties": {
+            "deployment": {
+              "$ref": "#/$defs/acquisitionDeployment"
+            }
+          }
+        },
+        "meltano": {
+          "type": "object",
+          "properties": {
+            "deployment": {
+              "$ref": "#/$defs/acquisitionDeployment"
+            }
+          }
+        },
+        "kafka-connect": {
+          "type": "object",
+          "properties": {
+            "schema_registry": {
+              "type": "object",
+              "properties": {
+                "auth": {
+                  "type": "object",
+                  "properties": {
+                    "secretRef": {
+                      "type": "string",
+                      "$ref": "#/$defs/secretReference"
+                    }
+                  }
+                }
+              }
+            },
+            "deployment": {
+              "$ref": "#/$defs/acquisitionDeployment"
+            }
+          }
+        },
+        "debezium": {
+          "type": "object",
+          "properties": {
+            "deployment": {
+              "$ref": "#/$defs/acquisitionDeployment"
+            }
+          }
+        }
+      }
+    },
+    "acquisitionSink": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "enum": [
+            "athena_table",
+            "avro",
+            "bigquery_table",
+            "csv",
+            "delta",
+            "delta_table",
+            "duckdb_table",
+            "gcs_file",
+            "glue_table",
+            "grpc_api",
+            "http_api",
+            "iceberg",
+            "json",
+            "kafka_topic",
+            "ndjson",
+            "orc",
+            "other",
+            "parquet",
+            "pgvector_table",
+            "postgres_table",
+            "pubsub_topic",
+            "redshift_external_schema",
+            "redshift_serverless",
+            "redshift_table",
+            "s3_file",
+            "snowflake_table",
+            "snowflake_view"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        },
+        "catalog": {
+          "enum": [
+            "glue",
+            "hive",
+            "lakekeeper",
+            "nessie",
+            "polaris",
+            "rest",
+            "snowflake-managed",
+            "unity"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        }
+      }
+    },
+    "acquisitionSource": {
+      "type": "object",
+      "properties": {
+        "connection": {
+          "type": "object",
+          "$comment": "The usual names of a secret. A secret under another name is not found.",
+          "properties": {
+            "access_key": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "access_token": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "accessKey": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "accessToken": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "api_key": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "apiKey": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "client_secret": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "clientSecret": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "passphrase": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "passwd": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "Password": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "password": {
+              "$ref": "#/$defs/useSecretRef"
+            },
+            "private_key": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "privateKey": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "pwd": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "refresh_token": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "refreshToken": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "secret": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "secret_access_key": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "secret_key": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "secretAccessKey": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "secretKey": {
+              "$ref": "#/$defs/noSecret"
+            },
+            "secretRef": {
+              "$ref": "#/$defs/secretReference"
+            },
+            "token": {
+              "$ref": "#/$defs/noSecret"
+            }
+          }
+        },
+        "reader": {
+          "type": "object",
+          "properties": {
+            "format": {
+              "enum": [
+                "athena_table",
+                "avro",
+                "bigquery_table",
+                "csv",
+                "delta",
+                "delta_table",
+                "duckdb_table",
+                "gcs_file",
+                "glue_table",
+                "grpc_api",
+                "http_api",
+                "iceberg",
+                "json",
+                "kafka_topic",
+                "ndjson",
+                "orc",
+                "other",
+                "parquet",
+                "pgvector_table",
+                "postgres_table",
+                "pubsub_topic",
+                "redshift_external_schema",
+                "redshift_serverless",
+                "redshift_table",
+                "s3_file",
+                "snowflake_table",
+                "snowflake_view"
+              ],
+              "title": "unknown-name",
+              "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+            }
+          }
+        }
+      }
+    },
+    "airflowOrchestration": {
+      "type": "object",
+      "properties": {
+        "dagId": {
+          "type": "string",
+          "maxLength": 250,
+          "title": "airflow-id-length",
+          "description": "Airflow accepts at most 250 characters in an id."
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/airflowTask"
+          }
+        },
+        "taskGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tasks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/airflowTask"
+                }
+              }
+            }
+          }
+        },
+        "poolPerOutputTable": {
+          "$ref": "#/$defs/experimentalPart"
+        },
+        "taskRunner": {
+          "$ref": "#/$defs/experimentalPart"
+        }
+      }
+    },
+    "airflowTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "maxLength": 250,
+          "title": "airflow-id-length",
+          "description": "Airflow accepts at most 250 characters in an id."
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "platform": {
+          "enum": [
+            "athena",
+            "aws",
+            "azure",
+            "composer",
+            "confluent",
+            "databricks",
+            "fabric",
+            "gcp",
+            "glue",
+            "kafka",
+            "kubernetes",
+            "local",
+            "mwaa",
+            "other",
+            "palantir-foundry",
+            "pgvector",
+            "postgres",
+            "redshift",
+            "snowflake"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        },
+        "format": {
+          "enum": [
+            "athena_table",
+            "avro",
+            "bigquery_table",
+            "csv",
+            "delta",
+            "delta_table",
+            "duckdb_table",
+            "gcs_file",
+            "glue_table",
+            "grpc_api",
+            "http_api",
+            "iceberg",
+            "json",
+            "kafka_topic",
+            "ndjson",
+            "orc",
+            "other",
+            "parquet",
+            "pgvector_table",
+            "postgres_table",
+            "pubsub_topic",
+            "redshift_external_schema",
+            "redshift_serverless",
+            "redshift_table",
+            "s3_file",
+            "snowflake_table",
+            "snowflake_view"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        },
+        "icebergConfig": {
+          "type": "object",
+          "properties": {
+            "writeVersion": {
+              "type": "integer",
+              "maximum": 3,
+              "title": "iceberg-version",
+              "description": "Versions 1, 2 and 3 of the Iceberg table format are adopted. A later one can still change."
+            }
+          }
+        },
+        "properties": {
+          "type": "object",
+          "properties": {
+            "registry": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/experimentalPart"
+                },
+                {
+                  "properties": {
+                    "auth": {
+                      "properties": {
+                        "secretRef": {
+                          "$ref": "#/$defs/secretReference"
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "packaging": {
+          "$ref": "#/$defs/packaging"
+        },
+        "serialization": {
+          "type": "object",
+          "properties": {
+            "value": {
+              "enum": [
+                "avro",
+                "avro-confluent",
+                "json",
+                "json-confluent",
+                "protobuf",
+                "xml"
+              ],
+              "title": "unknown-name",
+              "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+            },
+            "key": {
+              "enum": [
+                "avro",
+                "avro-confluent",
+                "json",
+                "json-confluent",
+                "protobuf",
+                "xml"
+              ],
+              "title": "unknown-name",
+              "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+            }
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      },
+      "$comment": "On every other binding, topic is a member like any other.",
+      "if": {
+        "required": [
+          "platform",
+          "format"
+        ],
+        "properties": {
+          "platform": {
+            "const": "kafka"
+          },
+          "format": {
+            "const": "kafka_topic"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "properties": {
+            "properties": {
+              "topic": {
+                "$ref": "#/$defs/experimentalPart"
+              }
+            }
+          }
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "type": "string",
+          "if": {
+            "not": {
+              "pattern": "^dbt-"
+            }
+          },
+          "then": {
+            "enum": [
+              "airbyte",
+              "custom",
+              "dbt",
+              "debezium",
+              "dlt",
+              "duckdb",
+              "flink",
+              "glue",
+              "kafka-connect",
+              "lakeflow",
+              "meltano",
+              "python",
+              "spark",
+              "sql"
+            ],
+            "title": "unknown-name",
+            "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          }
+        },
+        "execution": {
+          "$ref": "#/$defs/buildExecution"
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      },
+      "then": {
+        "properties": {
+          "properties": {
+            "$ref": "#/$defs/hybridReferencePattern"
+          }
+        }
+      },
+      "if": {
+        "not": {
+          "required": [
+            "pattern"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "then": {
+            "properties": {
+              "properties": {
+                "$ref": "#/$defs/hybridReferencePattern"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "pattern": {
+                "const": "hybrid-reference"
+              }
+            },
+            "required": [
+              "pattern"
+            ]
+          }
+        },
+        {
+          "then": {
+            "properties": {
+              "properties": {
+                "$ref": "#/$defs/embeddedLogicPattern"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "pattern": {
+                "const": "embedded-logic"
+              }
+            },
+            "required": [
+              "pattern"
+            ]
+          }
+        },
+        {
+          "then": {
+            "properties": {
+              "properties": {
+                "$ref": "#/$defs/acquisitionPattern"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "pattern": {
+                "const": "acquisition"
+              }
+            },
+            "required": [
+              "pattern"
+            ]
+          }
+        }
+      ]
+    },
+    "buildExecution": {
+      "type": "object",
+      "properties": {
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        },
+        "notifications": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/notification"
+          }
+        },
+        "orchestration": {
+          "type": "object",
+          "properties": {
+            "engine": {
+              "enum": [
+                "airflow",
+                "custom",
+                "dagster",
+                "kubeflow",
+                "none",
+                "prefect"
+              ],
+              "title": "unknown-name",
+              "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+            },
+            "airflow": {
+              "$ref": "#/$defs/airflowOrchestration"
+            }
+          }
+        }
+      }
+    },
+    "column": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/columnType"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "key": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "value": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    },
+    "columnType": {
+      "type": "string",
+      "anyOf": [
+        {
+          "pattern": "^[ \t\n\r]*([Aa][Rr][Rr][Aa][Yy]|[Bb][Ii][Gg][Ii][Nn][Tt]|[Bb][Ii][Gg][Nn][Uu][Mm][Ee][Rr][Ii][Cc]|[Bb][Ii][Gg][Ss][Ee][Rr][Ii][Aa][Ll]|[Bb][Ii][Nn][Aa][Rr][Yy]|[Bb][Ii][Tt]|[Bb][Ll][Oo][Bb]|[Bb][Oo][Oo][Ll]|[Bb][Oo][Oo][Ll][Ee][Aa][Nn]|[Bb][Yy][Tt][Ee][Aa]|[Bb][Yy][Tt][Ee][Ss]|[Cc][Hh][Aa][Rr]|[Cc][Hh][Aa][Rr][Aa][Cc][Tt][Ee][Rr]|[Cc][Ll][Oo][Bb]|[Dd][Aa][Tt][Ee]|[Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]|[Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]2|[Dd][Ee][Cc]|[Dd][Ee][Cc][Ii][Mm][Aa][Ll]|[Dd][Oo][Uu][Bb][Ll][Ee]|[Ee][Nn][Uu][Mm]|[Ff][Ll][Oo][Aa][Tt]|[Ff][Ll][Oo][Aa][Tt]32|[Ff][Ll][Oo][Aa][Tt]4|[Ff][Ll][Oo][Aa][Tt]64|[Ff][Ll][Oo][Aa][Tt]8|[Gg][Ee][Oo][Gg][Rr][Aa][Pp][Hh][Yy]|[Gg][Ee][Oo][Mm]|[Gg][Ee][Oo][Mm][Ee][Tt][Rr][Yy]|[Gg][Uu][Ii][Dd]|[Hh][Ll][Ll]|[Ii][Nn][Tt]|[Ii][Nn][Tt]16|[Ii][Nn][Tt]2|[Ii][Nn][Tt]32|[Ii][Nn][Tt]4|[Ii][Nn][Tt]64|[Ii][Nn][Tt]8|[Ii][Nn][Tt][Ee][Gg][Ee][Rr]|[Ii][Nn][Tt][Ee][Rr][Vv][Aa][Ll]|[Jj][Ss][Oo][Nn]|[Jj][Ss][Oo][Nn][Bb]|[Ll][Oo][Nn][Gg]|[Ll][Oo][Nn][Gg][Ii][Nn][Tt]|[Mm][Aa][Pp]|[Mm][Ee][Dd][Ii][Uu][Mm][Ii][Nn][Tt]|[Mm][Oo][Nn][Ee][Yy]|[Nn][Cc][Hh][Aa][Rr]|[Nn][Uu][Mm][Bb][Ee][Rr]|[Nn][Uu][Mm][Ee][Rr][Ii][Cc]|[Nn][Vv][Aa][Rr][Cc][Hh][Aa][Rr]|[Oo][Bb][Jj][Ee][Cc][Tt]|[Pp][Oo][Ii][Nn][Tt]|[Rr][Aa][Ww]|[Rr][Ee][Aa][Ll]|[Rr][Ee][Cc][Oo][Rr][Dd]|[Rr][Oo][Ww]|[Ss][Ee][Rr][Ii][Aa][Ll]|[Ss][Mm][Aa][Ll][Ll][Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]|[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Ss][Tt][Rr][Ii][Nn][Gg]|[Ss][Tt][Rr][Uu][Cc][Tt]|[Ss][Uu][Pp][Ee][Rr]|[Tt][Ee][Xx][Tt]|[Tt][Ii][Mm][Ee]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]_[Ll][Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]_[Nn][Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]_[Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp][Nn][Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp][Tt][Zz]|[Tt][Ii][Nn][Yy][Ii][Nn][Tt]|[Uu][Nn][Ii][Qq][Uu][Ee][Ii][Dd][Ee][Nn][Tt][Ii][Ff][Ii][Ee][Rr]|[Uu][Uu][Ii][Dd]|[Vv][Aa][Rr][Bb][Ii][Nn][Aa][Rr][Yy]|[Vv][Aa][Rr][Cc][Hh][Aa][Rr]|[Vv][Aa][Rr][Cc][Hh][Aa][Rr]2|[Vv][Aa][Rr][Ii][Aa][Nn][Tt]|[Vv][Ee][Cc][Tt][Oo][Rr]|[Yy][Ee][Aa][Rr])[ \t\n\r(<\\[]"
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^[ \t]*([Aa][Rr][Rr][Aa][Yy]|[Bb][Ii][Gg][Ii][Nn][Tt]|[Bb][Ii][Gg][Nn][Uu][Mm][Ee][Rr][Ii][Cc]|[Bb][Ii][Gg][Ss][Ee][Rr][Ii][Aa][Ll]|[Bb][Ii][Nn][Aa][Rr][Yy]|[Bb][Ii][Tt]|[Bb][Ll][Oo][Bb]|[Bb][Oo][Oo][Ll]|[Bb][Oo][Oo][Ll][Ee][Aa][Nn]|[Bb][Yy][Tt][Ee][Aa]|[Bb][Yy][Tt][Ee][Ss]|[Cc][Hh][Aa][Rr]|[Cc][Hh][Aa][Rr][Aa][Cc][Tt][Ee][Rr]|[Cc][Ll][Oo][Bb]|[Dd][Aa][Tt][Ee]|[Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]|[Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]2|[Dd][Ee][Cc]|[Dd][Ee][Cc][Ii][Mm][Aa][Ll]|[Dd][Oo][Uu][Bb][Ll][Ee]|[Ee][Nn][Uu][Mm]|[Ff][Ll][Oo][Aa][Tt]|[Ff][Ll][Oo][Aa][Tt]32|[Ff][Ll][Oo][Aa][Tt]4|[Ff][Ll][Oo][Aa][Tt]64|[Ff][Ll][Oo][Aa][Tt]8|[Gg][Ee][Oo][Gg][Rr][Aa][Pp][Hh][Yy]|[Gg][Ee][Oo][Mm]|[Gg][Ee][Oo][Mm][Ee][Tt][Rr][Yy]|[Gg][Uu][Ii][Dd]|[Hh][Ll][Ll]|[Ii][Nn][Tt]|[Ii][Nn][Tt]16|[Ii][Nn][Tt]2|[Ii][Nn][Tt]32|[Ii][Nn][Tt]4|[Ii][Nn][Tt]64|[Ii][Nn][Tt]8|[Ii][Nn][Tt][Ee][Gg][Ee][Rr]|[Ii][Nn][Tt][Ee][Rr][Vv][Aa][Ll]|[Jj][Ss][Oo][Nn]|[Jj][Ss][Oo][Nn][Bb]|[Ll][Oo][Nn][Gg]|[Ll][Oo][Nn][Gg][Ii][Nn][Tt]|[Mm][Aa][Pp]|[Mm][Ee][Dd][Ii][Uu][Mm][Ii][Nn][Tt]|[Mm][Oo][Nn][Ee][Yy]|[Nn][Cc][Hh][Aa][Rr]|[Nn][Uu][Mm][Bb][Ee][Rr]|[Nn][Uu][Mm][Ee][Rr][Ii][Cc]|[Nn][Vv][Aa][Rr][Cc][Hh][Aa][Rr]|[Oo][Bb][Jj][Ee][Cc][Tt]|[Pp][Oo][Ii][Nn][Tt]|[Rr][Aa][Ww]|[Rr][Ee][Aa][Ll]|[Rr][Ee][Cc][Oo][Rr][Dd]|[Rr][Oo][Ww]|[Ss][Ee][Rr][Ii][Aa][Ll]|[Ss][Mm][Aa][Ll][Ll][Dd][Aa][Tt][Ee][Tt][Ii][Mm][Ee]|[Ss][Mm][Aa][Ll][Ll][Ii][Nn][Tt]|[Ss][Tt][Rr][Ii][Nn][Gg]|[Ss][Tt][Rr][Uu][Cc][Tt]|[Ss][Uu][Pp][Ee][Rr]|[Tt][Ee][Xx][Tt]|[Tt][Ii][Mm][Ee]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]_[Ll][Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]_[Nn][Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp]_[Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp][Nn][Tt][Zz]|[Tt][Ii][Mm][Ee][Ss][Tt][Aa][Mm][Pp][Tt][Zz]|[Tt][Ii][Nn][Yy][Ii][Nn][Tt]|[Uu][Nn][Ii][Qq][Uu][Ee][Ii][Dd][Ee][Nn][Tt][Ii][Ff][Ii][Ee][Rr]|[Uu][Uu][Ii][Dd]|[Vv][Aa][Rr][Bb][Ii][Nn][Aa][Rr][Yy]|[Vv][Aa][Rr][Cc][Hh][Aa][Rr]|[Vv][Aa][Rr][Cc][Hh][Aa][Rr]2|[Vv][Aa][Rr][Ii][Aa][Nn][Tt]|[Vv][Ee][Cc][Tt][Oo][Rr]|[Yy][Ee][Aa][Rr])$"
+        }
+      ],
+      "title": "unknown-type",
+      "description": "This type does not begin with a type name from the register. It is valid. Check the spelling, or register the name."
+    },
+    "consumeRef": {
+      "type": "object",
+      "properties": {
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    },
+    "consumerRef": {
+      "type": "object",
+      "properties": {
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    },
+    "dqRule": {
+      "type": "object",
+      "anyOf": [
+        {
+          "not": {
+            "required": [
+              "type",
+              "threshold"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "completeness",
+                  "uniqueness",
+                  "valid_values",
+                  "accuracy"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "threshold": {
+              "minimum": 0,
+              "maximum": 1,
+              "not": {
+                "enum": [
+                  0
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "title": "share-out-of-range",
+      "description": "For this type, threshold is a share of the rows: more than 0 and at most 1. Write 99 percent as 0.99. A limit for the values themselves is written in the validationRules of the column."
+    },
+    "dqSpec": {
+      "type": "object",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dqRule"
+          }
+        }
+      }
+    },
+    "embeddedLogicPattern": {
+      "type": "object",
+      "properties": {
+        "language": {
+          "enum": [
+            "flink_sql",
+            "pyspark",
+            "python",
+            "r",
+            "scala",
+            "sql"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "spark": {
+              "$ref": "#/$defs/experimentalPart"
+            }
+          }
+        }
+      }
+    },
+    "environmentConfig": {
+      "type": "object",
+      "properties": {
+        "exposes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "binding": {
+                "$ref": "#/$defs/binding"
+              },
+              "extensions": {
+                "$ref": "#/$defs/extensions"
+              }
+            }
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    },
+    "experimentalPart": {
+      "not": {},
+      "title": "experimental-part",
+      "description": "0.7.7 has this member as an experimental part. 0.8 accepts it here, because 0.7.6 accepts any member in this object, but gives it no meaning. So a tool can ignore it."
+    },
+    "expose": {
+      "type": "object",
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/exposeContract"
+        },
+        "policy": {
+          "$ref": "#/$defs/exposePolicy"
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "observability": {
+          "$ref": "#/$defs/observability"
+        },
+        "iceberg": {
+          "type": "object",
+          "properties": {
+            "maintenance": {
+              "$ref": "#/$defs/experimentalPart"
+            }
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/extensions"
+        }
+      }
+    },
+    "exposeContract": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "dq": {
+          "$ref": "#/$defs/dqSpec"
+        }
+      }
+    },
+    "exposePolicy": {
+      "type": "object",
+      "properties": {
+        "authz": {
+          "type": "object",
+          "properties": {
+            "columnRestrictions": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "principal",
+                  "access"
+                ],
+                "anyOf": [
+                  {
+                    "required": [
+                      "columns"
+                    ],
+                    "properties": {
+                      "columns": {
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "tag"
+                    ]
+                  }
+                ],
+                "title": "restriction-without-effect",
+                "description": "Without a principal, an access, and columns or a tag, this entry restricts nothing."
+              }
+            }
+          }
+        },
+        "privacy": {
+          "type": "object",
+          "properties": {
+            "masking": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "params": {
+                    "type": "object",
+                    "properties": {
+                      "family": {
+                        "$ref": "#/$defs/experimentalPart"
+                      },
+                      "key": {
+                        "$ref": "#/$defs/useEnvironment"
+                      },
+                      "keyEnv": {
+                        "$ref": "#/$defs/ownVariable"
+                      },
+                      "maxDays": {
+                        "$ref": "#/$defs/experimentalPart"
+                      },
+                      "maxPercent": {
+                        "$ref": "#/$defs/experimentalPart"
+                      },
+                      "minDays": {
+                        "$ref": "#/$defs/experimentalPart"
+                      },
+                      "minPercent": {
+                        "$ref": "#/$defs/experimentalPart"
+                      },
+                      "salt": {
+                        "$ref": "#/$defs/useEnvironment"
+                      },
+                      "saltEnv": {
+                        "$ref": "#/$defs/ownVariable"
+                      },
+                      "secretEnv": {
+                        "$ref": "#/$defs/experimentalPart"
+                      },
+                      "secretKeyring": {
+                        "$ref": "#/$defs/experimentalPart"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "extensionName": {
+      "type": "string",
+      "if": {
+        "not": {
+          "pattern": "^([A-Za-z]{2,63}|xn--[A-Za-z0-9-]+)\\.[A-Za-z0-9]"
+        }
+      },
+      "then": {
+        "enum": [
+          "customScaffold"
+        ],
+        "title": "unknown-name",
+        "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/extensionName"
+      }
+    },
+    "hybridReferencePattern": {
+      "type": "object",
+      "properties": {
+        "materializations": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "ephemeral",
+              "incremental",
+              "table",
+              "view"
+            ],
+            "title": "unknown-name",
+            "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          },
+          "properties": {}
+        }
+      }
+    },
+    "machineLearning": {
+      "type": "object",
+      "properties": {
+        "framework": {
+          "enum": [
+            "custom",
+            "kubeflow",
+            "mlflow",
+            "sagemaker",
+            "vertex_ai"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        }
+      }
+    },
+    "nestedType": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/columnType"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "key": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "value": {
+          "$ref": "#/$defs/nestedType"
+        }
+      }
+    },
+    "noSecret": {
+      "$comment": "The two forms of a placeholder that are in use. A connection has one secretRef, so a second secret needs a placeholder.",
+      "anyOf": [
+        {
+          "type": "string",
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
+        },
+        {
+          "type": "string",
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^\\{\\{ *env\\.[A-Za-z_][A-Za-z0-9_]* *\\}\\}$"
+        }
+      ],
+      "title": "secret-in-contract",
+      "description": "A contract does not carry a secret. Use secretRef, or a placeholder such as ${API_KEY}."
+    },
+    "notification": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "custom",
+            "email",
+            "file",
+            "log",
+            "pagerduty",
+            "slack",
+            "webhook"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        }
+      }
+    },
+    "observability": {
+      "type": "object",
+      "properties": {
+        "onBreach": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "custom",
+                  "email",
+                  "file",
+                  "log",
+                  "pagerduty",
+                  "slack",
+                  "webhook"
+                ],
+                "title": "unknown-name",
+                "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+              }
+            }
+          }
+        },
+        "alert": {
+          "type": "object",
+          "properties": {
+            "channels": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "custom",
+                      "email",
+                      "file",
+                      "log",
+                      "pagerduty",
+                      "slack",
+                      "webhook"
+                    ],
+                    "title": "unknown-name",
+                    "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "oneLine": {
+      "type": "string",
+      "not": {
+        "type": "string",
+        "pattern": "[\n\r]"
+      }
+    },
+    "orchestration": {
+      "type": "object",
+      "properties": {
+        "engine": {
+          "enum": [
+            "airflow",
+            "custom",
+            "dagster",
+            "kubeflow",
+            "none",
+            "prefect"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        },
+        "airflow": {
+          "$ref": "#/$defs/airflowOrchestration"
+        }
+      }
+    },
+    "ownVariable": {
+      "pattern": "^FLUID_PII_[A-Z0-9_]",
+      "title": "secret-variable-name",
+      "description": "The name of this variable does not begin with FLUID_PII_. The environment also holds other secrets, and a contract could name one of them. So a tool can refuse this name."
+    },
+    "packaging": {
+      "type": "object",
+      "properties": {
+        "containers": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "athenaWorkgroup",
+              "bucket",
+              "cluster",
+              "database",
+              "dataset",
+              "emrApplication",
+              "kmsKey",
+              "lfTagVocabulary",
+              "mwaaEnvironment",
+              "schema",
+              "schemaRegistry",
+              "warehouse"
+            ],
+            "title": "unknown-name",
+            "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          }
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "resources": {
+          "type": "object",
+          "properties": {
+            "computeClass": {
+              "$ref": "#/$defs/experimentalPart"
+            }
+          }
+        },
+        "platform": {
+          "enum": [
+            "athena",
+            "aws",
+            "azure",
+            "composer",
+            "confluent",
+            "databricks",
+            "fabric",
+            "gcp",
+            "glue",
+            "kafka",
+            "kubernetes",
+            "local",
+            "mwaa",
+            "other",
+            "palantir-foundry",
+            "pgvector",
+            "postgres",
+            "redshift",
+            "snowflake"
+          ],
+          "title": "unknown-name",
+          "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+        }
+      }
+    },
+    "secretReference": {
+      "type": "string",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^env://[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^file:///[^#?\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+$",
+          "not": {
+            "$ref": "#/$defs/oneLine",
+            "pattern": "^file://[^#?]*/(\\.\\.?)?(/|$)"
+          }
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^(vault|openbao)://[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_@=+-][A-Za-z0-9_.@=+/-]*#[A-Za-z0-9_.@-]+(\\?version=[1-9][0-9]*)?$",
+          "not": {
+            "pattern": "^[a-z]+://[^#]*/[/.#]"
+          }
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^(aws-sm|aws)://(arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+|[A-Za-z0-9/_+=.@-]{1,512})(#[A-Za-z0-9_.@-]+)?(\\?version=[A-Za-z0-9-]{32,64})?$"
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^(gcp-sm|gcp)://projects/[a-z0-9-]+/secrets/[A-Za-z0-9_-]{1,255}(/versions/([1-9][0-9]*|latest))?$"
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^(azure-kv|azure)://[A-Za-z0-9-]{3,24}/[A-Za-z0-9-]{1,127}(\\?version=[0-9a-f]{32})?$"
+        },
+        {
+          "$ref": "#/$defs/oneLine",
+          "pattern": "^[a-z][a-z0-9+.-]*://[^#?@\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+(#[A-Za-z0-9_.@-]+)?(\\?version=[A-Za-z0-9._-]+)?$",
+          "not": {
+            "pattern": "^(env|file|vault|openbao|aws-sm|aws|gcp-sm|gcp|azure-kv|azure)://"
+          }
+        }
+      ],
+      "title": "unknown-secret-address",
+      "description": "This is not the address of a secret in a form that is known for env, file, vault, aws-sm, gcp-sm or azure-kv. Write the store and the place, such as env://DB_PASSWORD, and never the secret itself."
+    },
+    "sovereignty": {
+      "type": "object",
+      "properties": {
+        "transferMechanisms": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "Adequacy",
+              "BCRs",
+              "Consent",
+              "DPF",
+              "Derogation",
+              "SCCs"
+            ],
+            "title": "unknown-name",
+            "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          }
+        },
+        "regulatoryFramework": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "APPI",
+              "CCPA",
+              "CPRA",
+              "DPA",
+              "GDPR",
+              "HIPAA",
+              "LGPD",
+              "PDPA",
+              "PIPEDA",
+              "POPIA"
+            ],
+            "title": "unknown-name",
+            "description": "This name is not in the register. It is valid, but a tool may not know it. Check the spelling, or register the name."
+          }
+        }
+      }
+    },
+    "useEnvironment": {
+      "not": {},
+      "title": "salt-or-key-in-contract",
+      "description": "A salt or a key does not stand in a contract. Name the environment variable that holds it, with saltEnv or keyEnv."
+    },
+    "useSecretRef": {
+      "not": {},
+      "title": "secret-without-reference",
+      "description": "This secret does not stand in a contract, not even as a placeholder. Name it with secretRef, such as env://DB_PASSWORD."
+    }
+  }
+}

@@ -52,6 +52,10 @@ _TIMESTAMP = re.compile(r"(timestamp|timestamp_ltz)\(\s*([0-6])\s*\)")
 MAX_DEPTH = 32
 
 
+class UnknownTypeName(ValueError):
+    """A type name this module has no physical type for. FLUID 0.8.0 takes any name."""
+
+
 @dataclass(frozen=True)
 class LogicalType:
     kind: str
@@ -112,7 +116,9 @@ def parse_type(spec: Mapping[str, Any], *, path: str = "$", depth: int = 0) -> L
     children = {"fields", "element", "key", "value"} & spec.keys()
     allowed = {"struct": {"fields"}, "array": {"element"}, "map": {"key", "value"}}.get(kind, set())
     if children - allowed:
-        raise ValueError(f"{path}: {kind} cannot declare {sorted(children - allowed)}")
+        known = kind in _FLINK or kind in {"struct", "array", "map", "decimal"}
+        error = ValueError if known else UnknownTypeName
+        raise error(f"{path}: {kind} cannot declare {sorted(children - allowed)}")
 
     def child(key: str) -> LogicalType:
         value = spec.get(key)
@@ -127,7 +133,9 @@ def parse_type(spec: Mapping[str, Any], *, path: str = "$", depth: int = 0) -> L
         return LogicalType(kind, required, element=child("element"))
     if kind == "map":
         key, value = child("key"), child("value")
-        if key.kind != "string" or not key.required:
+        if key.kind != "string":
+            raise UnknownTypeName(f"{path}.key: supported map keys are required strings")
+        if not key.required:
             raise ValueError(f"{path}.key: supported map keys are required strings")
         return LogicalType(kind, required, key=key, value=value)
     decimal = _DECIMAL.fullmatch(raw)
@@ -142,7 +150,7 @@ def parse_type(spec: Mapping[str, Any], *, path: str = "$", depth: int = 0) -> L
     if timestamp:
         return LogicalType(timestamp[1], required, precision=int(timestamp[2]))
     if kind not in _FLINK:
-        raise ValueError(
+        raise UnknownTypeName(
             f"{path}: unsupported streaming type {raw!r}; declare an explicit typed mapping"
         )
     return LogicalType(kind, required)
@@ -167,6 +175,27 @@ def parse_fields(
         names.add(name.casefold())
         result.append((name, parse_type(field, path=f"{path}.{name}", depth=depth)))
     return tuple(result)
+
+
+def with_required_map_keys(column: Any) -> Any:
+    """``column`` with ``required: true`` on each map key that does not say: in FLUID 0.8.0 the
+    key of a map is never missing. A new mapping where one changes, else ``column`` itself."""
+    if not isinstance(column, Mapping):
+        return column
+    changed: dict[str, Any] = {}
+    fields = column.get("fields")
+    if isinstance(fields, list):
+        inner = [with_required_map_keys(field) for field in fields]
+        if any(new is not old for new, old in zip(inner, fields, strict=True)):
+            changed["fields"] = inner
+    for member in ("element", "key", "value"):
+        if member in column:
+            new = with_required_map_keys(column[member])
+            if member == "key" and isinstance(new, Mapping) and "required" not in new:
+                new = {**new, "required": True}
+            if new is not column[member]:
+                changed[member] = new
+    return {**column, **changed} if changed else column
 
 
 def columns_sql(fields: Sequence[tuple[str, LogicalType]]) -> str:

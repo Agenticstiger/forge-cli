@@ -73,7 +73,7 @@ PRODUCT_TAGS = {
     "fluid_product_id": "dbx.fake.orders",
     "fluid_product_name": "Databricks test orders",
     "fluid_layer": "Gold",
-    "fluid_version": "0.7.6",
+    "fluid_version": os.environ.get("FLUID_TRY_AS") or "0.7.6",  # the preview rehearsal
     "fluid_owner_team": "data-platform",
 }
 

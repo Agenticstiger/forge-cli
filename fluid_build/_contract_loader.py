@@ -362,10 +362,11 @@ def _read_bundle_contract(
 
 def _as_loaded(contract: Dict[str, Any]) -> Dict[str, Any]:
     """A bundle's contract with the rewrites :func:`load_contract_with_overlay` applies to a
-    contract file, in its order: value aliases, then the legacy ``build:``. Applied where a
+    contract file, in its order: value aliases, the legacy ``build:``, then the map keys of
+    0.8.0. Applied where a
     bundle is loaded (plan, apply, the API) and where ``fluid validate`` checks it;
     ``fluid bundle`` writes the contract as it was authored."""
-    return _normalize_singular_build_key(_normalize_contract_aliases(contract))
+    return _normalize_map_keys(_normalize_singular_build_key(_normalize_contract_aliases(contract)))
 
 
 def _load_bundle(
@@ -385,16 +386,17 @@ def refuse_unknown_contract(contract: Any) -> None:
     contract another way calls it before its first action.
 
     Raises:
-        CLIError: ``contract_version_unknown`` or ``contract_required_extension_unknown``.
+        CLIError: ``contract_version_unknown``, ``contract_preview_replaced``,
+            ``contract_required_extension_unknown`` or ``contract_tool_part_not_read``.
     """
     from fluid_build import _schema_versions
 
     found = _schema_versions.why_not_act(contract)
     if found is not None:
         event, reason = found
-        raise _UnknownContract(
-            1, event, {"message": f"{reason} Nothing was built. Upgrade data-product-forge."}
-        )
+        unknown = event in ("contract_version_unknown", "contract_required_extension_unknown")
+        upgrade = " Upgrade data-product-forge." if unknown else ""
+        raise _UnknownContract(1, event, {"message": f"{reason} Nothing was built.{upgrade}"})
 
 
 def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger) -> Dict[str, Any]:
@@ -406,7 +408,9 @@ def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger
     contract = load_contract_with_overlay(path, env, logger, acts=False)
     from fluid_build import _schema_versions
 
-    if _schema_versions.why_not_act(contract) is not None:
+    found = _schema_versions.why_not_act(contract)
+    # A tool part is refused where it would be acted on; an expose is read without it.
+    if found is not None and found[0] != "contract_tool_part_not_read":
         said = f"fluidVersion {str(contract.get('fluidVersion'))[:64]!r}"
         if contract.get("requiredExtensions"):
             said += f" and requiredExtensions {repr(contract.get('requiredExtensions'))[:200]}"
@@ -477,6 +481,7 @@ def load_contract_with_overlay(
     # (the runner logs "No builds defined in contract" and returns 0).
     # Coerce here so both schema forms behave identically end-to-end.
     contract = _normalize_singular_build_key(contract)
+    contract = _normalize_map_keys(contract)
     if acts:
         refuse_unknown_contract(contract)
     return contract
@@ -805,6 +810,25 @@ def _normalize_contract_aliases(contract: Dict[str, Any]) -> Dict[str, Any]:
         elif isinstance(sub, dict):
             _rewrite_at_path(sub, rest, mapping)
 
+    return contract
+
+
+def _normalize_map_keys(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """In a contract of 0.8.0, write ``required: true`` on each map key that does not say, so
+    every reader of the types takes it as the version means it. An older one is untouched."""
+    from fluid_build._schema_versions import at_least
+    from fluid_build._tool_parts import SINCE
+
+    if not isinstance(contract, dict) or not at_least(contract.get("fluidVersion"), SINCE):
+        return contract
+    from fluid_build.streaming.types import with_required_map_keys
+
+    exposes = contract.get("exposes")
+    for expose in exposes if isinstance(exposes, list) else []:
+        declared = expose.get("contract") if isinstance(expose, dict) else None
+        columns = declared.get("schema") if isinstance(declared, dict) else None
+        if isinstance(columns, list):
+            declared["schema"] = [with_required_map_keys(column) for column in columns]
     return contract
 
 

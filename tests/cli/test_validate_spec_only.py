@@ -209,7 +209,7 @@ class TestTheSchemaDecides:
 
 
 class TestVersions:
-    @pytest.mark.parametrize("version", ["0.9.9", "0.7", "0.8.0-preview.1", "next"])
+    @pytest.mark.parametrize("version", ["0.9.9", "0.7", "0.8.0-preview.2", "next"])
     def test_an_unknown_version_gets_the_words_of_plan_and_no_download(
         self,
         folder: Path,

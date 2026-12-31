@@ -5,6 +5,7 @@
 
 from types import SimpleNamespace
 
+from fluid_build._schema_versions import is_preview
 from fluid_build.cli.version_cmd import _format_supported_versions, _gather_version_info
 from fluid_build.schema_manager import FluidSchemaManager
 
@@ -36,7 +37,9 @@ def test_preview_versions_are_listed_and_labelled():
     spec = _gather_version_info(SimpleNamespace(verbose=False))["spec_versions"]
 
     assert spec["preview"] == [
-        v for v in FluidSchemaManager.BUNDLED_VERSIONS if v in FluidSchemaManager.PREVIEW_VERSIONS
+        v
+        for v in FluidSchemaManager.BUNDLED_VERSIONS
+        if is_preview(v, FluidSchemaManager.PREVIEW_VERSIONS)
     ]
     # A preview stays *supported* (it validates when a contract declares it)…
     for preview in spec["preview"]:

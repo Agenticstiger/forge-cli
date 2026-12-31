@@ -35,6 +35,8 @@ import re
 import socket
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from ..._schema_versions import at_least
+from ..._tool_parts import SINCE
 from ...policy._common import mapping_at
 from ...schema_registry.reference import RegistryShapeError, produced_subjects
 from ..base import UnsupportedBindingError
@@ -188,7 +190,19 @@ def contract_refusals(contract: Mapping[str, Any]) -> List[UnsupportedBindingErr
     for message in errors:
         found.append(_refusal("topic-invalid", message))
     for spec in specs:
-        if spec.block is None:
+        if spec.block is None and at_least(contract.get("fluidVersion"), SINCE):
+            found.append(
+                _refusal(
+                    "topic-block-missing",
+                    f"{spec.where}.binding.properties.topic: fluid apply creates no Kafka topic "
+                    f"for fluidVersion {str(contract.get('fluidVersion'))[:64]}, because the "
+                    "settings of a topic come back as an extension of Forge, which this "
+                    "version does not read yet.",
+                    f"To have fluid apply create topic {spec.name!r}, keep the contract on "
+                    "fluidVersion 0.7.7 and declare the settings there.",
+                )
+            )
+        elif spec.block is None:
             found.append(
                 _refusal(
                     "topic-block-missing",

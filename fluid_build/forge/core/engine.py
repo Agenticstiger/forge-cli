@@ -497,10 +497,12 @@ class ForgeEngine:
                     from fluid_build.schema_manager import FluidSchemaManager
 
                     available = FluidSchemaManager.BUNDLED_VERSIONS
+                    default = FluidSchemaManager.latest_bundled_version()
                 except Exception:  # noqa: BLE001
                     available = ["0.4.0", "0.5.7", "0.7.1", "0.7.2"]
+                    default = available[-1]
                 version_choice = Prompt.ask(
-                    "FLUID specification version", choices=available, default=available[-1]
+                    "FLUID specification version", choices=available, default=default
                 )
                 self.project_config["fluid_version"] = version_choice
 

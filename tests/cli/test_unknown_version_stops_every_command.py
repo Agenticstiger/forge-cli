@@ -68,7 +68,7 @@ _BASE: Dict[str, Any] = {
 #: what the refusal names).
 UNKNOWN = {
     "version": ("9.9.9", False, {}, "9.9.9"),
-    "downloaded": ("0.8.0-preview.1", True, {}, "0.8.0-preview.1"),
+    "downloaded": ("0.7.8", True, {}, "0.7.8"),
     "extension": ("0.7.5", False, {"requiredExtensions": ["com.example.costs"]}, "example.costs"),
 }
 

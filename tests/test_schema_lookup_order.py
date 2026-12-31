@@ -26,7 +26,7 @@ from fluid_build.schema_manager import (
 pytestmark = pytest.mark.unit
 
 BUNDLED = "0.7.7"
-NOT_BUNDLED = "9.9.9"
+NOT_BUNDLED = "0.7.9"  # from 0.8 on nothing is read from the cache or downloaded
 UPSTREAM_COPY = {"title": "a download of the same version", "type": "object"}
 DOWNLOAD_THAT_REFUSES_EVERY_CONTRACT = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

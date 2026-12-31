@@ -413,6 +413,20 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "schema-evolution",
     ),
+    "contract_preview_replaced": (
+        [
+            "Set the contract's fluidVersion to the preview the message names",
+            "Run 'fluid validate --list-versions' to see the versions this CLI has",
+        ],
+        "schema-evolution",
+    ),
+    "contract_tool_part_not_read": (
+        [
+            "Keep the contract on fluidVersion 0.7.7 until this part is an extension Forge reads",
+            "Or remove the part the message names, if the product does not need it",
+        ],
+        "schema-evolution",
+    ),
     "contract_required_extension_unknown": (
         [
             "Upgrade data-product-forge to a version that knows the extension",
@@ -2716,6 +2730,8 @@ _EXAMPLES: Dict[str, str] = {
     "schema_not_available": "fluidVersion: {FLUID_VERSION}\n",
     "contract_version_unsupported": "fluidVersion: {FLUID_VERSION}\n",
     "contract_version_unknown": "fluidVersion: {FLUID_VERSION}\n",
+    "contract_preview_replaced": "fluidVersion: {FLUID_VERSION}\n",
+    "contract_tool_part_not_read": "fluid validate contract.fluid.yaml --offline",
     "validation_error": _VERBOSE,
     "optional_dependency_missing": "fluid doctor",
     "contract_file_not_found": "fluid validate contract.fluid.yaml --offline",

@@ -25,7 +25,15 @@ from typing import (
     Tuple,
 )
 
-from fluid_build._schema_versions import at_least, of_a_removed_line, older_than, why_not_act
+from fluid_build import _tool_parts
+from fluid_build._schema_versions import (
+    at_least,
+    from_08_on,
+    is_preview,
+    of_a_removed_line,
+    older_than,
+    why_not_act,
+)
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.cli.console import error as console_error
 from fluid_build.observability.tracing import traced_stage as _traced_stage
@@ -600,7 +608,7 @@ def _spec_only_result(
     except CLIError as exc:  # this run ends with 0 or 1
         raise CLIError(1, exc.event, exc.context)
     schema = schema_manager.get_schema(result.schema_version, offline_only=True)
-    schema_manager._validate_with_jsonschema(contract, schema, result, locate)
+    schema_manager._validate_with_jsonschema(contract, schema, result, locate, as_written=True)
     result.validation_time = time.time() - start
     return result
 
@@ -1080,7 +1088,7 @@ def _drop_preview_versions(versions: list[SchemaVersion]) -> list[SchemaVersion]
     import fluid_build.cli.validate as _self
 
     preview = _self.FluidSchemaManager.PREVIEW_VERSIONS
-    return [v for v in versions if str(v) not in preview]
+    return [v for v in versions if not is_preview(str(v), preview)]
 
 
 def _find_latest_compatible_version(args, schema_manager: FluidSchemaManager) -> SchemaVersion:
@@ -1363,6 +1371,8 @@ def _run_contract_rules(
     import fluid_build.cli.validate as _self
 
     _note_that_no_command_acts(validation_result, contract)
+    _refuse_advised_tool_part(validation_result, contract)
+    contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
 
     # FLUID 0.7.1+ governance validation
     if target_version and target_version >= _self.SchemaVersion.parse("0.7.1"):
@@ -2680,13 +2690,34 @@ def _note_that_no_command_acts(
     """A note, never a warning, for a contract this report reads and no command acts on: one of
     a version whose schema was downloaded, say."""
     unknown = why_not_act(contract)
-    if unknown is not None:
+    # An earlier preview and a tool part are errors of this report already.
+    said = ("contract_preview_replaced", "contract_tool_part_not_read")
+    # From 0.8 on no schema is downloaded, so the errors say it does not know the version.
+    if (
+        unknown is not None
+        and unknown[0] not in said
+        and not from_08_on(contract.get("fluidVersion"))
+    ):
         validation_result.add_note(
             f"{unknown[1]} This is a report on it: no command of this data-product-forge will "
             "act on it.",
             event="contract_not_acted_on",
             pointer="/fluidVersion",
         )
+
+
+def _refuse_advised_tool_part(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """The tool parts the check of a contract accepts (``_tool_parts.advised``): this report
+    refuses each, as every command that acts does."""
+    for path, name in _tool_parts.tool_parts(contract):
+        if _tool_parts.advised(path):
+            validation_result.add_error(
+                _tool_parts.message(contract, path, name),
+                event="contract_tool_part_not_read",
+                pointer=_tool_parts.pointer(path),
+            )
 
 
 def _old_form_check(

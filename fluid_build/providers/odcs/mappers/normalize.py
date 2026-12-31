@@ -137,13 +137,14 @@ def resolve_declared_version(recorded: Any) -> str:
     """
     # Function-local: schema_manager pulls in jsonschema, and the CLI's startup
     # budget (tests/perf/test_startup_budget.py) forbids that on ``--help``.
+    from fluid_build._schema_versions import is_preview
     from fluid_build.schema_manager import FluidSchemaManager
 
     default = FluidSchemaManager.latest_bundled_version()
     if recorded is None:
         return default
     if isinstance(recorded, str) and recorded in FluidSchemaManager.BUNDLED_VERSIONS:
-        if recorded in FluidSchemaManager.PREVIEW_VERSIONS:
+        if is_preview(recorded, FluidSchemaManager.PREVIEW_VERSIONS):
             LOG.info(
                 "Import: honouring the source document's recorded fluidVersion %s, a "
                 "PREVIEW schema version. The imported contract declares it because the "

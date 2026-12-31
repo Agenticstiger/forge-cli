@@ -31,7 +31,8 @@ SCHEMAS = REPO_ROOT / "fluid_build" / "schemas"
 
 def _type_schema(version: str) -> Dict[str, Any]:
     doc = json.loads((SCHEMAS / f"fluid-schema-{version}.json").read_text(encoding="utf-8"))
-    return doc["$defs"]["column"]["properties"]["type"]
+    # 0.8.0 writes the type as a reference, so the definitions go with it.
+    return {**doc["$defs"]["column"]["properties"]["type"], "$defs": doc["$defs"]}
 
 
 def _bundled_versions() -> List[str]:

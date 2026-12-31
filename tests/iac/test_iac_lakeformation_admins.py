@@ -31,7 +31,8 @@ ADMIN = "arn:aws:iam::111111111111:role/lake-admin"
 
 
 def _admins_descriptions():
-    for path in sorted(SCHEMAS.glob("fluid-schema-*.json")):
+    # The texts of the 0.7 schemas are forge's own; 0.8.0 is the specification's file.
+    for path in sorted(SCHEMAS.glob("fluid-schema-0.7.*.json")):
         schema = json.loads(path.read_text(encoding="utf-8"))
         governance = (schema.get("$defs") or {}).get("governance") or {}
         lake_formation = (governance.get("properties") or {}).get("lakeFormation")

@@ -1,0 +1,1695 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "schema": "https://open-data-protocol.github.io/fluid/schema/fluid-schema-0.8.0-preview.1.json",
+  "group": "advice-names",
+  "description": "Advice about names that are not in the register, at each place that takes such a name. Every contract here is valid.",
+  "cases": [
+    {
+      "description": "unknown platform, format and encodings of an output",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "acmedb",
+              "format": "acme_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "serialization": {
+                "key": "acme-key",
+                "value": "acme-value"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/binding/platform",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/exposes/0/binding/format",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/exposes/0/binding/serialization/key",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/exposes/0/binding/serialization/value",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered platform, format and encodings of an output",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "kafka",
+              "format": "kafka_topic",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "serialization": {
+                "key": "avro",
+                "value": "protobuf"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "unknown engine, materialization, runtime, orchestrator and channel of a build",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "hybrid-reference",
+            "engine": "acme-engine",
+            "properties": {
+              "model": "models/trips",
+              "materializations": {
+                "trips": "acme-shape"
+              }
+            },
+            "execution": {
+              "runtime": {
+                "platform": "acme-run"
+              },
+              "orchestration": {
+                "engine": "acme-flow"
+              },
+              "notifications": [
+                {
+                  "type": "acme-chat",
+                  "target": "bike-data"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/builds/0/engine",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/builds/0/properties/materializations/trips",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/builds/0/execution/runtime/platform",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/builds/0/execution/orchestration/engine",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/builds/0/execution/notifications/0/type",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered engine, materialization, runtime, orchestrator and channel of a build",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "hybrid-reference",
+            "engine": "dbt",
+            "properties": {
+              "model": "models/trips",
+              "materializations": {
+                "trips": "incremental"
+              }
+            },
+            "execution": {
+              "runtime": {
+                "platform": "kubernetes"
+              },
+              "orchestration": {
+                "engine": "airflow"
+              },
+              "notifications": [
+                {
+                  "type": "slack",
+                  "target": "bike-data"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "unknown language of the logic in a build",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "embedded-logic",
+          "engine": "sql",
+          "properties": {
+            "language": "acmeql",
+            "sql": "select 1"
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/language",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered language of the logic in a build",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "embedded-logic",
+          "engine": "spark",
+          "properties": {
+            "language": "pyspark",
+            "sql": "select 1"
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "unknown names at each place of an acquisition",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "acme-read"
+              }
+            },
+            "sink": {
+              "format": "acme-sink",
+              "catalog": "acme-cat"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "acme-dlq"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "acme-hub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "acme-target"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/reader/format",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/build/properties/sink/format",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/build/properties/sink/catalog",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/build/properties/delivery/dlq/sink/format",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/build/properties/catalog/register/0",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/target",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered names at each place of an acquisition",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "unknown framework, law, transfer mechanism, orchestrator and container",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "machineLearning": {
+          "framework": "acme-ml"
+        },
+        "sovereignty": {
+          "regulatoryFramework": [
+            "ACME-LAW"
+          ],
+          "transferMechanisms": [
+            "ACME-TRANSFER"
+          ]
+        },
+        "orchestration": {
+          "engine": "acme-flow"
+        },
+        "packaging": {
+          "containers": {
+            "acme-box": "shared"
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/machineLearning/framework",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/sovereignty/regulatoryFramework/0",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/sovereignty/transferMechanisms/0",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/orchestration/engine",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/packaging/containers",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered framework, law, transfer mechanism, orchestrator and container",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "machineLearning": {
+          "framework": "mlflow"
+        },
+        "sovereignty": {
+          "regulatoryFramework": [
+            "GDPR"
+          ],
+          "transferMechanisms": [
+            "SCCs"
+          ]
+        },
+        "orchestration": {
+          "engine": "dagster"
+        },
+        "packaging": {
+          "containers": {
+            "schema": "shared"
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "unknown kinds of channel for an alert and a breach",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "observability": {
+              "alert": {
+                "channels": [
+                  {
+                    "kind": "acme-pager"
+                  }
+                ]
+              },
+              "onBreach": [
+                {
+                  "type": "acme-chat"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/observability/alert/channels/0/kind",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/exposes/0/observability/onBreach/0/type",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered kinds of channel for an alert and a breach",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "observability": {
+              "alert": {
+                "channels": [
+                  {
+                    "kind": "email"
+                  }
+                ]
+              },
+              "onBreach": [
+                {
+                  "type": "pagerduty"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "two unknown names at one place count once",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "packaging": {
+          "containers": {
+            "acme-box": "shared",
+            "acme-bin": "isolated"
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/packaging/containers",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "unknown platform and format in the override for an environment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "environments": {
+          "prod": {
+            "exposes": [
+              {
+                "exposeId": "trips",
+                "binding": {
+                  "platform": "acmedb",
+                  "format": "acme_table",
+                  "location": {
+                    "schema": "public",
+                    "table": "trips"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/environments/prod/exposes/0/binding/platform",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/environments/prod/exposes/0/binding/format",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "registered platform and format in the override for an environment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "environments": {
+          "prod": {
+            "exposes": [
+              {
+                "exposeId": "trips",
+                "binding": {
+                  "platform": "snowflake",
+                  "format": "snowflake_table",
+                  "location": {
+                    "schema": "public",
+                    "table": "trips"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "an extension without a domain name in the override for an environment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "environments": {
+          "prod": {
+            "extensions": {
+              "retention": {}
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/environments/prod/extensions",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "a column type with its size, in capital letters",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "DECIMAL(18,4)"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a column type with the type of its members",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "array<string>"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a column type with a blank before it",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": " Vector(768)"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a known column type over two lines",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "struct<id:int,\n  label:string>"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a column type with a typing error",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "intege"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/contract/schema/0/type",
+          "id": "unknown-type"
+        }
+      ]
+    },
+    {
+      "description": "a column type with a letter that the known name does not have",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "intéger"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/contract/schema/0/type",
+          "id": "unknown-type"
+        }
+      ]
+    },
+    {
+      "description": "a column type with a hyphen after a known name",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "date-tim"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/contract/schema/0/type",
+          "id": "unknown-type"
+        }
+      ]
+    },
+    {
+      "description": "a column type with the number of its members",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "integer[3]"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "an unknown column type over two lines",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "intege\n(10)"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/contract/schema/0/type",
+          "id": "unknown-type"
+        }
+      ]
+    },
+    {
+      "description": "an engine that begins with dbt-",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "engine": "dbt-glue",
+          "properties": {
+            "model": "models/trips"
+          },
+          "pattern": "hybrid-reference"
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "the same engine without the hyphen",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "engine": "dbtglue",
+          "properties": {
+            "model": "models/trips"
+          },
+          "pattern": "hybrid-reference"
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/engine",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "an extension with a domain name, also required",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "extensions": {
+          "com.example.retention": {}
+        },
+        "requiredExtensions": [
+          "com.example.retention"
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a registered extension without a domain name",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "extensions": {
+          "customScaffold": {}
+        },
+        "requiredExtensions": [
+          "customScaffold"
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "an unknown extension without a domain name, also required",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "extensions": {
+          "retention": {}
+        },
+        "requiredExtensions": [
+          "retention"
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/extensions",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/requiredExtensions/0",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "an extension with a version number, which is no domain name",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "extensions": {
+          "v1.2": {}
+        },
+        "requiredExtensions": [
+          "v1.2"
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/extensions",
+          "id": "unknown-name"
+        },
+        {
+          "pointer": "/requiredExtensions/0",
+          "id": "unknown-name"
+        }
+      ]
+    },
+    {
+      "description": "an unknown extension without a domain name on an output",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "extensions": {
+              "retention": {}
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/extensions",
+          "id": "unknown-name"
+        }
+      ]
+    }
+  ]
+}

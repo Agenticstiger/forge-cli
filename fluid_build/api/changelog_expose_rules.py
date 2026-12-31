@@ -61,6 +61,7 @@ EXPOSE_FIELDS: Mapping[str, Union[Compared, NotCompared, EachKey]] = {
     "version": Compared(("changelog_expose_rules.diff_expose_version",)),
     "kind": NotCompared("what a reader can do with another kind of interface is not graded"),
     "producer": NotCompared("who writes the records is provenance, not the interface"),
+    "extensions": NotCompared("what an extension holds is its own, and forge-cli reads none"),
     "tags": NotCompared(_ANNOTATION),
     "labels": NotCompared(_ANNOTATION),
     "contract": EachKey(),

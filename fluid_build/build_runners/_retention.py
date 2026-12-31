@@ -327,11 +327,11 @@ def with_contracts(base: ProductPolicies, paths: Sequence[Path]) -> ProductPolic
         seen[product] = path
         unknown = why_not_act(contract)
         if unknown is not None:  # its retention block may not mean what it reads as
+            upgrade = " Upgrade data-product-forge." if unknown[0].endswith("_unknown") else ""
             _refuse(
                 out,
                 product,
-                f"{path}: {unknown[1]} Nothing of this product was deleted. "
-                "Upgrade data-product-forge.",
+                f"{path}: {unknown[1]} Nothing of this product was deleted.{upgrade}",
             )
             continue
         if product in out.problems:

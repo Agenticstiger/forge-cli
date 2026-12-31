@@ -17,7 +17,7 @@ import platform
 import sys
 from typing import Any, Dict
 
-from fluid_build._schema_versions import BUNDLED_VERSIONS
+from fluid_build._schema_versions import BUNDLED_VERSIONS, is_preview
 from fluid_build.cli.console import cprint, cprint_json
 from fluid_build.cli.forge_banner import compact_next_line
 
@@ -98,7 +98,8 @@ def _gather_version_info(args) -> Dict[str, Any]:
     # opt-in preview as the default a control plane should author against.
     latest_version = FluidSchemaManager.latest_bundled_version()
     default_version = latest_version
-    preview_versions = [v for v in supported_versions if v in FluidSchemaManager.PREVIEW_VERSIONS]
+    preview = FluidSchemaManager.PREVIEW_VERSIONS
+    preview_versions = [v for v in supported_versions if is_preview(v, preview)]
     version_info = {
         "cli": {"version": CLI_VERSION, "api_version": "v1", "build": "production"},
         "spec_versions": {
