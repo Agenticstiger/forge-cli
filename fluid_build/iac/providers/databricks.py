@@ -189,7 +189,19 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from ...attribution.keys import (
     KEY_DOMAIN,
@@ -222,6 +234,7 @@ from ..provider_match import canonical_cloud, is_cloud
 from ..published_texts import all_label_refusals, label_refusals, published_texts
 from ..versions import required_providers
 from . import databricks_alerts as _alerts
+from . import databricks_lost_state as _lost_state
 from . import databricks_metrics as _metric_views
 from . import databricks_vacated as _vacated
 from .databricks_access import TableEnforcement, compile_enforcement
@@ -2799,6 +2812,22 @@ class DatabricksIacPlugin:
     ) -> List[ImportBlock]:
         return _compile(contract, os.environ).imports
 
+    def imports_by_name(
+        self,
+        contract: Mapping[str, Any],
+        in_state: Collection[str],
+        say: Optional[Callable[[str], None]] = None,
+        client_factory: Optional[Callable[[], Any]] = None,
+    ) -> List[ImportBlock]:
+        """The dbt jobs and owner alerts of the module that ``in_state`` does not hold and the
+        workspace has from an earlier apply, found by their names: their ids are the workspace's,
+        so :meth:`discover_imports` cannot give them (``databricks_lost_state.py``). Raises
+        :class:`UnsupportedBindingError` when a name does not say which one, before anything is
+        imported."""
+        return _lost_state.imports_by_name(
+            _compile(contract, os.environ).resources, in_state, say or print, client_factory
+        )
+
     def provider_block(self) -> Dict[str, Any]:
         return {"retry_timeout_seconds": RETRY_TIMEOUT_SECONDS}
 
@@ -2949,6 +2978,8 @@ class DatabricksIacPlugin:
             preview(targets, say, client_factory)
             _declare_keys(contract, say, client_factory, dry_run=True)
             _metric_views.preview(views, say, client_factory)
+            jobs = _compile(contract, os.environ).jobs
+            _lost_state.remove_old_tests(jobs, say, client_factory, dry_run=True)
         else:
             from .databricks_genie import preflight
 
@@ -2982,6 +3013,7 @@ class DatabricksIacPlugin:
         if not after_failed_apply:
             _declare_keys(contract, say, client_factory)
             _metric_views.post_apply(views, say, client_factory)
+            _lost_state.remove_old_tests(_compile(contract, os.environ).jobs, say, client_factory)
 
     def prepare_destroys(
         self,

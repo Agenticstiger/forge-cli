@@ -84,7 +84,7 @@ from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
 from . import databricks_names as names
 from .databricks_dbt_names import job_name_refusals, schemas_refusal
-from .databricks_dbt_tests import runs_rules, written_tables
+from .databricks_dbt_tests import rules_folders, runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
@@ -162,6 +162,9 @@ class DbtJob:
     root: str = ""
     #: The dbt tests its contract's DQ rules run as, by name (``databricks_dbt_tests.py``).
     tests: Tuple[str, ...] = ()
+    #: Below ``root``, the folders such tests are run from and nothing but forge-cli writes;
+    #: none for a Git source (``databricks_lost_state.remove_old_tests``).
+    test_folders: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -1287,6 +1290,7 @@ def _emit_job(
             files=tuple(rel for rel, _ in uploads),
             root=item.root,
             tests=source.tests,
+            test_folders=rules_folders(source.files) if source.git is None else (),
         )
     )
 
