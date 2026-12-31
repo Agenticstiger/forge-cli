@@ -19,6 +19,7 @@ request, until the release pull request folds them into this file.
   orchestrators, languages and catalogs. FLUID 0.8.0 takes any name, exactly as it is written,
   so Forge falls back to no default for it: `GCP` is not `gcp`, and `kafka` is not
   `kafka_topic`. The message names the place, the names Forge knows there and the likely one.
+  It quotes a `{{ env.NAME }}` as the contract writes it, never its value.
   A place that names nothing keeps its default. `fluid validate --spec-only`, the standard
   exports and `fluid docs` go on.
 - **A contract of that preview also stops where Forge would write something it does not
