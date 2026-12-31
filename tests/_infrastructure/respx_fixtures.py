@@ -250,10 +250,14 @@ class KafkaConnectMockServer:
     expand_status = 200
     #: The ``tasks`` of each ``/status`` answer in turn, the last one for all that follow.
     task_answers: Any = None
+    #: The status codes of the restart requests in turn, the last one for all that follow.
+    restart_answers: Any = None
 
     def __init__(self) -> None:
         self.connectors: Dict[str, Dict[str, Any]] = {}
         self.calls: List[str] = []
+        #: Each restart asked for, as ``<connector>`` or ``<connector>/<task>``.
+        self.restarts: List[str] = []
 
     def attach(self, router: "respx.Router") -> None:
         router.get("/connectors").mock(side_effect=self._list)
@@ -267,6 +271,11 @@ class KafkaConnectMockServer:
         router.delete(
             host="kafka-connect.test", port=8083, path__regex=r"^/connectors/[^/]+$"
         ).mock(side_effect=self._delete)
+        router.post(
+            host="kafka-connect.test",
+            port=8083,
+            path__regex=r"^/connectors/[^/]+(/tasks/\d+)?/restart$",
+        ).mock(side_effect=self._restart)
         router.get(
             host="kafka-connect.test", port=8083, path__regex=r"^/connectors/[^/]+/status$"
         ).mock(side_effect=self._status)
@@ -327,14 +336,21 @@ class KafkaConnectMockServer:
         name = request.url.path.split("/")[-2]
         if name not in self.connectors:
             return httpx.Response(404)
-        return httpx.Response(
-            200,
-            json={
-                "name": name,
-                "connector": {"state": "RUNNING", "worker_id": "test"},
-                "tasks": self._tasks(),
-            },
-        )
+        return httpx.Response(200, json={"name": name, **self.status_of(name)})
+
+    def status_of(self, name: str) -> Dict[str, Any]:
+        """What ``/status`` says about ``name``: a test replaces it to break a connector."""
+        return {"connector": {"state": "RUNNING", "worker_id": "test"}, "tasks": self._tasks()}
+
+    def _restart(self, request: Any) -> Any:
+        import httpx
+
+        parts = request.url.path.split("/")[2:-1]
+        self.restarts.append("/".join(part for part in parts if part != "tasks"))
+        answers = self.restart_answers or [204]
+        code = answers.pop(0) if len(answers) > 1 else answers[0]
+        # A refusal carries a body that must not be repeated.
+        return httpx.Response(code, json={"message": "body-of-the-worker"} if code >= 300 else None)
 
     def _tasks(self) -> Any:
         if not self.task_answers:

@@ -54,6 +54,7 @@ from .._acquisition_common import (
 from ..kafka_connect.runner import (
     KafkaConnectRestClient,
     _changes,
+    _judge,
     _poll_connector_health,
     settle_database_reader,
 )
@@ -463,14 +464,15 @@ def _execute_kafka_connect(
         # Connect is eventually consistent — /status returns 404 for the
         # first second or two after a fresh /connectors POST. The connector says RUNNING
         # while a task of it is FAILED, so the tasks are asked too.
-        connector_state, ok, traces = _poll_connector_health(
+        health = _poll_connector_health(
             client,
             connector_name,
             timeout=float(dbz_props.get("status_timeout_seconds") or 30.0),
             interval=float(dbz_props.get("poll_interval_seconds") or 0.5),
             changed=changed,
         )
-        failed_task_traces = _masked_traces(traces, config)
+        verdict = _judge("debezium", [(connector_name, health)], [config])
+        ok = verdict.ok
 
         stream_results = [
             StreamResult(
@@ -490,7 +492,7 @@ def _execute_kafka_connect(
             records_total=0,
             bytes_total=0,
             dlq_records=0,
-            error=None if ok else _not_running(connector_name, connector_state, failed_task_traces),
+            error=verdict.error,
             facets={
                 "engine": "debezium",
                 "mode": "kafka-connect",
@@ -498,8 +500,9 @@ def _execute_kafka_connect(
                 "connector_name": connector_name,
                 "connector_class": connector_class,
                 "snapshot_mode": snapshot_mode,
-                "connector_state": connector_state,
-                "failed_task_traces": failed_task_traces,
+                "connector_state": health.state,
+                "failed_task_traces": verdict.failed_task_traces,
+                "restarted": verdict.restarted,
                 "server_name": server_name,
                 "late_arrival_enabled": bool(late_arrival_policy.get("enabled")),
                 "late_arrival_budget_seconds": late_arrival_policy.get("allowed_lateness_seconds"),
@@ -511,28 +514,6 @@ def _execute_kafka_connect(
         return _failed(ctx, started_at, t_start, str(exc))
     finally:
         client.close()
-
-
-def _masked_traces(traces: List[str], config: Mapping[str, Any]) -> List[str]:
-    """The traces of the failed tasks as the run record keeps them: cut, and without the
-    passwords the connector was given."""
-    from ...observability.secret_redactor import redact_secret_text
-
-    keys = ("database.password", "mongodb.password")
-    secrets = [str(config[key]) for key in keys if config.get(key)]
-    return [redact_secret_text(str(t), extra_secrets=secrets)[:1000] for t in traces]
-
-
-def _not_running(connector_name: str, connector_state: str, traces: List[str]) -> str:
-    """Why the run failed, in one line: the first line of the first failed task's trace."""
-    for trace in traces:
-        if trace.strip():
-            line = trace.strip().splitlines()[0][:300]
-            return f"debezium: a task of connector {connector_name!r} FAILED: {line}"
-    return (
-        f"debezium: connector {connector_name!r} is not running (state {connector_state}); "
-        f"see GET /connectors/{connector_name}/status"
-    )
 
 
 def _properties_line(key: str, value: object) -> str:

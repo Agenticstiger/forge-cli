@@ -35,6 +35,8 @@ POSTGRES_CLASS = "io.debezium.connector.postgresql.PostgresConnector"
 MYSQL_CLASS = "io.debezium.connector.mysql.MySqlConnector"
 PASSWORD = "garden-only-pw"  # pragma: allowlist secret
 OTHER_PASSWORD = "library-only-pw"  # pragma: allowlist secret
+#: The slot a new connector of the plants gets.
+OWN = own_slot_name("bronze.shop.plants", "ingest")
 
 
 def _build(
@@ -144,8 +146,8 @@ class TestANewConnectorGetsItsOwnReader:
             assert _run(contract, tmp_path).state == RunState.SUCCEEDED
         plants = _deployed(kafka_connect_mock, engine)
         pots = _deployed(kafka_connect_mock, engine, "bronze.shop.pots")
-        assert plants["slot.name"] == "fluid_bronze_shop_plants_ingest"
-        assert pots["slot.name"] == "fluid_bronze_shop_pots_ingest"
+        assert plants["slot.name"] == OWN
+        assert pots["slot.name"] == own_slot_name("bronze.shop.pots", "ingest")
         # The publication of all tables is shared: it is what was there before.
         expected = "fluid_pub" if engine == "debezium" else None
         assert plants.get("publication.name") == pots.get("publication.name") == expected
@@ -176,7 +178,7 @@ class TestANewConnectorGetsItsOwnReader:
         filtered = {"publication.autocreate.mode": "filtered"}
         _run(_contract(_build("debezium", extra_config=filtered)), tmp_path)
         config = _deployed(kafka_connect_mock, "debezium")
-        assert config["publication.name"] == "fluid_bronze_shop_plants_ingest"
+        assert config["publication.name"] == OWN
 
 
 class TestWhatTheContractNames:
@@ -238,7 +240,7 @@ class TestAConnectorThatExistsKeepsWhatItHas:
         _there(kafka_connect_mock, _name("kafka-connect"), **{"connector.class": jdbc})
         _run(_contract(_build("kafka-connect")), tmp_path)
         config = _deployed(kafka_connect_mock, "kafka-connect")
-        assert config["slot.name"] == "fluid_bronze_shop_plants_ingest"
+        assert config["slot.name"] == OWN
 
 
 class TestASlotThatAnotherConnectorReads:
@@ -359,7 +361,7 @@ class TestAFailedTaskFailsTheRun:
             result, _ = self._apply("debezium", kafka_connect_mock, tmp_path, [self.DOWN])
         assert result.error.startswith(
             "debezium: a task of connector 'forge-debezium-bronze-shop-plants' FAILED: "
-            "io.debezium.DebeziumException: the offset is no longer available"
+            "the offset is no longer available"
         )
         assert "\n" not in result.error and "Task.java" not in result.error
         for text in (result.error, result.facets["failed_task_traces"][0], caplog.text):
@@ -473,10 +475,10 @@ class TestDebeziumServer:
 
     def test_a_new_one_gets_its_own_and_keeps_it(self):
         first = self._apply()
-        assert first["debezium.source.slot.name"] == "fluid_bronze_shop_plants_ingest"
+        assert first["debezium.source.slot.name"] == OWN
         assert first["debezium.source.publication.name"] == "fluid_pub"
         (self.state / "offsets.dat").write_bytes(b"offsets")
-        assert self._apply()["debezium.source.slot.name"] == "fluid_bronze_shop_plants_ingest"
+        assert self._apply()["debezium.source.slot.name"] == OWN
 
     def test_offsets_of_an_earlier_release_keep_fluid_slot(self):
         self.state.mkdir(parents=True)
@@ -492,7 +494,7 @@ class TestDebeziumServer:
         self.state.mkdir(parents=True)
         (self.state / "application.properties").write_text("debezium.source.slot.name=fluid_slot")
         props = self._apply()
-        assert props["debezium.source.slot.name"] == "fluid_bronze_shop_plants_ingest"
+        assert props["debezium.source.slot.name"] == OWN
 
     @pytest.mark.parametrize("ran", [False, True])
     def test_mysql(self, ran):
@@ -511,9 +513,22 @@ class TestDebeziumServer:
 
 class TestTheDerivedName:
     def test_it_is_readable_and_fits_postgres(self):
-        assert (
-            own_slot_name("Bronze.Shop-Plants", "Ingest 1") == "fluid_bronze_shop_plants_ingest_1"
-        )
+        name = own_slot_name("Bronze.Shop-Plants", "Ingest 1")
+        assert re.fullmatch(r"fluid_bronze_shop_plants_ingest_1_[0-9a-f]{8}", name)
+
+    @pytest.mark.parametrize(
+        "one, other",
+        [
+            (("orders", "eu_cdc"), ("orders_eu", "cdc")),
+            (("sales.eu", "cdc"), ("sales-eu", "cdc")),
+        ],
+        ids=["where-the-build-starts", "a-dot-and-a-dash"],
+    )
+    def test_two_that_read_alike_get_two(self, one, other):
+        names = [own_slot_name(*one), own_slot_name(*other)]
+        assert names[0] != names[1] and names[0][:-9] == names[1][:-9]
+        for name in names:
+            assert len(name) <= 63 and re.fullmatch(r"[a-z0-9_]+", name)
 
     def test_a_long_one_is_cut_with_a_digest(self):
         product = "bronze.shop." + "plants_" * 12
