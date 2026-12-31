@@ -10,6 +10,286 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.57.0] - 2026-12-31
+
+### Added
+
+- **The authoring skill looks for four facts.** A coding agent that uses
+  `authoring-fluid-contracts` writes what one row is, what a special value means, which unit
+  or currency a number is in, and what must not be added up into the descriptions, as far as
+  the request and the data say so. It asks for the rest in its report instead of guessing.
+- **`fluid forge` shows the questions that stay open.** A headless agent's final message is
+  printed after the contract passes (its last 4,000 characters, secrets masked), and a
+  one-call run lists up to 8 of the `# Open:` comment lines at the top of the contract it
+  wrote. The prompts name the same four facts, and a headless agent is told to assume nothing
+  about them.
+- **`fluid validate` notes the experimental parts of FLUID 0.7.7.** A contract that names 0.7.7
+  and uses any gets one line that names them, such as upkeep of Iceberg tables, and says that the
+  promise that later versions accept them does not cover them. A note, not a warning, also with
+  `--strict`. `--verbose` adds where each part is used, and in `--format json` the note's entry in
+  `issues` has `parts`: each part's `name`, the `pointer` of its first place and
+  `further_places`. Contracts of 0.7.1 to 0.7.6 get the output they got before.
+- **An editor schema for FLUID 0.7.7**, `fluid-authoring-schema-0.7.7.json`, beside the one for
+  0.7.6.
+- **A DuckDB build says which quality gates it does not check**, such as `unique`, `freshness` and
+  `row_count_anomaly`: as a note in `fluid validate` and as a warning in `fluid apply`. The run
+  goes on as before.
+- **`fluid validate --spec-only` checks only the rules of the FLUID specification.** The contract
+  is checked against the schema of the version it names, and against nothing else: no rule of
+  forge-cli about platforms or governance, no lint, no installed plugin, no dbt project beside the
+  contract, no environment variable a platform check reads and no network. It ends with 0 or 1,
+  and `--strict` changes nothing. Use it to ask whether a contract is right by FLUID. To build or
+  apply a contract, keep running `fluid validate` without it, which still refuses what a platform
+  cannot do. A `.tgz` bundle is refused with this option.
+
+### Changed
+
+- **A contract that is valid as 0.7.6 is no longer refused by 0.7.7 for an Airflow id, an `enum`
+  column type or a version.** `dagId` and `taskId` have no `maxLength` of 250, `$defs/semver` has
+  no `maxLength` of 256 (the limit 0.49.0 added is gone), and an `enum(...)` list as 0.7.6 took it
+  is accepted beside the level grammar. `fluid validate` warns in each place
+  (`contract_old_form`), so `--strict` still fails on it. An `enum` warning means that the levels
+  cannot be read, so rules on them are not checked.
+- **The list of endpoint names litellm reads covers litellm 1.116.0.** Its provider code reads
+  three new ones, each an address that a provider's key is sent to:
+  `ANTHROPIC_GOOGLE_CLOUD_BASE_URL`, `ANTHROPIC_GOOGLE_CLOUD_API_BASE` and `BIVIA_API_BASE`. A
+  project dotenv file may set one only together with `FLUID_LLM_API_KEY`, as for every other
+  name on the list.
+- **Breaking: no command acts on a contract that this version of Forge does not know.** A
+  `fluidVersion` of 0.7 or later that Forge has no bundled schema for (for example `"0.7"`,
+  `"0.7.0"` or `0.8.0-preview.1`), and any `requiredExtensions` entry, now stop the run with exit
+  code 1 before anything is built, published, served, granted or deleted
+  (`fluid diff --baseline` exits 2, as for any contract it cannot compare). This also holds after
+  `fluid validate` has downloaded a schema of that version. Before, `fluid bundle`, the exports,
+  `fluid policy` and others went on, and after a download `fluid apply` built the product. The
+  commands that give a verdict (`verify`, `test`, `contract-tests`, `contract-validation`, `diff`,
+  `privacy-audit`, `policy check`) refuse too, and so does `api.changelog.compare_contracts`.
+  `fluid retention sweep` leaves such a product unswept. `validate`, `docs`, `viz-graph`, `split`
+  and `datamesh-manager status` still read the contract, and `validate` adds a note. Contracts of a
+  version below 0.7 and contracts without a `fluidVersion` are read as before.
+- **A plugin that calls `load_contract_with_overlay` gets the same refusal.** A plugin that only
+  reads a contract passes `acts=False`.
+- **A preview version is no longer equal to the finished one.** `0.8.0-preview.1` comes before
+  `0.8.0`. The checks that a later version brings (merging overlay lists by identity, the rules
+  about valid data, the rule groups of `fluid validate`) answer the same for `0.8.0`, `0.8.3` and
+  `0.8.0-preview.1`.
+- **Breaking: a dbt build stops when the project's `profiles.yml` names a server that you have
+  not chosen.** 0.56.0 warned about it; now the run stops before dbt starts. The same holds for
+  `dbt-cloud.tenant_hostname` when dbt's artifact upload is switched on, and for a `profiles.yml`
+  that cannot be read. If the server is yours, do one of two things in the shell or CI
+  environment that runs the build:
+  - write the whole value as one variable in `profiles.yml`, such as
+    `host: "{{ env_var('WAREHOUSE_HOST') }}"`, and set `WAREHOUSE_HOST` there (not in a `.env`
+    file of the project), or
+  - add the server to `FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST`; the message gives the entry
+    where it can read the server's name.
+
+  `dbt-cloud.tenant_hostname` in `dbt_project.yml` can be written as one variable in the same way.
+- `fluid init --template` and the bundled blueprints write contracts of the default FLUID version
+  (0.7.6) instead of 0.7.5 and 0.7.4. Nothing to do.
+- **Breaking: a DuckDB build with `quality.onError: abort_run` now stops.** When a record fails a
+  gate of severity `error`, the run fails before the table is written, the position does not move
+  and no dead-letter file is made. Before, the record went to the dead-letter file and the run
+  ended with exit 0. To keep a run that goes on, set `onError: route_to_dlq`. A partitioned table
+  and an object store are written without a temporary file: a failing record that arrives in the
+  source during the write fails the run after the other records are written. The position does not
+  move, so in `incremental_append` the next run adds them a second time: delete the files the
+  failed run wrote first. The message says so.
+- **Breaking: `delivery.dlq.enabled: false` is now read by a DuckDB build.** With the queue
+  switched off, a record that fails a gate of severity `error` stops the run as `abort_run` does,
+  also with `onError: route_to_dlq`. Before, the setting did nothing and the record went to the
+  dead-letter file. To keep the dead-letter file, remove the setting. To go on without it, set
+  `onError: best_effort`: the failing records are then dropped, and the run says how many.
+- **Breaking: a gate of severity `info` or `warn` no longer keeps a record out of the table.** The
+  record is stored, and the run says how many records failed each gate, in the log and in the run
+  record. Before, such a record went to the dead-letter file. To keep it out of the table, set the
+  gate's severity to `error`. A record that lands now can fail a later step that never saw it, such
+  as a missing value in a column that is a required partition key.
+- **A contract of FLUID 0.7.7 or later whose `quality` names no `onError` follows FLUID's own
+  default, `route_to_dlq`.** A record that fails a gate of severity `error` goes to the dead-letter
+  file and a DuckDB run goes on. A contract of 0.7.1 to 0.7.6 keeps its result: both files are
+  written, then the run fails. Name `onError` to have the same in every version.
+- **A Meltano build in `incremental_append`, `incremental_dedup` or `cdc` reads the whole source
+  into a local DuckDB file.** Each run takes as long as a full refresh and warns: rows that the
+  source no longer has are not in the table. `fluid validate` says the same as a note. Set
+  `full_refresh` when that is what you want, or load into a platform that a Singer target
+  writes for real increments. In every mode, a source that sends nothing at all leaves the
+  table as it is. Nothing changes with a Singer target.
+- **Breaking: such a build fails where a full refresh of its source fails**, such as a column
+  that holds a number in one record and text in another.
+- **Breaking: a Meltano build into a local DuckDB file fails on a key of a later record that
+  cannot be a column**, such as a name with a dash. The key was dropped before. Rename it at
+  the source.
+- **Breaking: a DuckDB build in `incremental_dedup` or `incremental_merge` is refused**, by
+  `fluid validate` and before `fluid apply` reads anything. It wrote the rows of a run over the
+  file, so a run with nothing new left it empty. Use `incremental_append` or `full_refresh`.
+- **Breaking: a DuckDB build fails when the rows its quality gates reject cannot be read.**
+  Nothing of the stream is written and its position does not move. The message names the stream
+  and the type of the error, not its text. What is wrong with the query itself, such as a
+  `regex` gate on a number column, is still reported in DuckDB's words. An error about a value,
+  found while the rows are read, is not, because its text would show the value.
+- **Breaking: `fluid apply` stops before dbt builds a model that an earlier version wrote and
+  nobody has filled in**, on every warehouse. `fluid validate` fails where the project's files
+  show that the build runs such a model, and says it as a note where they do not. dbt replaced
+  the table of such a model with rows of NULLs, one row, none, or the rows of another model.
+  Write the model's SQL and delete its TODO lines. A project that you generate again holds new
+  placeholders only, and they stop too where the table has rows. A model in which you wrote SQL
+  or a comment is left alone. For a dbt build that runs as a Databricks job, `fluid apply` stops
+  where the files show it and warns otherwise.
+- **A rule that cannot be checked is reported as "not checked", not as passed.** This
+  holds for a `freshness` rule without a `window`, an `anomaly_detection` rule on `*`
+  without a `threshold` while the table has rows, and a `schema` rule on an expose that
+  declares no columns. `fluid test` counts them apart ("1 passed, 2 not checked"), the
+  JSON report adds `checks_not_checked` to its summary and `not_checked` to the rule
+  (whose `passed` is then false), JUnit marks the case as skipped, and
+  `--results-table` writes no row for it. `fluid validate` names each in a note. The
+  exit code does not change, also with `--strict`. To have the rule checked, state the
+  `window`, the `threshold` or the columns. A script that reads `passed` in the JSON
+  report should also read `not_checked`.
+- **The schema error for a boolean where a text is expected says to quote it.** YAML
+  reads `NO`, `yes`, `on` and `off` as true or false, so write `"NO"`.
+- **Breaking: an acquisition build that masks nothing is refused, on every target.** A `dlt`,
+  `meltano`, `airbyte`, `debezium` or `kafka-connect` build lands the rows as the source has
+  them. When one of its outputs declares `policy.privacy.masking`, `fluid validate`, the
+  commands that plan or apply, and the build itself now refuse it, for every `fluidVersion`.
+  Before, only a local output of `dlt`, `meltano` or `airbyte` was refused; elsewhere the run
+  got a note and exit 0, and the columns were stored unmasked. Snowflake and Databricks refused
+  such an expose already and say what they said.
+- **A build that can treat a column is accepted, with a note where the target gives one**:
+  `properties.dlt.source_module` or a `dlt` destination of your own (now also for a local
+  output), Singer `stream_maps`, and on Kafka Connect a setting such as `column.mask...`,
+  `column.truncate...`, a column include or exclude list or `transforms`, or a connector class
+  of your own. forge-cli does not check that the setting covers the declared columns:
+  `fluid verify` checks the landed values. `dbt`, SQL and Python builds are unchanged.
+- **A Singer tap of your own that masks by itself is refused too**, because its name does not say
+  so: name what it does in `stream_maps`.
+
+### Fixed
+
+- **A `valid_values` rule now uses its threshold.** With `>=` or `>` and a number from 0 to
+  below 1, `fluid test` passes when that share of the rows with a value holds an allowed
+  value, and the message of a failure names both numbers. Without such a threshold every
+  value has to be allowed, as before. A threshold of 0 with `>=` is such a case: every column
+  would meet it, so it is not read as a share. Nothing has to be changed in a contract.
+- **Allowed values can come from the column's type.** A rule that lists no values takes
+  them from a type such as `enum('bike','car')`, when the column has no `enum`, `regex` or
+  `range` validation rule and no `labels.references`.
+  The SodaCL export and the Databricks dbt job check such a rule too; the Snowflake data
+  metric functions do not read the type.
+- **Exports of a `valid_values` rule with a threshold below 1.**
+  - `fluid generate dbt-tests` and the dbt engine write `fluid_accepted_share`, a test with its
+    own macro, in place of `accepted_values`, and `fluid import dbt` reads it back. When
+    `dbt-tests` finds no macro folder, the rule keeps `accepted_values`, which allows no other
+    value, and a warning says so (`--macros-dir` names a folder).
+  - The SodaCL export bounds `invalid_percent`. Soda counts over all rows and rounds the
+    percentage to two decimals, so the check is never stricter than the rule; it is looser
+    when values are missing, and otherwise by less than 0.01 percentage points.
+  - The ODCS export leaves the rule out and says why.
+  - The Snowflake data metric functions leave the rule out and say why, so the next
+    `fluid apply` drops the one an earlier apply attached.
+  - A managed Flink stream judges each record by itself and does not read the threshold, as
+    before.
+- **A column of type `enum(...)` no longer fails the schema check of `fluid test`.** It is
+  compared as a string, which is how it is created.
+- **`fluid import meltano`, `singer`, `airbyte` and `dlt` write a valid contract whatever the
+  names are.** A space or a letter such as `ü` in a name went into the contract's id, which
+  `fluid validate` then refused; it becomes `_`. A missing or numeric name in the source no
+  longer stops the import.
+- **A Meltano build no longer loses rows in a local DuckDB file.** Each run replaced the table
+  with its own records, while a tap that was given the position of the last run sent only what
+  was new. The tap is given no position now, so it reads the whole source, as
+  `incremental_merge` already did.
+- **A Meltano run that fails keeps the table.** A `full_refresh` that failed left no table,
+  because the old one was dropped first.
+- **A Meltano build writes every column of its records into a local DuckDB file.** A table had
+  the columns of the first record only, so a key that a later record added was dropped without
+  a word, in every mode. Such a key that holds text in one record and a number in another is
+  kept as text.
+- **A DuckDB quality gate no longer drops a row with a NULL.** A `range` or `regex` gate put
+  such a row neither in the table nor in the dead-letter file, with exit 0. A NULL passes both
+  gates now, as it does for the other engines. Use a `not_null` gate for a column that must
+  have a value.
+- **A DuckDB build reads the rows its quality gates reject before it writes anything.** When
+  they could not be read, it wrote the table, moved the position on and ended with exit 0, and
+  those rows were neither in the table nor in the dead-letter file.
+- **A DuckDB `incremental_append` no longer adds the same rows again after a dead-letter file
+  that could not take the rejected rows.** The run wrote the table and then failed, so the next
+  run appended them once more. More rejected rows than `maxRecordsBeforeAbort`, or a file that
+  cannot be written, stop the run before the table is written now, so the table stays as it
+  was. A rejected row with a date inside a list or a struct reaches the file.
+
+### Upgrade notes
+
+- When a run stops with `ERR_CONTRACT_VERSION_UNKNOWN`, upgrade `data-product-forge`, or set
+  `fluidVersion` to one of the versions the message lists. Write `0.7.6`, not `"0.7"`.
+- **Upgrade every runner before a contract names a newer FLUID version.** 0.57.0 is the first
+  version that does not act on a contract whose version it does not know. An earlier one
+  downloads the schema when it can, and goes on by its own older rules.
+- When a run stops with `ERR_CONTRACT_REQUIRED_EXTENSION_UNKNOWN`, no version of Forge knows a
+  required extension yet: take the entry out only if whoever wrote the contract agrees that the
+  part may be ignored.
+- A build that reads another product's contract through `consumes[]` or a reference rule is not
+  stopped by that product's newer version. It logs one warning that names the file.
+- **Before a Meltano build moves from a local DuckDB file to a platform with a Singer target:**
+  run it once into the local file with this version, or delete
+  `.fluid/runs/<contract id>/<build id>/cursors/_singer.json`. An earlier version kept the tap's
+  position there, and the new table would lack every row before it.
+- **To get lost rows back you need a source that still holds them.** A Meltano build into a
+  local DuckDB file, in any mode, or a DuckDB build that you keep in `full_refresh`: run it
+  once.
+- A DuckDB build that goes on in `incremental_append`, also one whose quality gate dropped rows:
+  delete the landed file and the folder `.fluid/runs/<contract id>/<build id>/cursors/`, then
+  run it once. Without a position it reads the whole source. Do not change to `full_refresh`
+  and back: a DuckDB full refresh leaves the old position, and the next append then adds rows
+  a second time.
+- A table that dbt replaced: get it back from what the warehouse keeps, before you run anything.
+  The upgrade notes of 0.56.0 say how.
+- A row with a NULL in a column with a `range` or `regex` gate is in the table now. Where that
+  column is a required partition key of a Glue table, the run stops and names it.
+- **Change a refused build as the last sentence of the refusal says.** Where a DuckDB
+  acquisition build can read the source and fill the target, give the output such a build.
+  Elsewhere, such as Postgres or a topic, keep `policy.privacy.masking` and treat the columns
+  in the build, or land them with a `dlt` build and a source of your own that masks them.
+- **A `kafka-connect` or `debezium` build that names no `outputs`** can be refused for the
+  masked output of another build that names none either. Name the `outputs` of one of the two
+  builds.
+- **Debezium Server (`deployment.mode: embedded`) gets no `extra_config`**, so a `column.mask`
+  setting written there never reached it.
+- **Look at what such a build has filled already**: those columns are there as the source has
+  them. A connector that an earlier run created on Kafka Connect goes on copying until you
+  change or remove it.
+
+### Known issues
+
+- The known issues of 0.56.0 hold here too, except the two about DuckDB and Meltano builds that keep
+  only the rows of the last run.
+- **A contract that `fluid forge data-model` wrote holds `SELECT 1 AS placeholder` as the SQL of its
+  build.** `fluid apply` runs it like any SQL: a target that held rows then holds one row, and the run
+  ends with exit 0. `fluid validate` does not warn. 0.56.0 does this too. Write the SQL before the
+  first `fluid apply`, above all when you forge again over a product that is in use.
+- **Only a DuckDB build checks the gates under `properties.quality.gates`.** A build with another
+  engine, such as dlt or Meltano, stores every record, and neither `fluid validate` nor the run says
+  so. 0.56.0 does this too. Check the loaded table with rules under `contract.dq.rules` and
+  `fluid test`.
+- **`fluid generate dbt-tests` reads a list of allowed values with `|` between them as one value,**
+  such as `GOOD | SUSPECT`, so the dbt test fails for every row. `fluid test` splits it. Write the
+  list with commas. For a `valid_values` rule that names no `values`, the command writes a test that
+  dbt does not find: name the values in the rule. 0.56.0 does both too.
+- Some commands still go on with a contract of a known version that does not pass its schema, such as
+  `fluid publish`, `fluid verify`, `fluid policy compile` and the generators. Run `fluid validate`
+  before them, as `fluid ship` does.
+- **A DuckDB build that reads a file in a folder, such as `streams: [./data/people.csv]`, stops with
+  `FileNotFoundError` at the first record that fails a gate of severity `error`.** The dead-letter
+  file cannot be made there. Nothing is written, so no record is lost; 0.56.0 wrote the table and
+  then stopped. Until it is repaired, put the file beside the contract (`streams: [people.csv]`).
+- **`fluid test` on Snowflake checks no quality rule for a column that the contract writes in
+  lower case.** `fluid apply` creates `loan_id` as `LOAN_ID`, the rule asks for `"loan_id"`, and
+  the report says "was not executed: the snowflake engine failed". 0.56.0 does this too. Write the
+  column names of the contract in upper case, in the schema and in the rules: for `fluid apply`
+  they are the same columns.
+- **`fluid test` on AWS looks in `us-east-1`, whatever region the binding names,** and then says
+  that the table does not exist. 0.56.0 does this too. Pass `--region`.
+
 ## [0.56.0] - 2026-12-29
 
 ### Added
