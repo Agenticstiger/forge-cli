@@ -174,7 +174,8 @@ def findings(contract: object) -> List[UnknownName]:
 
 def builds_that_run_nothing(contract: object) -> List[NoScript]:
     """The builds of ``contract`` that name nothing to run and that no other tool runs: a
-    note of ``fluid validate``, and no reason to stop a command."""
+    note of ``fluid validate``, ``fluid plan`` and ``fluid generate schedule``, and no reason to
+    stop a command."""
     if not reads_open_names(contract):
         return []
     assert isinstance(contract, Mapping)

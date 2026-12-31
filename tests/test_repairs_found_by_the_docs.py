@@ -264,10 +264,21 @@ class TestAnSqlBuildWithoutSql:
         found = [i for i in issues if "names nothing to run" in i["message"]]
         assert [(i["severity"], i["pointer"]) for i in found] == [("note", "/builds/0")]
         assert main(["plan", "contract.fluid.yaml", "--out", "plan.json"]) == 0
-        capsys.readouterr()
+        assert "names nothing to run, so forge-cli runs nothing for it" in said(capsys, caplog)
         assert main(APPLY) == 1
         text = said(capsys, caplog)
         assert "names nothing to run: no properties.sql" in text and "Traceback" not in text
+
+    @pytest.mark.parametrize(("version", "times"), [(PREVIEW, 1), ("0.7.6", 0)])
+    def test_the_schedule_says_that_its_runs_run_nothing(
+        self, work: Path, capsys, caplog, version: str, times: int
+    ) -> None:
+        trigger = {"trigger": {"type": "schedule", "cron": "0 6 * * *"}}
+        write(self._document(version, pattern="embedded-logic", execution=trigger))
+        command = ["generate", "schedule", "contract.fluid.yaml", "--scheduler", "airflow"]
+        assert main([*command, "-o", "dags"]) == 0
+        assert list(Path("dags").glob("*.py"))
+        assert said(capsys, caplog).count("names nothing to run") == times
 
     @pytest.mark.parametrize("dry", [[], ["--dry-run"]])
     def test_of_0_7_apply_says_why_without_a_traceback(

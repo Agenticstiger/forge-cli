@@ -774,6 +774,12 @@ def run(args, logger: logging.Logger) -> int:
         else:
             _display_plan_simple(plan, logger, output_path=args.out)
 
+        # A build that names nothing to run is valid and in the plan, and nothing runs for it.
+        from fluid_build._open_names import builds_that_run_nothing
+
+        for idle in builds_that_run_nothing(contract):
+            cprint_literal(idle.note)
+
         # A Spark build's EMR on EC2 cluster where Spot can take its driver or application
         # master: warned, never refused, and not in plan.json (the cluster is its owner's).
         from fluid_build.cli._spark_apply import plan_posture
