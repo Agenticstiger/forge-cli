@@ -625,8 +625,12 @@ class ContractValidator:
                     suggestion="Install it with: pip install boto3",
                 )
                 return
-            aws_config = {"region": self.region or "us-east-1"}
             from ..providers.aws_validation import AWSValidationProvider
+            from ._diff_live import _aws_region
+
+            # --region, else where ``fluid apply`` puts the tables (the bindings' region,
+            # else the environment's).
+            aws_config = {"region": self.region or _aws_region(self.contract or {}) or "us-east-1"}
 
             self.validation_provider = AWSValidationProvider(aws_config)
         elif self.provider_name == "local":

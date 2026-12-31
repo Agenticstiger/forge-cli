@@ -1950,6 +1950,23 @@ def test_a_folding_duckdb_warns_once_per_run(version, new_run, tmp_path, caplog)
     assert f"{sandbox.PATH_CHECK_ENV}=strict" in message
 
 
+class TestWhatTheWarningSays:
+    def test_what_to_do_comes_first_and_then_why(self, new_run, tmp_path, caplog) -> None:
+        allow = DuckDBAllowlist.none().with_dirs(tmp_path)
+        with caplog.at_level(logging.WARNING, logger=sandbox.__name__):
+            sandbox._check_path_release((2, 0, 4), allow)
+        (message,) = _path_check_warnings(caplog)
+
+        assert message.startswith(
+            "duckdb_path_check_folds_dotdot: For contracts that you wrote yourself, nothing "
+            "has to be done. For contracts of other people, install duckdb<2 "
+        )
+        todo, why = message.split(". DuckDB 2.0.4 ")
+        assert f"{sandbox.PATH_CHECK_ENV}=strict" in todo
+        assert "stops before it opens local files" in todo
+        assert why.count(".") == 1 and "can open another one" in why
+
+
 @pytest.mark.parametrize("value", ["strict", "STRICT", " strict "])
 def test_the_operator_can_refuse_a_folding_duckdb(value, new_run, tmp_path) -> None:
     new_run.setenv(sandbox.PATH_CHECK_ENV, value)

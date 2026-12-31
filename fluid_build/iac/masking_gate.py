@@ -215,14 +215,21 @@ def _loads_locally(build: Mapping[str, Any], exposure: Mapping[str, Any]) -> boo
     )
 
 
+def _guesses_outputs(build: Mapping[str, Any], contract: Any) -> bool:
+    """Whether what ``build`` fills is a guess: a connector build that names no output, where
+    the contract does not say otherwise which one it fills."""
+    engine = str(get_build_engine(build) or "").strip().lower()
+    if engine not in ("debezium", "kafka-connect") or build.get("outputs"):
+        return False
+    return not _landed_by(build, contract)
+
+
 def _outputs_of(build: Mapping[str, Any], contract: Any) -> List[Mapping[str, Any]]:
     """The exposes ``build`` fills. The Debezium and Kafka Connect runners ask for no output, so
     such a build that names none beside several exposes runs too: it may fill each expose that
     no build names."""
-    landed = _landed_by(build, contract)
-    engine = str(get_build_engine(build) or "").strip().lower()
-    if landed or engine not in ("debezium", "kafka-connect") or build.get("outputs"):
-        return landed
+    if not _guesses_outputs(build, contract):
+        return _landed_by(build, contract)
     builds = _mapping(contract).get("builds")
     named = [
         output
@@ -347,7 +354,12 @@ def _loader_problem(
         f"{describe_writer(build)} lands its rows as the source has them, and nothing would apply "
         f"policy.privacy.masking of {named}."
     )
-    return why, _way_out(build, [exposure for exposure, _columns in found])
+    way = _way_out(build, [exposure for exposure, _columns in found])
+    builds = _mapping(contract).get("builds")
+    if isinstance(builds, list) and len(builds) == 2 and _guesses_outputs(build, contract):
+        # What it may fill is all that is wrong: either build can say it.
+        way += " Or name the `outputs` of one of the two builds."
+    return why, way
 
 
 def plain_loader_problem(build: Mapping[str, Any], contract: Any) -> Optional[str]:

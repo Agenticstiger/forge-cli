@@ -1642,7 +1642,7 @@ class OdpsProvider(BaseProvider):
             name = _expose_key(expose) or f"port{index + 1}"
             named = name if _names_a_profile(name) else f"port{index + 1}"
             key = keys.get(id(expose)) or _unique_key(named if taken else "default", taken)
-            outputs.append(Output(index, key, name, expose))
+            outputs.append(Output(index, key, name, expose, contract.get("fluidVersion")))
         return outputs
 
     def _extract_sla_info(

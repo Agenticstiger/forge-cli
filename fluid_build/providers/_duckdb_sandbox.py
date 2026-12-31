@@ -2067,10 +2067,13 @@ def _check_path_release(version: Tuple[int, int, int], allow: "DuckDBAllowlist")
     if have not in _PATH_CHECK_WARNED:
         _PATH_CHECK_WARNED.add(have)
         _log.warning(
-            "duckdb_path_check_folds_dotdot: %s Pin duckdb<2 (pip install 'duckdb<2'), or set "
-            "%s=strict to refuse forge's DuckDB connections to local files on this DuckDB.",
-            why,
+            "duckdb_path_check_folds_dotdot: For contracts that you wrote yourself, nothing "
+            "has to be done. For contracts of other people, install duckdb<2 (pip install "
+            "'duckdb<2'), or set %s=strict, and forge then stops before it opens local files "
+            "with this DuckDB. DuckDB %s checks a file path by its text and can open another "
+            "one, so its check alone does not hold contract SQL in the allowed folders.",
             PATH_CHECK_ENV,
+            have,
         )
 
 

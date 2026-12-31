@@ -332,6 +332,37 @@ class TestABuildThatNamesNoOutputBesideSeveralExposes:
         assert masking_errors(self._two(engine, None)) == []
 
 
+class TestTheConnectorThatNamesNoOutputBesideAnotherBuild:
+    """Naming the outputs of either build ends the refusal, so the message says so."""
+
+    _END = "name the `outputs` of one of the two builds."
+    _MODEL = {"id": "model", "engine": "dbt", "pattern": "hybrid-reference"}
+
+    def _beside(self, engine: str) -> Dict[str, Any]:
+        contract = TestABuildThatNamesNoOutputBesideSeveralExposes._two(engine, None)
+        contract["builds"].append({**self._MODEL, "outputs": ["shelves"]})
+        return contract
+
+    @pytest.mark.parametrize("engine", ["debezium", "kafka-connect"])
+    def test_the_message_ends_with_what_to_name(self, engine):
+        contract = self._beside(engine)
+        (error,) = masking_errors(contract)
+        assert error.endswith(self._END)
+        assert (_problem(contract) or "").endswith(self._END)
+
+        contract["builds"][1]["outputs"] = ["members"]
+        assert masking_errors(contract) == []
+
+    @pytest.mark.parametrize("engine", ["debezium", "kafka-connect"])
+    def test_not_for_a_build_alone_or_one_that_names_the_masked_output(self, engine):
+        alone = TestABuildThatNamesNoOutputBesideSeveralExposes._two(engine, None)
+        named = self._beside(engine)
+        named["builds"][0]["outputs"] = ["members"]
+        for contract in (alone, named):
+            (error,) = masking_errors(contract)
+            assert "name the `outputs`" not in error
+
+
 class _Ran(Exception):
     pass
 

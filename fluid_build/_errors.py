@@ -405,7 +405,10 @@ class PartialFailureError(FluidUserError):
         return cls(
             what="partial success: some streams failed",
             why=f"succeeded={succeeded}; failed={failed}.",
-            fix="Inspect logs for failed streams (`fluid logs <product> --component build`) and replay (`fluid apply --replay --run-id last-failure`).",
+            fix=(
+                "Read why the streams failed (`fluid runs logs <product> --component build`), "
+                "repair it, and run the build again."
+            ),
             doc=doc_url("replay"),
         )
 
@@ -420,8 +423,8 @@ class DLQOverflowError(FluidUserError):
             what="DLQ overflow",
             why=f"{count} records exceeded maxRecordsBeforeAbort={cap}; alerts={alerts}.",
             fix=(
-                "Inspect DLQ contents (`fluid logs <product> --component dlq`); fix upstream "
-                "data quality or raise the cap; rerun via `fluid apply --replay --include-dlq`."
+                "Read the rejected records (`fluid runs logs <product> --component dlq`), repair "
+                "them at the source or raise maxRecordsBeforeAbort, and run the build again."
             ),
             doc=doc_url("dlq"),
         )

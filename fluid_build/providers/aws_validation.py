@@ -16,7 +16,13 @@ import logging
 import sys
 from typing import Any, Dict, List, Optional
 
-from fluid_build.providers.quality_engine import QualityCheckResult, quality_results_to_issues
+from fluid_build.providers.quality_engine import (
+    QualityCheckResult,
+    expose_columns,
+    not_checked_message,
+    quality_results_to_issues,
+    rule_not_checked,
+)
 from fluid_build.providers.validation_provider import (
     FieldSchema,
     ResourceSchema,
@@ -25,6 +31,7 @@ from fluid_build.providers.validation_provider import (
     ValidationProvider,
     ValidationResult,
 )
+from fluid_build.util.dq_checks import reads_as_0_8
 
 LOG = logging.getLogger("fluid.providers.aws_validation")
 
@@ -332,12 +339,34 @@ class AWSValidationProvider(ValidationProvider):
         """Every rule's result. Athena runs no rule (it needs asynchronous query execution),
         so each one, ``dq.rules[]`` entries and ``quality[]`` expressions alike, is listed
         by id as not executed, at its own severity: one info line for the lot let a rule
-        nobody ran read as nothing at all."""
+        nobody ran read as nothing at all. For a 0.8.0 contract each is instead not checked,
+        which is no pass and stops no run."""
         results: List[QualityCheckResult] = []
         for rule in rules:
             if not isinstance(rule, dict):
                 continue
             rule_id = str(rule.get("id") or "unnamed")
+            if reads_as_0_8(self.fluid_version):
+                # A rule no engine can check says why it cannot, as everywhere.
+                reason, fix = rule_not_checked(
+                    rule, expose_columns(resource_spec), self.fluid_version
+                ) or (
+                    "is on AWS (Athena), where fluid test runs no quality rule yet",
+                    "Run the contract on local DuckDB, BigQuery or Databricks, or check the "
+                    "rule in Athena yourself",
+                )
+                results.append(
+                    QualityCheckResult(
+                        rule_id=rule_id,
+                        rule_type=str(rule.get("type") or "").lower(),
+                        selector=str(rule.get("selector") or ""),
+                        passed=False,
+                        not_checked=True,
+                        severity=str(rule.get("severity") or "warning"),
+                        message=not_checked_message(rule_id, reason, fix),
+                    )
+                )
+                continue
             results.append(
                 QualityCheckResult(
                     rule_id=rule_id,

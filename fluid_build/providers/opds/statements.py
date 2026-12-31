@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # live with the ODCS quality mapper: both standards name the same dimensions and columns.
 from fluid_build.providers.odcs.mappers.quality import _DQ_LIBRARY_METRICS, _dq_rule_columns
 from fluid_build.util.contract import get_expose_contract
+from fluid_build.util.dq_checks import reading_of
 
 #: The data-quality dimensions of the specification (``$defs.DQDimension.dimension``).
 DQ_DIMENSIONS = (
@@ -89,6 +90,8 @@ class Output:
     key: str
     name: str
     expose: Mapping[str, Any]
+    #: The contract's ``fluidVersion``: from 0.8.0 its quality rules are read as it defines them.
+    fluid_version: Any = None
 
 
 def _pointer_part(key: str) -> str:
@@ -261,11 +264,41 @@ def _whole_percentage(
     return int(percentage), None
 
 
+def _as_its_version_reads(
+    rule: Mapping[str, Any], rule_type: str, output: Output
+) -> Tuple[Mapping[str, Any], Optional[str]]:
+    """``(rule, None)`` with the share a 0.8.0 rule asks for written out, or ``(rule, reason)``
+    for one that version reads as not checked. An older rule comes back as it is."""
+    if rule_type not in _DQ_LIBRARY_METRICS and rule_type != "accuracy":
+        return rule, None
+    schema = _mapping(get_expose_contract(output.expose)).get("schema")
+    reading = reading_of(rule, schema, output.fluid_version)
+    if reading is None:
+        return rule, None
+    if reading.not_checked is None and rule_type == "valid_values":
+        # One column of a list that declares no values is enough.
+        for column in str(rule.get("selector")).split(","):
+            of_column = reading_of(
+                {**rule, "selector": column.strip()}, schema, output.fluid_version
+            )
+            if of_column is not None and of_column.not_checked is not None:
+                reading = of_column
+                break
+    if reading.not_checked is not None:
+        return rule, "It {}. {}.".format(*reading.not_checked)
+    if rule.get("threshold") is None:
+        return {**rule, "threshold": 1, "operator": ">="}, None
+    return rule, None
+
+
 def _quality_entries(
     rule: Mapping[str, Any], output: Output, written: Written
 ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """The dimension entries of one rule, or ``([], reason)``."""
     rule_type = str(rule.get("type") or "").lower()
+    rule, reason = _as_its_version_reads(rule, rule_type, output)
+    if reason:
+        return [], reason
     if rule_type == "accuracy":
         return [], (
             "Its threshold is a limit on values, not a share of rows, and accuracy in the "
