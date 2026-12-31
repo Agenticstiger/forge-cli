@@ -510,3 +510,86 @@ class TestXssRegressionGuards:
         # Our literal `<br/>` must be present verbatim inside the
         # label; mermaid treats it as a line break.
         assert "<br/>" in content
+
+
+# -----------------------------------------------------------------------------
+# A password the contract holds is not written into the page
+# -----------------------------------------------------------------------------
+
+
+def _build(build_id: str, **properties):
+    return {"id": build_id, "pattern": "acquisition", "properties": properties}
+
+
+class TestPageHoldsNoPassword:
+    """The page is made for people, who pass it on. ``plan.json`` keeps the contract."""
+
+    # Made-up values: the assertions look for them in the page.
+    _SOURCE = "Garden-Source-1"
+    _EXTRA = "Garden-Extra-2"
+    _SINK = "Garden-Sink-3"
+    _JAAS = "Garden-Jaas-7"
+    _SECRETS = (_SOURCE, _EXTRA, _SINK, _JAAS)
+    _LABEL = "Garden-Label-9"
+    _CONTRACT = {
+        "fluidVersion": "0.7.3",
+        "builds": [
+            _build("copy", source={"connection": {"password": _SOURCE}}),
+            _build("stream", debezium={"extra_config": {"database.password": _EXTRA}}),
+            _build(
+                "ship",
+                **{"kafka-connect": {"sink_connector_config": {"connection.password": _SINK}}},
+            ),
+            _build("keep", source={"connection": {"password": "{{ env.PGPASSWORD }}"}}),
+        ],
+        "exposes": [{"binding": {"properties": {"sasl.jaas.config": f'password="{_JAAS}";'}}}],
+    }
+
+    @pytest.fixture
+    def logger(self):
+        return logging.getLogger("test_viz_plan")
+
+    def _page(self, tmp_path, logger, plan):
+        path = tmp_path / "plan.json"
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        written = path.read_text(encoding="utf-8")
+        viz_plan.render_plan_html(str(path), str(tmp_path / "plan.html"), logger)
+        assert path.read_text(encoding="utf-8") == written
+        return (tmp_path / "plan.html").read_text(encoding="utf-8")
+
+    def test_no_password_of_the_contract_stands_in_the_page(self, tmp_path, logger):
+        action = {"op": "provisionDataset", "id": "a1", "params": {"contract": self._CONTRACT}}
+        page = self._page(tmp_path, logger, {"contract": self._CONTRACT, "actions": [action]})
+        assert [secret for secret in self._SECRETS if secret in page] == []
+        assert "***REDACTED***" in page
+        assert "{{ env.PGPASSWORD }}" in page
+
+    def test_the_contract_is_masked_once_and_shown_in_every_step(self, tmp_path, logger):
+        """Fifty steps that repeat it took ten times as long; one with another contract, and one
+        without any, are masked by themselves."""
+        other = {"builds": [_build("x", source={"connection": {"password": self._LABEL}})]}
+        steps = [
+            {"op": "a", "id": "a1", "params": {"contract": self._CONTRACT, "exposeId": "one"}},
+            {"op": "b", "id": "a2", "params": {"contract": self._CONTRACT, "exposeId": "two"}},
+            {"op": "c", "id": "a3", "params": {"contract": other}},
+            {"op": "d", "id": "a4"},
+        ]
+        page = self._page(tmp_path, logger, {"contract": self._CONTRACT, "actions": steps})
+        assert [s for s in (*self._SECRETS, self._LABEL) if s in page] == []
+        assert page.count('"fluidVersion": "0.7.3"') == 2
+        assert all(f'"exposeId": "{name}"' in page for name in ("one", "two"))
+
+    def test_a_password_repeated_under_another_key_is_masked(self, tmp_path, logger):
+        action = {"op": "run", "id": "a1", "params": {"args": ["--with", self._SOURCE]}}
+        page = self._page(tmp_path, logger, {"contract": self._CONTRACT, "actions": [action]})
+        assert self._SOURCE not in page
+
+    def test_a_password_in_the_label_of_the_diagram_is_masked(self, tmp_path, logger):
+        url = f"postgres://loader:{self._LABEL}@db.example.com/shop"
+        page = self._page(tmp_path, logger, {"actions": [{"op": "load", "id": url}]})
+        assert self._LABEL not in page
+
+    def test_a_page_with_nothing_to_mask_shows_the_actions_as_written(self, tmp_path, logger):
+        action = {"op": "provisionDataset", "id": "a1", "params": {"exposeId": "stock"}}
+        page = self._page(tmp_path, logger, {"contract": {}, "actions": [action]})
+        assert json.dumps([action], indent=2) in page

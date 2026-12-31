@@ -15,6 +15,7 @@ import pytest
 
 from fluid_build import _column_type_gate, _schema_versions
 from fluid_build._contract_loader import read_upstream_contract
+from fluid_build.providers.local.column_types import local_type_refusals
 from tests.cli import test_unknown_version_stops_every_command as every_command
 
 pytestmark = pytest.mark.unit
@@ -215,3 +216,91 @@ class TestATaskColumn:
         assert code == 0, said[-2000:]
         [dag] = Path("dags").glob("*.py")
         assert "(who NUMBER(10,2))" in dag.read_text(encoding="utf-8")
+
+
+def _on_local(kind: str, version: str = PREVIEW, **binding: Any) -> Dict[str, Any]:
+    contract = _contract(kind, version)
+    contract["exposes"][0]["binding"] = {
+        "platform": "local",
+        "format": "csv",
+        "location": {"path": "./out/a.csv"},
+        **binding,
+    }
+    return contract
+
+
+class TestALocalFile:
+    """A text that is one type, and one DuckDB has none of."""
+
+    WORDS = "DuckDB cannot hold its columns as declared"
+
+    def test_validate_names_it_in_the_words_of_the_clouds(self, work, capfd, caplog) -> None:
+        every_command._write(_on_local("bananas"))
+
+        code, said = every_command._run(
+            ["validate", every_command.CONTRACT, "--offline"], capfd, caplog
+        )
+
+        assert code == 1, said[-2000:]
+        assert self.WORDS in said, said[-2000:]
+        assert "'id' is declared 'bananas', which DuckDB has no column type for" in said
+
+    def test_spec_only_accepts_it(self, work, capfd, caplog) -> None:
+        every_command._write(_on_local("bananas"))
+
+        code, said = every_command._run(
+            ["validate", every_command.CONTRACT, "--spec-only"], capfd, caplog
+        )
+
+        assert code == 0, said[-2000:]
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "string",
+            "integer",
+            "number",
+            "decimal(12,2)",
+            "varchar(10)",
+            "hugeint",
+            "utinyint",
+            "geometry",
+            "integer[]",
+            "varchar[3][]",
+            "timestamp with time zone",
+            "interval day to second",
+            "enum('a','b')",
+            "array<string>",
+            "struct<a:int>",
+            "map<string,int>",
+        ],
+    )
+    def test_a_type_duckdb_knows_passes(self, kind: str) -> None:
+        assert local_type_refusals(_on_local(kind)) == []
+
+    @pytest.mark.parametrize("kind", ["bananas", "geography", "bananas[]", "library.money_t"])
+    def test_a_type_duckdb_does_not_know_is_refused(self, kind: str) -> None:
+        (refusal,) = local_type_refusals(_on_local(kind))
+        assert self.WORDS in refusal and kind in refusal
+
+    def test_a_nested_column_counts(self) -> None:
+        contract = _on_local("string")
+        contract["exposes"][0]["contract"]["schema"] = [
+            {"name": "a", "type": "struct", "fields": [{"name": "b", "type": "bananas"}]}
+        ]
+
+        (refusal,) = local_type_refusals(contract)
+
+        assert "'b' is declared 'bananas'" in refusal
+
+    def test_a_text_that_is_not_one_type_is_said_once(self) -> None:
+        assert local_type_refusals(_on_local(BAD)) == []
+
+    @pytest.mark.parametrize("version", ["0.7.6", "0.7.7"])
+    def test_an_older_contract_is_read_as_before(self, version: str) -> None:
+        assert local_type_refusals(_on_local("bananas", version)) == []
+
+    def test_a_topic_has_type_names_of_its_own(self) -> None:
+        contract = _on_local("bananas", format="kafka_topic")
+
+        assert local_type_refusals(contract) == []

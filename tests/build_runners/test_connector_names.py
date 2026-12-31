@@ -300,7 +300,7 @@ class _Connect:
     update_config = create_connector
 
     def get_status(self, _name: str) -> Dict[str, Any]:
-        return {"connector": {"state": "RUNNING"}, "tasks": []}
+        return {"connector": {"state": "RUNNING"}, "tasks": [{"id": 0, "state": "RUNNING"}]}
 
     def close(self) -> None:
         pass
