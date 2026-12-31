@@ -2238,8 +2238,8 @@ class _Wanted(NamedTuple):
     count: int = 1  # how many times the last release wrote ``old``
 
 
-#: The pull request that makes 0.7.7 the default. Its number is set when it is opened.
-_DEFAULT_077_PR = 1
+#: The pull request that makes 0.7.7 the default.
+_DEFAULT_077_PR = 1649
 
 #: Every difference from LAST_RELEASE_TAG that was wanted. Nothing is masked: what the last
 #: release wrote is rewritten by exactly these replacements and then compared byte for byte.
