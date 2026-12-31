@@ -518,6 +518,44 @@ class TestEnforceSchemaPolicySkipsPlaceholders:
             self._make_ctx(self._baseline_contract()), PlaceholderRunner()
         )
 
+    @pytest.mark.parametrize("gives", ["placeholder", "nothing"])
+    @pytest.mark.parametrize(
+        ("block", "said"),
+        [
+            ({"schemaPolicy": "strict"}, "schemaPolicy: strict"),
+            ({"schemaPolicy": "discover_and_freeze"}, "schemaPolicy: discover_and_freeze"),
+            (
+                {"evolutionOverrides": {"onAddedColumn": "fail", "onTypeChange": "warn"}},
+                "evolutionOverrides.onAddedColumn: fail",
+            ),
+            ({"schemaPolicy": "evolve_safe"}, None),
+            ({}, None),
+        ],
+    )
+    def test_a_stop_that_is_asked_for_and_not_kept_is_said(self, block, said, gives, caplog):
+        """dlt, Airbyte, Meltano, Debezium and Kafka Connect name no column before they load."""
+        from fluid_build.build_runners._acquisition_common import (
+            enforce_schema_policy_or_raise,
+        )
+
+        class Runner:
+            name = "kafka_connect"
+
+            def fingerprint(self, ctx):
+                if gives == "nothing":
+                    raise NotImplementedError
+                return SchemaFingerprint.placeholder(ctx.source.streams, engine="kafka-connect")
+
+        contract = self._baseline_contract()
+        del contract["exposes"][0]["contract"]["schemaPolicy"]
+        contract["exposes"][0]["contract"].update(block)
+        with caplog.at_level("WARNING"):
+            enforce_schema_policy_or_raise(self._make_ctx(contract), Runner())
+        lines = [r.getMessage() for r in caplog.records if "not_checked" in r.getMessage()]
+        assert len(lines) == (said is not None)
+        if said:
+            assert f"engine=kafka-connect: {said} is not checked." in lines[0]
+
     def test_the_baseline_is_the_expose_this_build_writes(self):
         # exposes[0] was the baseline for every build, so a second build was
         # held to the first build's columns.
