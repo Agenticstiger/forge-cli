@@ -57,7 +57,7 @@ the first three. For an isolated global install, [pipx](https://pipx.pypa.io/) w
 
 [Managed Flink -> Iceberg streaming](https://agenticstiger.github.io/forge_docs/advanced/managed-flink-iceberg.html) adds
 recursive schemas, generated operator resources, plan/apply/drift integration,
-and checkpoint/catalog verification. The [runnable example](examples/flink-iceberg/)
+and checkpoint/catalog verification. The [runnable example](https://github.com/Agenticstiger/forge-cli/tree/main/examples/flink-iceberg)
 includes an opt-in Kafka-to-Iceberg recovery and nested-value fidelity test.
 It needs FLUID 0.7.7, where it is an experimental part; existing external Flink behavior is unchanged.
 
@@ -405,4 +405,4 @@ public issue for one.
 [PyPI](https://pypi.org/project/data-product-forge/) ·
 [Issues](https://github.com/Agenticstiger/forge-cli/issues) ·
 [Discussions](https://github.com/Agenticstiger/forge-cli/discussions) ·
-[The book](https://www.amazon.com/dp/B0G4BBP65K)
+[The book](https://www.amazon.com/dp/B0G1X4HMZL)

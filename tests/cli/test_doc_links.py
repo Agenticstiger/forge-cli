@@ -230,6 +230,15 @@ def test_first_party_github_links_name_a_repo_that_exists():
     ), "first-party GitHub links naming a repository that does not exist:\n" + "\n".join(offences)
 
 
+def test_the_readme_has_no_relative_link():
+    """PyPI shows the README without the repository, so a relative link leads nowhere there."""
+    text = (REPO / "README.md").read_text(encoding="utf-8")
+    targets = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r"(?:src|href)=\"([^\"]+)\"", text)
+    assert len(targets) > 20, "the README has links, so this test has to find them"
+    relative = [t for t in targets if not t.startswith(("https://", "#"))]
+    assert relative == []
+
+
 def test_no_placeholder_url_ships():
     """A URL the reader is meant to replace must not render as a real address."""
     offences = []
