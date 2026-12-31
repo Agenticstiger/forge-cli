@@ -11,8 +11,8 @@
   `reader.options.all_varchar: true`, and declare each one as `string`. A CSV of a contract of the
   FLUID 0.8.0 preview is read with the declared types, a JSON file is not yet.
 - **A JSON file is read as a CSV when the source names no `reader.format`.** No usable row lands, and
-  `fluid apply` and `fluid verify` end with success. 0.57.0 does this too. Write
-  `reader: {format: json}`, or `ndjson` for one document in each line.
+  `fluid apply` and `fluid verify` exit with 0. `fluid test` and `fluid verify --strict` fail. 0.57.0
+  does this too. Write `reader: {format: json}`, or `ndjson` for one document in each line.
 - **A `dlt` build that names no `dataset_name` lands its rows in the dataset `fluid_acquire`, in a table
   named after dlt's resource,** not in the table its output names, and `fluid apply`, `fluid verify`
   and `fluid test` end with success. 0.57.0 does this too. Name the dataset in
