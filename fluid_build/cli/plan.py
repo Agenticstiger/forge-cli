@@ -1386,6 +1386,9 @@ def _gate_contract_for_plan_or_apply(
     # A bucket written as an address: every reader would put its own scheme in front of it.
     refuse_bucket_addresses(contract)
 
+    # A location field of a 0.8 contract that nothing reads would be ignored without a word.
+    refuse_unread_location_fields(contract)
+
     # Gate 5 - a change-data-capture sink whose sink.changes is missing where it must be
     # declared, or names an ``apply`` nothing would read (``build_runners/_sink_changes``,
     # which ``fluid validate`` reports too): such a sink would append changes silently.
@@ -1403,6 +1406,20 @@ def _gate_contract_for_plan_or_apply(
         if local_masking:
             _refuse_local_masking(contract)
             _refuse_code_beside_sql(contract)
+
+
+def refuse_unread_location_fields(contract: Dict[str, Any]) -> None:
+    """Refuse a location field of a FLUID 0.8 contract that no code reads for its platform and
+    format (``_location_fields``). ``fluid validate`` names the same fields."""
+    from fluid_build._location_fields import unread
+
+    found = [message for _pointer, message in unread(contract)]
+    if found:
+        raise CLIError(
+            1,
+            "contract_location_field_not_read",
+            {"message": " ".join(found), "errors": found},
+        )
 
 
 def _refuse_shared_addresses(contract: Dict[str, Any]) -> None:

@@ -397,6 +397,10 @@ def refuse_unknown_contract(contract: Any) -> None:
         unknown = event in ("contract_version_unknown", "contract_required_extension_unknown")
         upgrade = " Upgrade data-product-forge." if unknown else ""
         raise _UnknownContract(1, event, {"message": f"{reason} Nothing was built.{upgrade}"})
+    from fluid_build._spec_results import warn_of_unreferenced_secrets
+
+    # Every command that acts comes this way; ``fluid validate`` shows all the advice itself.
+    warn_of_unreferenced_secrets(contract)
 
 
 def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger) -> Dict[str, Any]:
@@ -751,8 +755,12 @@ def _normalize_singular_build_key(contract: Dict[str, Any]) -> Dict[str, Any]:
         # Plural already present — drop the legacy singular to avoid
         # downstream confusion. If the user set both, plural wins.
         if "build" in contract:
-            contract = dict(contract)
-            del contract["build"]
+            from fluid_build._spec_results import build_breaks_a_rule
+
+            # Kept when a rule of FLUID 0.8 is about it, so that the contract is refused.
+            if not build_breaks_a_rule(contract):
+                contract = dict(contract)
+                del contract["build"]
         return contract
     build = contract.get("build")
     if isinstance(build, dict):

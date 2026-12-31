@@ -420,6 +420,27 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "schema-evolution",
     ),
+    "contract_inconsistent": (
+        [
+            "Fix the place the message names: FLUID asks this of a contract beyond its schema",
+            "fluid validate <contract> --spec-only checks the rules of FLUID alone",
+        ],
+        "validate",
+    ),
+    "contract_advice": (
+        [
+            "Nothing has to change: the contract is valid. Follow the advice when what it says "
+            + "is not what you meant",
+        ],
+        "validate",
+    ),
+    "contract_location_field_not_read": (
+        [
+            "Remove the field the message names from binding.location: forge-cli does not read "
+            + "it for this platform and format",
+        ],
+        "validate",
+    ),
     "contract_tool_part_not_read": (
         [
             "Keep the contract on fluidVersion 0.7.7 until this part is an extension Forge reads",
@@ -2732,6 +2753,9 @@ _EXAMPLES: Dict[str, str] = {
     "contract_version_unknown": "fluidVersion: {FLUID_VERSION}\n",
     "contract_preview_replaced": "fluidVersion: {FLUID_VERSION}\n",
     "contract_tool_part_not_read": "fluid validate contract.fluid.yaml --offline",
+    "contract_inconsistent": "fluid validate contract.fluid.yaml --spec-only",
+    "contract_advice": _VERBOSE,
+    "contract_location_field_not_read": "fluid validate contract.fluid.yaml --offline",
     "validation_error": _VERBOSE,
     "optional_dependency_missing": "fluid doctor",
     "contract_file_not_found": "fluid validate contract.fluid.yaml --offline",

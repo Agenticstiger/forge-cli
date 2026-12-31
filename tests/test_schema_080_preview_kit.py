@@ -41,11 +41,9 @@ def _wrong(
     return [
         case["description"]
         for case in _cases(group)
-        # A case with ``problems`` breaks a rule of consistency, which no schema states and
-        # this package does not check yet.
-        if not case.get("problems")
-        and asked(case)
-        and accepts(case["contract"]) is not case["valid"]
+        # A case with ``problems`` is valid by the schema and breaks a rule of consistency.
+        if asked(case)
+        and accepts(case["contract"]) is not (case["valid"] and not case.get("problems"))
     ]
 
 

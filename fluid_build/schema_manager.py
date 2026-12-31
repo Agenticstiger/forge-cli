@@ -35,7 +35,7 @@ from typing import (
 
 import yaml
 
-from . import _schema_versions, _tool_parts
+from . import _schema_versions, _spec_results, _tool_parts
 from ._linear_patterns import linear_equivalent
 from ._schema_versions import SCHEMA_FILE_PATTERN
 from ._validation_issues import json_pointer, message_pointer
@@ -800,6 +800,9 @@ class ValidationResult:
     #: Per note about parts of the contract: the parts, the ``parts`` of its ``issues[]``
     #: entry, each with its ``name``, ``place``, ``pointer`` and ``further_places``.
     note_parts: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
+    #: Per message of FLUID 0.8 (``fluid_build._spec_results``): the rule of consistency an
+    #: error breaks, or the id of a note that is advice.
+    spec_ids: Dict[str, str] = field(default_factory=dict)
 
     def _tag(
         self, message: str, event: Optional[str], pointer: Optional[str], fix: Optional[str]
@@ -854,7 +857,9 @@ class ValidationResult:
             if self.warnings:
                 summary += f"\n⚠️  {len(self.warnings)} warning(s)"
         else:
-            summary = f"❌ Invalid {self.subject} ({len(self.errors)} error(s))"
+            only_rules = self.errors and all(error in self.spec_ids for error in self.errors)
+            what = "Not consistent" if only_rules else "Invalid"
+            summary = f"❌ {what} {self.subject} ({len(self.errors)} error(s))"
             if self.schema_version:
                 summary += f" (schema v{self.schema_version})"
 
@@ -1376,10 +1381,14 @@ class FluidSchemaManager:
             # What is left of them has no meaning in 0.8.0: the checks below judge the rest.
             contract = _tool_parts.without_tool_parts(contract)
             valid = self._validate_managed_streaming(contract, result) if schema_valid else True
-            # Read apart from the schema's verdict: it looks at the ids only and skips every
-            # other shape, so a contract with this and another problem reports both in one run.
-            valid = self._validate_unique_build_ids(contract, result) and valid
-            valid = self._validate_unique_expose_ids(contract, result) and valid
+            # From 0.8 on, FLUID has five rules of consistency, the two id rules among them.
+            if schema_valid and _spec_results.has_rules(contract):
+                valid = _spec_results.add_consistency(result, contract) and valid
+            else:
+                # Read apart from the schema's verdict: it looks at the ids only and skips
+                # every other shape, so a contract with this and another problem reports both.
+                valid = self._validate_unique_build_ids(contract, result) and valid
+                valid = self._validate_unique_expose_ids(contract, result) and valid
             valid = self._validate_connector_names(contract, result) and valid
             # Read apart from the schema's verdict, like the repeated ids above: it looks at
             # the markers it can read and skips every other shape.

@@ -586,8 +586,9 @@ def _spec_only_result(
     logger: logging.Logger,
     locate: Optional[Callable[..., Optional[str]]] = None,
 ) -> ValidationResult:
-    """``--spec-only``: ``contract`` against the schema of the version it names, and nothing
-    else. No check of the whole contract, lint, plugin, file beside it or variable."""
+    """``--spec-only``: ``contract`` against the schema of the version it names, for 0.8 with
+    its rules of consistency and its advice, and nothing else. No check of forge-cli's own,
+    lint, plugin, file beside it or variable."""
     from fluid_build.schema_manager import SchemaVersion, ValidationResult
 
     start = time.time()
@@ -609,6 +610,11 @@ def _spec_only_result(
         raise CLIError(1, exc.event, exc.context)
     schema = schema_manager.get_schema(result.schema_version, offline_only=True)
     schema_manager._validate_with_jsonschema(contract, schema, result, locate, as_written=True)
+    if not result.errors:  # for 0.8 the rules of consistency and the advice are FLUID's too
+        from fluid_build._spec_results import add_advice, add_consistency
+
+        add_consistency(result, contract)
+        add_advice(result, contract)
     result.validation_time = time.time() - start
     return result
 
@@ -2106,6 +2112,26 @@ def _run_contract_rules(
         _composition_check(validation_result, contract, args, logger)
         _reference_check(validation_result, contract, args, logger)
         _authoring_lint_check(validation_result, contract, locate)
+
+    _add_specification_results(validation_result, contract)
+
+
+def _add_specification_results(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """For a valid contract of FLUID 0.8, its advice, and each location field that nothing in
+    forge-cli reads (``fluid plan`` and ``fluid apply`` refuse those). Its rules of consistency
+    are among the checks of the whole contract (``check_whole_contract``)."""
+    if _has_schema_errors(validation_result):
+        return
+    from fluid_build._location_fields import unread
+    from fluid_build._spec_results import add_advice
+
+    add_advice(validation_result, contract)
+    for where, message in unread(contract):
+        validation_result.add_error(
+            message, event="contract_location_field_not_read", pointer=where
+        )
 
 
 def _privacy_check(
@@ -4614,9 +4640,12 @@ def _json_document(result: ValidationResult, args: Any, report: Any = None) -> D
     if result.notes:
         # Only when there is one: a contract without notes keeps the document it always had.
         output["notes"] = result.notes
+    from fluid_build._spec_results import listed
     from fluid_build._validation_issues import build_issues
     from fluid_build.util.masked_values import mask_printed
 
+    # FLUID 0.8 alone: the errors that are "not consistent", and the advice with its ids.
+    output.update(mask_printed(listed(result)))
     issues = build_issues(result)
     if issues:
         # Each finding again, with its code, pointer, fix and example: only when there
@@ -4696,12 +4725,17 @@ def _output_text_results(result: ValidationResult, args, logger: logging.Logger)
         cprint(result.get_summary())
         cprint()
 
-    # Errors
-    if result.errors:
+    # Errors. FLUID 0.8 has its own list of those that are not consistent.
+    from fluid_build._spec_results import ADVICE, INCONSISTENT, of_event
+
+    inconsistent = of_event(result, INCONSISTENT, result.errors)
+    advice = of_event(result, ADVICE, result.notes)
+    errors = [e for e in result.errors if args.quiet or e not in inconsistent]
+    if errors:
         if not args.quiet:
             cprint("Validation Errors:")
             cprint("==================")
-        for i, error in enumerate(result.errors, 1):
+        for i, error in enumerate(errors, 1):
             if args.quiet:
                 _cprint_literal(f"ERROR: {error}")
             else:
@@ -4712,10 +4746,15 @@ def _output_text_results(result: ValidationResult, args, logger: logging.Logger)
 
     # Warnings, then notes: a note asks nothing of the author, so --strict never counts one.
     if not args.quiet:
+        if inconsistent:
+            _print_numbered("Not Consistent:", inconsistent)
         if result.warnings:
             _print_numbered("Validation Warnings:", result.warnings)
-        if result.notes:
-            _print_numbered("Validation Notes:", result.notes)
+        notes = [n for n in result.notes if n not in advice]
+        if notes:
+            _print_numbered("Validation Notes:", notes)
+        if advice:
+            _print_numbered("Advice:", advice)
         if args.verbose:
             _print_note_places(result)
 
