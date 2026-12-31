@@ -30,10 +30,7 @@ from .test_duckdb_csv_declared_types import (  # noqa: E402
     load,
     put,
     records,
-    work,
 )
-
-__all__ = ["work"]
 
 VERSIONS = ["0.7.6", "0.7.7", "0.8.0-preview.1"]
 BEFORE = VERSIONS[:2]

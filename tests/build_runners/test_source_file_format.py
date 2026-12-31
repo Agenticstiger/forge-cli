@@ -36,7 +36,6 @@ from .test_duckdb_csv_declared_types import (  # noqa: E402
     load,
     put,
     records,
-    work,  # noqa: F401 - a fixture
 )
 
 COLUMNS = {"id": "bigint", "email": "string"}
