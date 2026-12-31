@@ -1876,6 +1876,9 @@ class FluidSchemaManager:
         # and the engine's own deferred build_runners edge would put one behind that leaf.
         engine = importlib.import_module("fluid_build.providers.quality_engine")
         expose_columns = engine.expose_columns
+        version = contract.get("fluidVersion")
+        # From 0.8.0 a rule that cannot be checked stops no run: a note, never a warning.
+        of_0_8 = engine.reads_as_0_8(version)
 
         for i, expose in enumerate(exposes):
             spec = expose.get("contract") if isinstance(expose, dict) else None
@@ -1885,9 +1888,14 @@ class FluidSchemaManager:
                 continue
             columns = expose_columns(expose)
             for j, rule in enumerate(rules):
-                found = _not_executed_reason(engine, expose, rule, columns)
+                found = None
+                judged = rule
+                if not of_0_8:
+                    found = _not_executed_reason(engine, expose, rule, columns)
+                elif _monitored_window(engine, expose, rule):
+                    judged = {k: v for k, v in rule.items() if k not in ("window", "freshness")}
                 if found is None:
-                    skipped = engine.rule_not_checked(rule, columns)
+                    skipped = engine.rule_not_checked(judged, columns, version)
                     if skipped is not None:
                         # A note whatever the severity: the rule stops no run.
                         result.add_note(

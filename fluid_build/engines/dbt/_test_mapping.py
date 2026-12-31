@@ -77,6 +77,7 @@ from ...util.contract import (  # noqa: F401
     column_is_unique,
     is_truthy,
 )
+from ...util.dq_checks import Reading, reading_of
 from ...util.dq_rule_kind import is_condition
 from ...util.quality_rule_readers import valid_values_share
 
@@ -539,7 +540,8 @@ def column_enum_values(col: Mapping[str, Any]) -> list[Any]:
 
     Reads the inline ``enum`` / ``acceptedValues`` keys and the
     schema-canonical ``validationRules[] {type: enum, constraint: "a,b,c"}``
-    (the spelling the shipped examples and the dbt importer use).
+    (the spelling the shipped examples and the dbt importer use; ``|`` separates
+    values too, as ``fluid test`` reads the list).
     """
     for key in _ENUM_KEYS:
         raw = col.get(key)
@@ -550,7 +552,7 @@ def column_enum_values(col: Mapping[str, Any]) -> list[Any]:
     for rule in _rules_of_type(col, "enum"):
         constraint = rule.get("constraint")
         if isinstance(constraint, str):
-            vals = read_enum_list(constraint)
+            vals = read_enum_list(constraint, "|,")
             if vals:
                 return vals
     return []
@@ -770,6 +772,25 @@ def valid_values(rule: Mapping[str, Any]) -> list[Any]:
     return []
 
 
+def allowed_values(
+    rule: Mapping[str, Any], schema_cols: Sequence[Any], column: str
+) -> list[Any] | None:
+    """The values the test of a ``valid_values`` rule takes for ``column``: the rule's own
+    (:func:`valid_values`), else the column's list, read as ``fluid test`` reads it
+    (``quality_engine.value_domain``). ``[]`` when neither declares anything, ``None`` when the
+    column declares a pattern, a range or a reference, which a list of values does not say."""
+    listed = valid_values(rule)
+    if listed:
+        return listed
+    from ...providers.quality_engine import value_domain
+
+    columns = [dict(c) for c in schema_cols or () if isinstance(c, Mapping)]
+    domain = value_domain(dict(rule), columns, column)
+    if domain.pattern or domain.bounds or domain.reference is not None:
+        return None
+    return list(domain.values)
+
+
 def _completeness_test(rule: Mapping[str, Any], column: str) -> Any:
     """The test of a completeness rule: ``threshold`` is the share of rows with a value, from 0
     to 1, held to ``operator`` (``>=`` when the rule names none), as ``fluid test`` reads it.
@@ -813,8 +834,11 @@ def completeness_bounds(at_least: Any, at_most: Any) -> list[tuple[str, Any]] | 
     return bounds + ([("<=", high)] if high < 1 else [])
 
 
-def forward_column_rule(rule: Mapping[str, Any], column: str) -> Any | None:
-    """Map one column-scoped ``dqRule`` to a dbt test entry (string or dict)."""
+def forward_column_rule(
+    rule: Mapping[str, Any], column: str, schema_cols: Sequence[Any] = ()
+) -> Any | None:
+    """Map one column-scoped ``dqRule`` to a dbt test entry (string or dict). ``None`` for a
+    ``valid_values`` rule no list of values says, which is named in a warning."""
     kind = rule_type(rule)
 
     if kind == "completeness":
@@ -824,7 +848,15 @@ def forward_column_rule(rule: Mapping[str, Any], column: str) -> Any | None:
         return unique_test()
 
     if kind == "valid_values":
-        values = valid_values(rule)
+        values = allowed_values(rule, schema_cols, column)
+        if values is None:
+            _leave_out(
+                rule,
+                f"column {column} declares a pattern, a range or a reference, which no list "
+                "of values says. A range the column declares keeps its own test, and fluid test "
+                "checks the rule",
+            )
+            return None
         if not values:
             return sentinel_test("valid_values", column)
         accepted = accepted_values_test(values, field=column)
@@ -903,6 +935,109 @@ def forward_model_rule(rule: Mapping[str, Any], *, field: str | None = None) -> 
         return sentinel_test(f"{kind}_table_level")
 
     return sentinel_test(f"unmapped_{kind}")
+
+
+def _leave_out(rule: Mapping[str, Any], why: str) -> None:
+    """Say that no dbt test is written for ``rule``."""
+    logger.warning(
+        "dbt_rule_left_out: no dbt test for the dq rule %r (%s): %s.",
+        str(rule.get("id") or "?"),
+        rule_type(rule) or "?",
+        why,
+    )
+
+
+#: The unit ``dbt_utils.recency`` counts a window in, the largest first.
+_DATEPARTS = (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1))
+
+
+def _tests_of_reading(
+    rule: Mapping[str, Any], reading: Reading, schema_cols: Sequence[Any], share_tests: bool
+) -> list[tuple[str | None, Any]] | str:
+    """The tests that say a 0.8.0 rule as ``fluid test`` measures it, each with its column
+    (``None``: a test of the model); a ``str`` says why no dbt test says it."""
+    if reading.not_checked is not None:
+        return f"it {reading.not_checked[0]}"
+    from ...providers.quality_engine import is_column_list, rule_columns, uniqueness_key
+
+    kind = rule_type(rule)
+    selector = rule.get("selector")
+    selector = selector.strip() if isinstance(selector, str) else ""
+    names = [] if selector == TABLE_SELECTOR else rule_columns(selector)
+    if not all(is_plain_column(name) for name in names):
+        return "it names a column that SQL does not read as written"
+    share = reading.share
+
+    if kind == "completeness":
+        if share is None:
+            return [(name, not_null_test()) for name in names]
+        operator, limit = share
+        bounds = {
+            ">=": {"at_least": limit},
+            "<=": {"at_least": 0, "at_most": limit},
+            "==": {"at_least": limit, "at_most": limit},
+        }.get(operator)
+        if bounds is None:
+            return f"dbt_utils.not_null_proportion has no bound for {operator}"
+        return [(name, not_null_share_test(**bounds)) for name in names]
+
+    if kind == "uniqueness":
+        if share is not None:
+            return "dbt's unique test allows no repeated value, and the rule asks for a share"
+        if is_column_list(selector):
+            key = uniqueness_key(selector, [c for c in schema_cols if isinstance(c, Mapping)])
+            return [(None, unique_combination_test(key))]
+        return [(name, unique_test()) for name in names]
+
+    if kind == "valid_values":
+        found: list[tuple[str | None, Any]] = []
+        for name in names:
+            values = allowed_values(rule, schema_cols, name)
+            if not values:
+                return f"no list of values says what column {name} allows"
+            test = accepted_values_test(values, field=name)
+            if share is not None:
+                if share[0] not in (">=", ">"):
+                    return f"dbt has no test of a share that is {share[0]} a number"
+                if not share_tests:
+                    return (
+                        "a share of allowed values needs the fluid_accepted_share macro in the "
+                        "dbt project"
+                    )
+                test = accepted_share_test(test, share)
+            found.append((name, test))
+        return found
+
+    if kind == "freshness":
+        if reading.operator not in ("<=", "<"):
+            return f"dbt_utils.recency cannot ask for an age {reading.operator} the window"
+        seconds = int(reading.limit or 0)
+        datepart, size = next(unit for unit in _DATEPARTS if seconds % unit[1] == 0)
+        test = recency_test(names[0], datepart=datepart, interval=seconds // size)
+        return [(None, test)]
+
+    if kind == "anomaly_detection":
+        number = reading.limit
+        if isinstance(number, bool) or not isinstance(number, (int, float)):
+            return "it states no threshold"
+        operator = reading.operator
+        if names:
+            sql = _SQL_OPERATORS.get(operator)
+            if sql is None:
+                return f"its operator {operator} is not one the contract has"
+            return [(name, expression_test(f"{sql} {number}")) for name in names]
+        rows = {
+            ">=": {"min_value": number},
+            ">": {"min_value": number, "strictly": True},
+            "<=": {"max_value": number},
+            "<": {"max_value": number, "strictly": True},
+            "==": {"min_value": number, "max_value": number},
+        }.get(operator)
+        if rows is None:
+            return f"dbt has no test of a number of rows that is {operator} a number"
+        return [(None, {ROW_COUNT_TEST_NAME: rows})]
+
+    return "no dbt test compares it"
 
 
 def composite_key(
@@ -1008,6 +1143,8 @@ def partition_rules(
     rules: Sequence[Mapping[str, Any]],
     *,
     schema_cols: Sequence[Any] = (),
+    fluid_version: Any = None,
+    share_tests: bool = True,
 ) -> tuple[dict[str, list[Any]], list[Any]]:
     """Split ``dq.rules[]`` into per-column tests and model-level tests.
 
@@ -1016,6 +1153,11 @@ def partition_rules(
     (``exporters/dbt_tests.py``) cannot disagree about where a rule lands —
     the divergence that made ``selector: "*"`` become a dbt column literally
     named ``*`` on the engine path while the exporter routed it correctly.
+
+    ``fluid_version`` is the contract's. From 0.8.0 a rule gets the tests that say it as
+    ``fluid test`` measures it, or none and a warning: a rule that is not checked stops no run,
+    so it gets no failing ``fluid_`` name either. ``share_tests`` is whether the project can
+    carry ``fluid_accepted_share``.
 
     Returns ``({column_name: [tests]}, [model_tests])``.
     """
@@ -1031,7 +1173,7 @@ def partition_rules(
         )
 
     def on_column(rule: Mapping[str, Any], name: str) -> None:
-        dbt_test = forward_column_rule(rule, name)
+        dbt_test = forward_column_rule(rule, name, schema_cols)
         if dbt_test is not None:
             by_column.setdefault(name, []).append(with_severity(dbt_test, rule))
 
@@ -1041,6 +1183,18 @@ def partition_rules(
         if is_condition(rule):
             # A condition is a declared rule about valid data: ``data_rules/_dbt.py`` writes its
             # one ``fluid_rule`` test, so a sentinel here would be a second, failing one.
+            continue
+        reading = reading_of(rule, schema_cols, fluid_version)
+        if reading is not None:
+            found = _tests_of_reading(rule, reading, schema_cols, share_tests)
+            if isinstance(found, str):
+                _leave_out(rule, found)
+                continue
+            for name, test in found:
+                if name is None:
+                    on_model(rule, test)
+                else:
+                    by_column.setdefault(name, []).append(with_severity(test, rule))
             continue
         selector = rule.get("selector")
         selector = selector.strip() if isinstance(selector, str) else ""

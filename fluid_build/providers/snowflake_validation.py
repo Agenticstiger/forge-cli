@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional
 
 from fluid_build.providers._sql_safety import validate_ident
 from fluid_build.providers.quality_engine import (
+    QualityCheckResult,
     execute_quality_checks,
     expose_columns,
     quality_results_to_issues,
@@ -28,6 +29,7 @@ from fluid_build.providers.validation_provider import (
     ValidationProvider,
     ValidationResult,
 )
+from fluid_build.util.dq_checks import reads_as_0_8
 
 
 def _build_sf_table_ref(fqn: tuple) -> str:
@@ -421,12 +423,38 @@ class SnowflakeValidationProvider(ValidationProvider):
                 )
         return fields
 
+    def run_quality_results(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> Optional[List[Any]]:
+        """Every rule's result for a 0.8.0 contract, so that a rule with nothing to measure is
+        not read as one that passed: it raises no issue. ``None`` for an earlier contract,
+        whose report is made from :meth:`run_quality_checks`, and when the table could not be
+        named."""
+        if not reads_as_0_8(self.fluid_version):
+            return None
+        out = self._quality(resource_spec, rules)
+        return out if out and all(isinstance(r, QualityCheckResult) for r in out) else None
+
     def run_quality_checks(
         self,
         resource_spec: Dict[str, Any],
         rules: List[Dict[str, Any]],
     ) -> List[ValidationIssue]:
         """Execute DQ rules against Snowflake via SQL."""
+        out = self._quality(resource_spec, rules)
+        if out and all(isinstance(r, QualityCheckResult) for r in out):
+            return quality_results_to_issues(out)
+        return out
+
+    def _quality(
+        self,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> List[Any]:
+        """Each rule's ``QualityCheckResult``, or, when the table cannot be named, the generic
+        ``ValidationIssue`` for it."""
         fqn = self._extract_fqn(resource_spec)
         if not fqn:
             return [
@@ -462,5 +490,6 @@ class SnowflakeValidationProvider(ValidationProvider):
                 execute_fn=conn.execute,
                 dialect="snowflake",
                 columns=expose_columns(resource_spec),
+                fluid_version=self.fluid_version,
             )
-        return quality_results_to_issues(results)
+        return results

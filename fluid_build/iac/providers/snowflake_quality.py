@@ -68,6 +68,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from ...util.dq_checks import reading_of
 from ..naming import safe_ident, tofu_ref
 from ..provider_match import is_cloud
 from .snowflake_bindings import snowflake_column_name
@@ -443,7 +444,11 @@ def _uniqueness(
 
 
 def _valid_values(
-    table: TableQuality, rule: Mapping[str, Any], columns: Sequence[Mapping[str, Any]]
+    table: TableQuality,
+    rule: Mapping[str, Any],
+    columns: Sequence[Mapping[str, Any]],
+    *,
+    typed: bool = False,
 ) -> List[str]:
     from fluid_build.providers.quality_engine import valid_values_share, value_domain
 
@@ -462,7 +467,8 @@ def _valid_values(
         # Without the types: a list read from an ``enum(...)`` type would attach a metric that
         # ``fluid verify`` misses on a table applied before, and could take the column's one
         # place from a rule that lists its values.
-        untyped = [{k: v for k, v in c.items() if k != "type"} for c in columns]
+        # A 0.8.0 contract reads the type: no table of one was applied without it.
+        untyped = [{k: v for k, v in c.items() if typed or k != "type"} for c in columns]
         domain = value_domain(dict(rule), untyped, name)
         if not domain.values:
             reasons.append("it lists no values")
@@ -480,7 +486,11 @@ def _valid_values(
 
 
 def _freshness(
-    table: TableQuality, rule: Mapping[str, Any], columns: Sequence[Mapping[str, Any]]
+    table: TableQuality,
+    rule: Mapping[str, Any],
+    columns: Sequence[Mapping[str, Any]],
+    *,
+    operator: str = "<=",
 ) -> List[str]:
     from fluid_build.providers.quality_engine import parse_duration_seconds
 
@@ -490,7 +500,7 @@ def _freshness(
     seconds = parse_duration_seconds(str(window))
     if seconds is None:
         return ["its window has no fixed length"]
-    condition = f"VALUE <= {seconds}"
+    condition = f"VALUE {'=' if operator == '==' else operator} {seconds}"
     names = _named(rule.get("selector"))
     if not names:  # the table's last change
         return _some(table.attach("FRESHNESS", (), condition, rule))
@@ -518,14 +528,32 @@ _MAPPERS = {
 
 
 def _map_rule(
-    table: TableQuality, rule: Mapping[str, Any], columns: Sequence[Mapping[str, Any]]
+    table: TableQuality,
+    rule: Mapping[str, Any],
+    columns: Sequence[Mapping[str, Any]],
+    fluid_version: Any = None,
 ) -> List[str]:
     """Attach what the rule becomes; the reasons a part of it is not attached."""
     kind = str(rule.get("type") or "").strip().lower()
     mapper = _MAPPERS.get(kind)
     if mapper is None:
+        unchecked = reading_of(rule, columns, fluid_version)
+        if unchecked is not None and unchecked.not_checked is not None:
+            return [f"it {unchecked.not_checked[0]}"]
         return ["no data metric function measures a rule of its type"]
-    return mapper(table, rule, columns)
+    reading = reading_of(rule, columns, fluid_version)
+    if reading is None:
+        return mapper(table, rule, columns)
+    if reading.not_checked is not None:
+        return [f"it {reading.not_checked[0]}"]
+    if mapper is _freshness:
+        return _freshness(table, rule, columns, operator=reading.operator)
+    if mapper is _valid_values:
+        if reading.share is not None:
+            return ["it asks for a share of allowed values, and ACCEPTED_VALUES = 0 does not"]
+        every_value = {k: v for k, v in rule.items() if k not in ("threshold", "operator")}
+        return _valid_values(table, every_value, columns, typed=True)
+    return mapper(table, {**rule, "operator": reading.operator}, columns)
 
 
 #: A placeholder ``{{ env.NAME }}`` left in contract text, and the variable's name.
@@ -549,7 +577,10 @@ def _unfilled(value: Any) -> Tuple[str, ...]:
 
 
 def _map_rules(
-    table: TableQuality, rules: Sequence[Mapping[str, Any]], columns: Sequence[Mapping[str, Any]]
+    table: TableQuality,
+    rules: Sequence[Mapping[str, Any]],
+    columns: Sequence[Mapping[str, Any]],
+    fluid_version: Any = None,
 ) -> None:
     """Map each rule in order, each reserving its name first; a rule that still names a
     placeholder is left out and named, never read as its text."""
@@ -569,7 +600,7 @@ def _map_rules(
             listed = ", ".join("{{ env.%s }}" % name for name in names)
             table.unmapped.append((shown, f"it names {listed}, which is not filled in here"))
             continue
-        for reason in _map_rule(table, rule, columns):
+        for reason in _map_rule(table, rule, columns, fluid_version):
             table.unmapped.append((shown, reason))
 
 
@@ -629,7 +660,7 @@ def plan_quality(contract: Mapping[str, Any]) -> QualityPlan:
             # Refused by the identifier checks, with the place named.
             table.unmapped.append(("*", "its table cannot be named in SQL"))
         else:
-            _map_rules(table, rules, _columns(exposure))
+            _map_rules(table, rules, _columns(exposure), contract.get("fluidVersion"))
     return plan
 
 
@@ -664,8 +695,9 @@ def expected_quality(
         and _monitoring(other).get("enabled") is not False
     ] or [exposure]
     expected = TableQuality("expose", database, schema, table)
+    version = (contract or {}).get("fluidVersion")
     for other in sharing:
-        _map_rules(expected, _rules(other), _columns(other))
+        _map_rules(expected, _rules(other), _columns(other), version)
     return expected if expected.associations or expected.unfilled else None
 
 

@@ -58,6 +58,17 @@ rules take none.
 
 ``severity``: ``critical`` and ``error`` fail the run (``error``); ``warn`` and ``info`` are
 reported and do not (``warn``), the two levels a dbt test has.
+
+FLUID 0.8.0 gives the rules other meanings, and :func:`reading_of` is the one place that says
+which: every reader of a rule asks it, and reads a 0.7 contract as described above when it
+answers ``None``. In a 0.8.0 contract ``completeness``, ``uniqueness``, ``valid_values`` and
+``accuracy`` are shares of rows from 0 to 1, held to ``operator`` (``>=`` when none is named),
+and without a ``threshold`` the share has to be 1. ``accuracy`` is the share of rows that are
+right, as the description says, which forge cannot check. ``freshness`` compares the age of the
+newest value with ``window`` by ``operator`` (``<=`` when none is named). A rule forge cannot
+check is **not checked**: never passed, and it stops no run. A rule whose data holds nothing to
+measure (no rows, a column without any value) is a third result of the same kind,
+**nothing to measure**, which only a run can tell.
 """
 
 from __future__ import annotations
@@ -67,6 +78,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
+from fluid_build._schema_versions import at_least
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.dq_rule_kind import is_condition
 
@@ -95,6 +107,194 @@ _NAME_RE = re.compile(r"[^0-9a-z_]+")
 #: A control character, or a UTF-16 surrogate with no partner (YAML's "\ud83d" escape
 #: loads one), which no UTF-8 file can hold: refused wherever a rule's text reaches a check.
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+#: From this version on, previews included, a rule is read as FLUID 0.8.0 defines it.
+_DEFINED_FROM = "0.8.0-0"
+
+#: The rule types whose measure is a share of rows that pass.
+_SHARE_TYPES = ("completeness", "uniqueness", "valid_values", "validity")
+
+
+def reads_as_0_8(fluid_version: Any) -> bool:
+    """Whether a contract of ``fluid_version`` has the rules of FLUID 0.8.0."""
+    return at_least(fluid_version, _DEFINED_FROM)
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What one rule of a 0.8.0 contract measures, and against which limit."""
+
+    #: How the measured value stands to :attr:`limit`: the measured value on the left.
+    operator: str = ">="
+    #: A share from 0 to 1, the age in seconds (``freshness``), or the number as written
+    #: (``anomaly_detection``).
+    limit: Optional[float] = None
+    #: ``(reason, fix)`` when forge cannot check the rule, whatever the data holds.
+    not_checked: Optional[Tuple[str, str]] = None
+
+    @property
+    def share(self) -> Optional[Tuple[str, float]]:
+        """``(operator, share)`` a share rule asks for; ``None`` when every row has to pass."""
+        if self.limit is None or (self.limit == 1.0 and self.operator in (">=", "==")):
+            return None
+        return (self.operator, self.limit)
+
+
+def reading_of(rule: Any, columns: Any, fluid_version: Any) -> Optional[Reading]:
+    """``rule`` of an expose whose ``contract.schema`` is ``columns``, read as FLUID 0.8.0
+    defines it; ``None`` for a contract before 0.8.0, which every reader reads as it did.
+
+    A ``schema`` rule comes back with nothing to say: ``fluid test`` decides it from the
+    table's columns, and an engine or an export without that says so itself.
+    """
+    if not isinstance(rule, Mapping) or not reads_as_0_8(fluid_version):
+        return None
+    kind = str(rule.get("type") or "").strip().lower()
+    columns = [c for c in columns or [] if isinstance(c, Mapping)]
+    selector = rule.get("selector")
+    selector = selector.strip() if isinstance(selector, str) else ""
+    if kind in _SHARE_TYPES:
+        return _share_reading(rule, kind, selector, columns)
+    if kind == "accuracy":
+        return _cannot(
+            "is an accuracy rule: the share of rows that are right, as its description says, "
+            "which forge-cli cannot check",
+            "Write what a right value is in the validationRules of the column, and check it "
+            "with a valid_values rule",
+        )
+    if kind == "freshness":
+        return _freshness_reading(rule, selector)
+    if kind == "drift_detection":
+        return _cannot(
+            "compares the values with how they were before, and forge-cli keeps no record of "
+            "earlier data",
+            "Check it with a tool that keeps that history",
+        )
+    if kind == "anomaly_detection":
+        return _anomaly_reading(rule, selector, columns)
+    return Reading()
+
+
+def _cannot(reason: str, fix: str) -> Reading:
+    return Reading(not_checked=(reason, fix))
+
+
+def _window(rule: Mapping[str, Any]) -> Any:
+    """The rule's ``window``, read as ``fluid test`` reads it; ``None`` for a blank one."""
+    window = rule.get("window", rule.get("freshness"))
+    return None if isinstance(window, str) and not window.strip() else window
+
+
+def _share_reading(
+    rule: Mapping[str, Any], kind: str, selector: str, columns: List[Mapping[str, Any]]
+) -> Reading:
+    from fluid_build.providers.quality_engine import (
+        UniquenessKeyError,
+        ValueDomain,
+        is_column_list,
+        rule_columns,
+        uniqueness_key,
+        value_domain,
+    )
+
+    window = _window(rule)
+    if window is not None:
+        return _cannot(
+            f"names a window ({window!r}), and forge-cli cannot tell which rows fall in it",
+            "Remove window to check every row",
+        )
+    names = rule_columns(selector)
+    if not names or selector == "*":
+        return _cannot("names no column", "Set selector to the column it is about")
+    if kind == "uniqueness" and is_column_list(selector):
+        try:
+            uniqueness_key(selector, [dict(c) for c in columns])
+        except UniquenessKeyError as exc:
+            return _cannot(exc.problem, exc.fix)
+    if kind in ("valid_values", "validity"):
+        declared = [dict(c) for c in columns]
+        if all(value_domain(dict(rule), declared, name) == ValueDomain() for name in names):
+            return _cannot(
+                "has no list of allowed values: its column declares none",
+                "Declare them on the column, with a type such as enum('a','b') or with its "
+                "validationRules",
+            )
+    threshold = rule.get("threshold")
+    if threshold is None:
+        return Reading(operator="==", limit=1.0)
+    share = _finite(threshold)
+    if share is None or not 0.0 <= share <= 1.0:
+        return _cannot(
+            f"has threshold {threshold!r}, and a threshold is a share of rows from 0 to 1",
+            "Write 0.99 for 99 percent",
+        )
+    return Reading(operator=str(rule.get("operator") or ">=").strip(), limit=share)
+
+
+def _freshness_reading(rule: Mapping[str, Any], selector: str) -> Reading:
+    from fluid_build.providers.quality_engine import parse_duration_seconds, rule_columns
+
+    names = rule_columns(selector)
+    if not names or selector == "*":
+        return _cannot(
+            "names no column that holds the time", "Set selector to the column that holds it"
+        )
+    if len(names) > 1:
+        return _cannot(
+            f"names {len(names)} columns, and the age is measured on one",
+            "Set selector to the one column that holds the time",
+        )
+    window = _window(rule)
+    if window is None:
+        return _cannot(
+            "names no window, which leaves the age of the data without a limit",
+            "State a window, such as PT24H",
+        )
+    try:
+        seconds = parse_duration_seconds(str(window))
+    except (OverflowError, ValueError):
+        seconds = None  # more digits than a duration holds
+    if seconds is None:
+        return _cannot(
+            f"names a window ({window!r}) that has no fixed length",
+            "Write it in weeks, days, hours, minutes or seconds, such as P30D",
+        )
+    return Reading(operator=str(rule.get("operator") or "<=").strip(), limit=seconds)
+
+
+def _anomaly_reading(
+    rule: Mapping[str, Any], selector: str, columns: List[Mapping[str, Any]]
+) -> Reading:
+    from fluid_build.providers.quality_engine import (
+        BoundRuleError,
+        bound_rule_columns,
+        window_not_applied,
+    )
+
+    unapplied = window_not_applied(
+        "anomaly_detection", selector, rule.get("window", rule.get("freshness"))
+    )
+    if unapplied is not None:
+        return _cannot(*unapplied)
+    if not selector:
+        return _cannot(
+            "names neither a column nor the rows",
+            "Set selector to * for the number of rows, or to a column",
+        )
+    threshold = rule.get("threshold")
+    if selector != "*":
+        try:
+            bound_rule_columns("anomaly_detection", selector, [dict(c) for c in columns])
+        except BoundRuleError as exc:
+            return _cannot(exc.problem, exc.fix)
+        if threshold is None:
+            return _cannot(
+                "states no limit, and forge-cli has no method of its own to tell what is "
+                "unusual in a column",
+                "State a threshold and an operator",
+            )
+    return Reading(operator=str(rule.get("operator") or ">=").strip(), limit=threshold)
 
 
 @dataclass(frozen=True)
@@ -142,6 +342,9 @@ class DqCheck:
     strict: bool = False
     #: ``schema``: ``(column, FLUID type)`` for each column that must exist.
     columns: Tuple[Tuple[str, str], ...] = ()
+    #: ``freshness`` of a 0.8.0 contract: how the age stands to :attr:`max_age_seconds`. A
+    #: column without any value then holds nothing to measure, and no row is returned.
+    age_operator: Optional[str] = None
     #: The rule as written, for an engine with more levels than two (Lakeflow fails an
     #: update on ``critical`` and drops the row on ``error``) or a report with one row per
     #: rule: its ``severity`` (lower case), ``threshold`` and ``operator``.
@@ -173,6 +376,9 @@ class DqRules:
 
     checks: List[DqCheck] = field(default_factory=list)
     refusals: List[DqRefusal] = field(default_factory=list)
+    #: The rules of a 0.8.0 contract that are not checked (:func:`reading_of`), each with the
+    #: reason: no test, and no refusal, because they stop no run.
+    not_checked: List[DqRefusal] = field(default_factory=list)
 
 
 def read_rules(contract: Mapping[str, Any], exposes: Sequence[Mapping[str, Any]]) -> DqRules:
@@ -181,12 +387,14 @@ def read_rules(contract: Mapping[str, Any], exposes: Sequence[Mapping[str, Any]]
     out = DqRules()
     consumes = [c for c in contract.get("consumes") or [] if isinstance(c, Mapping)]
     product = str(contract.get("id") or "")
+    version = contract.get("fluidVersion")
     taken: Set[str] = set()
     for exposure in exposes:
         expose_id, columns, rules = _parts(exposure)
         for rule in rules:
-            reader = _Rule(rule, expose_id, columns, consumes, product)
+            reader = _Rule(rule, expose_id, columns, consumes, product, version)
             checks = reader.read()
+            out.not_checked.extend(reader.not_checked)
             out.refusals.extend(reader.refusals)
             out.checks.extend(_unique(check, taken) for check in checks)
     return out
@@ -297,6 +505,7 @@ class _Rule:
         columns: Sequence[Mapping[str, Any]],
         consumes: Sequence[Mapping[str, Any]],
         product: str,
+        version: Any = None,
     ) -> None:
         self.rule = rule
         self.rule_id = str(rule.get("id") or "")
@@ -306,6 +515,9 @@ class _Rule:
         self.consumes = consumes
         self.product = product
         self.refusals: List[DqRefusal] = []
+        self.not_checked: List[DqRefusal] = []
+        self.of_0_8 = reads_as_0_8(version)
+        self.reading = reading_of(rule, columns, version)
 
     # ── reading ───────────────────────────────────────────────────────────────
 
@@ -323,6 +535,9 @@ class _Rule:
                 f"has severity {self.rule.get('severity')!r}",
                 "Set severity to critical, error, warn or info.",
             )
+            return []
+        if self.reading is not None and self.reading.not_checked is not None:
+            self._leave_unchecked(*self.reading.not_checked)
             return []
         reader = {
             "completeness": self._completeness,
@@ -357,8 +572,14 @@ class _Rule:
             return []
         found = reader()
         if self.refusals:
+            if self.of_0_8:  # a rule that cannot run as written is not checked
+                self.not_checked, self.refusals = self.refusals, []
             return []
         return self._named(found, severity)
+
+    def _leave_unchecked(self, reason: str, fix: str) -> None:
+        self.refuse(reason, f"{fix}.")
+        self.not_checked, self.refusals = self.refusals, []
 
     def _named(self, found: List[Dict[str, Any]], severity: str) -> List[DqCheck]:
         base = _base_name(self.rule_id)
@@ -464,13 +685,13 @@ class _Rule:
 
     def _freshness(self) -> List[Dict[str, Any]]:
         columns = self._selected(required=True)
-        if self.rule.get("threshold") is not None:
+        if self.rule.get("threshold") is not None and not self.of_0_8:
             self.refuse(
                 "has a threshold, which a freshness rule does not take: its window is the limit",
                 "Remove threshold and put the age limit in window (PT2H, say).",
             )
         operator = str(self.rule.get("operator") or "<=").strip()
-        if operator not in ("<=", "<"):
+        if operator not in (OPERATORS if self.of_0_8 else ("<=", "<")):
             self.refuse(
                 f"has operator {operator!r}; a freshness rule bounds the newest value's age from "
                 "above",
@@ -511,11 +732,12 @@ class _Rule:
                 "column": columns[0],
                 "max_age_seconds": seconds,
                 "strict": operator == "<",
+                **({"age_operator": operator} if self.of_0_8 else {}),
             }
         ]
 
     def _schema(self) -> List[Dict[str, Any]]:
-        if self.rule.get("threshold") is not None:
+        if self.rule.get("threshold") is not None and not self.of_0_8:
             self.refuse(
                 "has a threshold, which a schema rule does not take",
                 "Remove threshold from the rule.",

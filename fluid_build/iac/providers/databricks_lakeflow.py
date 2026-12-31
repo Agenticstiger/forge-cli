@@ -502,6 +502,15 @@ def _check_view(
             f"SELECT {column}, count(*) AS _fluid_rows FROM {source}\n"
             f" WHERE {column} IS NOT NULL GROUP BY {column}"
         )
+    elif check.kind == "freshness" and check.age_operator is not None:
+        # The age stands to the limit as the newest value stands, turned round, to the time
+        # that long ago. A column without any value holds nothing to measure.
+        turned = {"<=": ">=", "<": ">", ">=": "<=", ">": "<", "==": "=", "!=": "<>"}
+        expect = (
+            f"(_fluid_newest IS NULL OR _fluid_newest {turned[check.age_operator]} "
+            f"current_timestamp() - INTERVAL {int(check.max_age_seconds or 0)} SECONDS)"
+        )
+        query = f"SELECT max({column}) AS _fluid_newest FROM {source}"
     elif check.kind == "freshness":
         newer = ">" if check.strict else ">="
         expect = (
@@ -680,6 +689,12 @@ def _rules(
     referenced table of each reference check (by check name). A rule with a check the
     pipeline cannot run is refused whole."""
     read = read_rules(contract, [table.exposure])
+    for left in read.not_checked:
+        _LOG.warning(
+            "lakeflow_dq_rule_not_checked: %s: %s. No expectation is written for it.",
+            table.where,
+            left.message,
+        )
     for refusal in read.refusals:
         refusals.append(
             _refusal("rule-unexpressible", f"{table.where}: {refusal.message}", refusal.fix)

@@ -39,6 +39,7 @@ from the task's output for ``fluid apply`` to print.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -53,6 +54,8 @@ from ..base import UnsupportedBindingError
 TEST_DIR = "fluid_dq"
 #: The dbt tag every generated test carries (``dbt build --select tag:fluid_dq``).
 TAG = "fluid_dq"
+
+LOG = logging.getLogger(__name__)
 
 _SQL_OPERATORS = {">=": ">=", ">": ">", "<=": "<=", "<": "<", "==": "=", "!=": "!="}
 #: The file names dbt itself reads at the top of a project, never a properties file.
@@ -140,6 +143,13 @@ def compile_tests(
     if not has_rules(exposures) and not invariants:  # as runs_rules
         return out
     rules = read_rules(contract, exposures)
+    for left in rules.not_checked:
+        LOG.warning(
+            "databricks_dq_rule_not_checked: %s expose %r: %s. No dbt test is written for it.",
+            where,
+            left.expose_id,
+            left.message,
+        )
     out.refusals.extend(_invariant_refusals(invariants, tables, where))
     monitored = _monitored(exposures)
     for refused in rules.refusals:
@@ -163,6 +173,8 @@ def compile_tests(
                 "rule", f"{where} expose {refused.expose_id!r}: {refused.message}.", refused.fix
             )
         )
+    if rules.not_checked and not (rules.checks or out.refusals or invariants):
+        return out  # every rule of a 0.8.0 contract is left unchecked: nothing to add
     if git:
         out.refusals.append(
             _refusal(
@@ -841,6 +853,16 @@ def _row_sql(check: DqCheck, ref: str, column: str, parent: Optional[Tuple[str, 
             f"select {column} as failing_value\n"
             f"from {{{{ {ref} }}}}\n"
             f"where {column} is not null and not ({_predicate(check, column)})\n"
+        )
+    if check.kind == "freshness" and check.age_operator is not None:
+        # The age stands to the limit as the newest value stands, turned round, to the time
+        # that long ago. A column without any value returns no row: nothing to measure.
+        turned = {"<=": ">=", "<": ">", ">=": "<=", ">": "<", "==": "=", "!=": "<>"}
+        return (
+            "select newest_value\n"
+            f"from (select max({column}) as newest_value from {{{{ {ref} }}}}) as newest\n"
+            f"where not (newest_value {turned[check.age_operator]} "
+            f"timestampadd(SECOND, -{int(check.max_age_seconds or 0)}, current_timestamp()))\n"
         )
     if check.kind == "freshness":
         older = "<=" if check.strict else "<"

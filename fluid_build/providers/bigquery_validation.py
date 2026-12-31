@@ -478,6 +478,7 @@ class BigQueryValidationProvider(ValidationProvider):
             dialect="bigquery",
             columns=expose_columns(resource_spec),
             expression_execute_fn=self._run_capped,
+            fluid_version=self.fluid_version,
         )
         return results
 

@@ -333,7 +333,7 @@ def _check_coverage(contract: Any, args: Any, logger: logging.Logger) -> None:
 
     rows = coverage(contract)
     if show:
-        sys.stdout.write(render_table(rows) + "\n")
+        sys.stdout.write(render_table(rows, contract.get("fluidVersion")) + "\n")
     if out:
         import json
 

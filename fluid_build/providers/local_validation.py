@@ -886,6 +886,7 @@ class LocalValidationProvider(ValidationProvider):
                     columns=expose_columns(resource_spec),
                     resolve_reference=resolver,
                     expression_execute_fn=_timed(conn, _exec, rules),
+                    fluid_version=self.fluid_version,
                 )
                 return results
             finally:
@@ -940,6 +941,7 @@ class LocalValidationProvider(ValidationProvider):
                 columns=expose_columns(resource_spec),
                 resolve_reference=resolver,
                 expression_execute_fn=_timed(conn, _exec, rules),
+                fluid_version=self.fluid_version,
             )
             return results
         finally:

@@ -28,6 +28,7 @@ from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.column_type import read_enum_list, read_type_enum_levels, split_type_params
+from fluid_build.util.dq_checks import Reading, reading_of, reads_as_0_8
 from fluid_build.util.dq_rule_kind import is_condition
 
 # Re-exported (``as`` names them for the type checker): the engine's own callers, the exporters
@@ -460,6 +461,8 @@ class QualityCheckResult:
     #: The third result (:func:`rule_not_checked`): ``passed`` is then False, and no issue is
     #: raised for it.
     not_checked: bool = False
+    #: Its sibling, of a 0.8.0 contract only: the data holds nothing the rule could measure.
+    nothing_to_measure: bool = False
 
 
 # ------------------------------------------------------------------
@@ -834,15 +837,22 @@ def rule_not_executed(rule: Any, columns: Any = None) -> Optional[Tuple[str, str
     return None
 
 
-def rule_not_checked(rule: Any, columns: Any = None) -> Optional[Tuple[str, str]]:
+def rule_not_checked(
+    rule: Any, columns: Any = None, fluid_version: Any = None
+) -> Optional[Tuple[str, str]]:
     """``(reason, fix)`` when ``rule`` states nothing to compare the data with, else ``None``.
 
     Such a rule is reported as not checked: never as passed, and never as a failure of its own.
     The data can still fail it (a freshness rule over no values, a row-count rule on an empty
     table). ``columns`` is the expose's ``contract.schema``, read for a ``schema`` rule.
+    ``fluid_version`` is the contract's: FLUID 0.8.0 names more such rules
+    (``util/dq_checks.py::reading_of``).
     """
     if not isinstance(rule, dict):
         return None
+    reading = reading_of(rule, columns, fluid_version)
+    if reading is not None and reading.not_checked is not None:
+        return reading.not_checked
     rule_type = str(rule.get("type") or "").lower()
     selector = rule.get("selector")
     window = rule.get("window", rule.get("freshness"))
@@ -873,6 +883,11 @@ def rule_not_checked(rule: Any, columns: Any = None) -> Optional[Tuple[str, str]
 def not_checked_message(rule_id: Any, reason: str, fix: str) -> str:
     """What a report says about a rule :func:`rule_not_checked` names."""
     return f"Rule '{rule_id}' was not checked: it {reason}. {fix}."
+
+
+def nothing_to_measure_message(rule_id: Any, why: str) -> str:
+    """What a report says about a rule whose data holds nothing to measure."""
+    return f"Rule '{rule_id}' has nothing to measure: {why}. That is no pass, and it stops no run."
 
 
 #: The engine's name in a message.
@@ -963,6 +978,7 @@ def execute_quality_checks(
     columns: Any = None,
     resolve_reference: Optional[ReferenceResolver] = None,
     expression_execute_fn=None,
+    fluid_version: Any = None,
 ) -> List[QualityCheckResult]:
     """
     Execute a list of DQ rules against a live table.
@@ -991,6 +1007,9 @@ def execute_quality_checks(
         contract-supplied SQL and run behind the guard of
         :mod:`fluid_build.providers.quality_expressions`; a provider passes one that carries its
         statement timeout and cost cap. Defaults to ``execute_fn``.
+    fluid_version : str, optional
+        The contract's ``fluidVersion``. From 0.8.0 a rule is read as that version defines it
+        (``util/dq_checks.py::reading_of``); before, and without one, as it always was.
 
     Returns
     -------
@@ -1022,6 +1041,19 @@ def execute_quality_checks(
                     rule, table_ref, expression_execute_fn or plain_execute_fn, dialect, columns
                 )
             )
+            continue
+
+        try:
+            reading = reading_of(rule, columns, fluid_version)
+            if reading is not None:
+                measured = _execute_read_rule(
+                    rule, reading, columns, table_ref, execute_fn, dialect, resolve_reference
+                )
+                if measured is not None:
+                    results.append(measured)
+                    continue
+        except Exception as e:  # noqa: BLE001 - reported by class, never by the engine's text
+            results.append(_not_executed(rule_id, rule_type, selector, severity, e, dialect))
             continue
 
         if not selector:
@@ -1064,7 +1096,7 @@ def execute_quality_checks(
                     dialect=dialect,
                 )
             # Only a pass can turn into "not checked": what failed stays failed.
-            skipped = rule_not_checked(rule) if result.passed else None
+            skipped = rule_not_checked(rule, columns, fluid_version) if result.passed else None
             if skipped is not None:
                 result = replace(
                     result,
@@ -1074,21 +1106,25 @@ def execute_quality_checks(
                 )
             results.append(result)
         except Exception as e:  # noqa: BLE001 - reported by class, never by the engine's text
-            message = _failure_message(e, rule_id, dialect)
-            results.append(
-                QualityCheckResult(
-                    rule_id=rule_id,
-                    rule_type=rule_type,
-                    selector=selector,
-                    passed=False,
-                    severity=severity,
-                    message=message,
-                    expected="a rule the engine can evaluate",
-                    actual="not executed",
-                )
-            )
+            results.append(_not_executed(rule_id, rule_type, selector, severity, e, dialect))
 
     return results
+
+
+def _not_executed(
+    rule_id: Any, rule_type: str, selector: Any, severity: Any, error: Exception, dialect: str
+) -> QualityCheckResult:
+    """The result of a rule that raised: failed at its severity, as not executed."""
+    return QualityCheckResult(
+        rule_id=rule_id,
+        rule_type=rule_type,
+        selector=selector,
+        passed=False,
+        severity=severity,
+        message=_failure_message(error, rule_id, dialect),
+        expected="a rule the engine can evaluate",
+        actual="not executed",
+    )
 
 
 def quality_results_to_issues(
@@ -1098,7 +1134,7 @@ def quality_results_to_issues(
     """Convert QualityCheckResults into ValidationIssues for the report."""
     issues: List[ValidationIssue] = []
     for r in results:
-        if not r.passed and not r.not_checked:
+        if not r.passed and not r.not_checked and not r.nothing_to_measure:
             issues.append(
                 ValidationIssue(
                     severity=r.severity,
@@ -1326,6 +1362,196 @@ def _execute_single_rule(
                 f"expected one of: {', '.join(sorted(_IMPLEMENTED_RULE_TYPES))}"
             ),
         )
+
+
+# ------------------------------------------------------------------
+# A rule of a 0.8.0 contract (util/dq_checks.py::reading_of)
+# ------------------------------------------------------------------
+
+
+def _execute_read_rule(
+    rule: Dict[str, Any],
+    reading: Reading,
+    columns: Any,
+    table_ref: str,
+    execute_fn: Callable[[str], Any],
+    dialect: str,
+    resolve_reference: Optional[ReferenceResolver],
+) -> Optional[QualityCheckResult]:
+    """Measure ``rule`` as ``reading`` says. ``None`` for a rule that is measured as it always
+    was (the number of rows) or that has no measure here either way (an unknown type)."""
+    rule_id = rule.get("id", "unnamed")
+    rule_type = str(rule.get("type") or "").lower()
+    selector = str(rule.get("selector") or "")
+    severity = rule.get("severity", "warning")
+
+    def result(
+        passed: bool, message: str, expected: Any = None, actual: Any = None, **flags: Any
+    ) -> QualityCheckResult:
+        return QualityCheckResult(
+            rule_id=rule_id,
+            rule_type=rule_type,
+            selector=selector,
+            passed=passed,
+            severity=severity,
+            message=message,
+            expected=expected,
+            actual=actual,
+            **flags,
+        )
+
+    def not_checked(reason: str, fix: str) -> QualityCheckResult:
+        return result(False, not_checked_message(rule_id, reason, fix), not_checked=True)
+
+    def nothing(why: str) -> QualityCheckResult:
+        return result(False, nothing_to_measure_message(rule_id, why), nothing_to_measure=True)
+
+    if reading.not_checked is not None:
+        return not_checked(*reading.not_checked)
+    if rule_type == "schema":
+        return not_checked(
+            "is a schema rule, which this check does not compare with the table's columns",
+            "Check it with fluid test",
+        )
+
+    names = rule_columns(selector)
+    named = ", ".join(f"'{name}'" for name in names[:5])
+    label = str(rule.get("description") or rule_id)
+
+    def holds(measured: float) -> bool:
+        share = reading.share
+        return measured == 1.0 if share is None else _compare(measured, share[1], share[0])
+
+    share_asked = "1.0" if reading.share is None else "{} {}".format(*reading.share)
+
+    if rule_type == "completeness":
+        rows = execute_fn(_completeness_columns_sql(table_ref, names, dialect))
+        if not rows:
+            raise RuleNotRunnable("the query returned no row")
+        ratios = _row_values(rows, len(names))
+        if any(value is None for value in ratios):
+            return nothing("the output has no rows")
+        low = [(c, float(v)) for c, v in zip(names, ratios, strict=True) if not holds(float(v))]
+        return result(
+            not low,
+            (
+                f"{label}: completeness is below the bound for "
+                f"{_listed(low, lambda r: f'{r:.2%}')}"
+                if low
+                else f"Completeness OK for {named}"
+            ),
+            share_asked,
+            f"{min(float(v) for v in ratios):.4f}",
+        )
+
+    if rule_type == "uniqueness":
+        key = uniqueness_key(selector, columns) if is_column_list(selector) else ()
+        rows = execute_fn(_uniqueness_sql(table_ref, key if len(key) > 1 else names[0], dialect))
+        if not rows:
+            raise RuleNotRunnable("the query returned no row")
+        if rows[0][0] is None:
+            of = f"every column of the key ({named})" if len(key) > 1 else named
+            return nothing(f"no row has a value in {of}")
+        ratio = float(rows[0][0])
+        passed = holds(ratio)
+        return result(
+            passed,
+            f"Uniqueness OK for {named}" if passed else f"{label}: uniqueness is {ratio:.2%}",
+            share_asked,
+            f"{ratio:.4f}",
+        )
+
+    if rule_type in _VALIDITY_TYPES:
+        parts: List[QualityCheckResult] = []
+        for name in names:
+            domain = value_domain(rule, columns, name)
+            if domain == ValueDomain():
+                parts.append(
+                    not_checked(
+                        f"has no list of allowed values: column '{name}' declares none",
+                        "Declare them on the column, with a type such as enum('a','b') or "
+                        "with its validationRules",
+                    )
+                )
+                continue
+            parts.append(
+                _check_validity(
+                    rule_id,
+                    name,
+                    severity,
+                    rule.get("description", ""),
+                    domain,
+                    table_ref,
+                    execute_fn,
+                    dialect,
+                    rule_type=rule_type,
+                    resolve_reference=resolve_reference,
+                    share=reading.share or ("==", 1.0),
+                    empty_is_nothing=True,
+                )
+            )
+        # One rule, one result: what failed, else what was not checked, else what had nothing
+        # to measure. A pass says that every column was measured.
+        for bad in (
+            lambda r: not r.passed and not r.not_checked and not r.nothing_to_measure,
+            lambda r: r.not_checked,
+            lambda r: r.nothing_to_measure,
+        ):
+            found = [r for r in parts if bad(r)]
+            if found:
+                return replace(
+                    found[0],
+                    selector=selector,
+                    message="; ".join(dict.fromkeys(r.message for r in found)),
+                )
+        if len(parts) == 1:
+            return parts[0]
+        return result(
+            True,
+            f"Validity OK for all {len(parts)} columns",
+            f"share of allowed values {share_asked} in every column",
+            "; ".join(str(r.actual) for r in parts),
+        )
+
+    if rule_type == "freshness":
+        rows = execute_fn(_freshness_sql(table_ref, names[0], dialect))
+        if not rows:
+            raise RuleNotRunnable("the query returned no row")
+        if rows[0][0] is None:
+            return nothing(f"no row has a value in {named}")
+        age = float(rows[0][0])
+        passed = _compare(age, reading.limit, reading.operator)
+        asked = f"{reading.operator} {reading.limit:.0f}s"
+        return result(
+            passed,
+            (
+                f"Freshness OK for {named} ({age:.0f}s old)"
+                if passed
+                else f"{label}: the newest value is {age:.0f}s old, and the rule asks {asked}"
+            ),
+            asked,
+            f"{age:.0f}s",
+        )
+
+    if rule_type == "anomaly_detection" and selector.strip() != "*":
+        rows = execute_fn(f"SELECT COUNT({_qi(names[0], dialect)}) FROM {table_ref}")
+        if not rows or rows[0][0] is None:
+            raise RuleNotRunnable("the query returned no row")
+        if int(rows[0][0]) == 0:
+            return nothing(f"no row has a value in {named}")
+        return _check_accuracy(
+            rule_id,
+            names[0],
+            severity,
+            rule.get("description", ""),
+            reading.limit,
+            reading.operator,
+            table_ref,
+            execute_fn,
+            dialect,
+            rule_type="anomaly_detection",
+        )
+    return None
 
 
 # ------------------------------------------------------------------
@@ -1774,6 +2000,7 @@ def _check_validity(
     rule_type: str = "validity",
     resolve_reference: Optional[ReferenceResolver] = None,
     share: Optional[Tuple[str, float]] = None,
+    empty_is_nothing: bool = False,
 ) -> QualityCheckResult:
     col = _qi(selector, dialect)
     violations: List[str] = []
@@ -1805,6 +2032,7 @@ def _check_validity(
             execute_fn,
             dialect,
             rule_type,
+            empty_is_nothing,
         )
     if not violations and domain.reference is not None:
         return _check_reference(
@@ -1905,6 +2133,17 @@ def _percent(part: int, whole: int) -> str:
     return f"{part * 10000 // whole / 100:g}%"
 
 
+#: How a failed share says which operator it asked for.
+_IN_WORDS = {
+    ">=": "at least",
+    ">": "more than",
+    "<=": "at most",
+    "<": "less than",
+    "==": "exactly",
+    "!=": "other than",
+}
+
+
 def _check_validity_share(
     rule_id,
     selector,
@@ -1918,6 +2157,7 @@ def _check_validity_share(
     execute_fn,
     dialect: str,
     rule_type: str,
+    empty_is_nothing: bool = False,
 ) -> QualityCheckResult:
     """The share of the rows with a value whose value is allowed (:func:`valid_values_share`).
 
@@ -1954,8 +2194,18 @@ def _check_validity_share(
     counts = [int(v) if v is not None else 0 for v in _row_values(execute_fn(sql), 2)]
     invalid_count, total = counts
     operator, threshold = share
+    if total == 0 and empty_is_nothing:
+        return QualityCheckResult(
+            rule_id=rule_id,
+            rule_type=rule_type,
+            selector=selector,
+            passed=False,
+            severity=severity,
+            message=nothing_to_measure_message(rule_id, f"no row has a value in '{selector}'"),
+            nothing_to_measure=True,
+        )
     passed = total == 0 or _compare((total - invalid_count) / total, threshold, operator)
-    asked = f"{'at least' if operator == '>=' else 'more than'} {threshold * 100:.10g}%"
+    asked = f"{_IN_WORDS[operator]} {threshold * 100:.10g}%"
     return QualityCheckResult(
         rule_id=rule_id,
         rule_type=rule_type,

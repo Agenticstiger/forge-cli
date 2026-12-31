@@ -171,6 +171,8 @@ class CheckOutcome:
     #: The rule states nothing to compare the data with: neither passed (``passed`` is False)
     #: nor failed.
     not_checked: bool = False
+    #: Neither passed nor failed either (a 0.8.0 contract): the data held nothing to measure.
+    nothing_to_measure: bool = False
 
 
 @dataclass
@@ -237,7 +239,7 @@ class ValidationReport:
         check lands in ``checks_failed`` exactly once.
         """
         self.checks.append(outcome)
-        if outcome.not_checked:
+        if outcome.not_checked or outcome.nothing_to_measure:
             return
         if outcome.passed:
             self.checks_passed += 1
@@ -248,6 +250,11 @@ class ValidationReport:
     def checks_not_checked(self) -> int:
         """How many rules are neither passed nor failed (:attr:`CheckOutcome.not_checked`)."""
         return sum(1 for c in self.checks if c.not_checked)
+
+    @property
+    def checks_nothing_to_measure(self) -> int:
+        """How many rules had nothing to measure (:attr:`CheckOutcome.nothing_to_measure`)."""
+        return sum(1 for c in self.checks if c.nothing_to_measure)
 
     def get_errors(self) -> List[ValidationIssue]:
         return [i for i in self.issues if _is_error_severity(i.severity)]
@@ -270,6 +277,8 @@ class ValidationReport:
         summary += f"{self.checks_passed} checks passed, {self.checks_failed} checks failed"
         if self.checks_not_checked:
             summary += f", {self.checks_not_checked} not checked"
+        if self.checks_nothing_to_measure:
+            summary += f", {self.checks_nothing_to_measure} nothing to measure"
         summary += "\n"
         summary += f"{errors} error(s), {warnings} warning(s)\n"
         summary += f"Completed in {self.duration:.2f}s"
@@ -1114,6 +1123,9 @@ class ContractValidator:
         # ``ValidationProvider.run_quality_results`` answers ``None`` for a
         # provider that only reports failures.
         run_results = getattr(self.validation_provider, "run_quality_results", None)
+        contract = getattr(self, "contract", None) or {}
+        if self.validation_provider is not None:
+            self.validation_provider.fluid_version = contract.get("fluidVersion")
         results = None
         try:
             if callable(run_results):
@@ -1333,7 +1345,8 @@ class ContractValidator:
                     expose_id=expose_id,
                 )
                 # A provider that reports failures only raised none for a rule it did not check.
-                skipped = engine.rule_not_checked(rule)
+                version = (getattr(self, "contract", None) or {}).get("fluidVersion")
+                skipped = engine.rule_not_checked(rule, fluid_version=version)
                 if skipped is not None:
                     outcome = replace(
                         outcome,
@@ -1408,6 +1421,7 @@ class ContractValidator:
                     category="quality",
                     passed=bool(result.passed),
                     not_checked=bool(getattr(result, "not_checked", False)),
+                    nothing_to_measure=getattr(result, "nothing_to_measure", False) is True,
                     severity=result.severity or rule.get("severity", "error"),
                     message=result.message,
                     expected=result.expected,
@@ -2322,6 +2336,8 @@ def output_rich_report(report: ValidationReport, output_file: Optional[str] = No
     results_text = f"{report.checks_passed} passed, {report.checks_failed} failed"
     if report.checks_not_checked:
         results_text += f", {report.checks_not_checked} not checked"
+    if report.checks_nothing_to_measure:
+        results_text += f", {report.checks_nothing_to_measure} nothing to measure"
     summary_text = Text.assemble(
         literal_text(f"{status_icon} Contract Validation: {report.contract_id}", "bold"),
         literal_text(f"\nVersion: {report.contract_version}"),
@@ -2425,6 +2441,8 @@ def output_json_report(report: ValidationReport, output_file: Optional[str] = No
 
     if report.checks_not_checked:
         report_dict["checks_not_checked"] = report.checks_not_checked
+    if report.checks_nothing_to_measure:
+        report_dict["checks_nothing_to_measure"] = report.checks_nothing_to_measure
 
     json_output = json.dumps(report_dict, indent=2)
 

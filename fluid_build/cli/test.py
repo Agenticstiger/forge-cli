@@ -595,15 +595,35 @@ def _not_checked(checks: List[Any]) -> List[Any]:
     return [c for c in checks if c.not_checked]
 
 
+def _nothing_to_measure(checks: List[Any]) -> List[Any]:
+    """The rules whose data held nothing to measure (``CheckOutcome.nothing_to_measure``)."""
+    return [c for c in checks if c.nothing_to_measure]
+
+
+def _neither(checks: List[Any]) -> str:
+    """``, n not checked, m nothing to measure``, each part only when there is one."""
+    out = ""
+    if _not_checked(checks):
+        out += f", {len(_not_checked(checks))} not checked"
+    if _nothing_to_measure(checks):
+        out += f", {len(_nothing_to_measure(checks))} nothing to measure"
+    return out
+
+
+def _not_passed(checks: List[Any]) -> List[Any]:
+    """The rules that failed or did not run: neither passed nor one of the other two results."""
+    return [c for c in checks if not (c.passed or c.not_checked or c.nothing_to_measure)]
+
+
 def _rules_line(checks: List[Any]) -> str:
     """The count of rules under the table: ``k/n passed``, and, when some were not checked,
     each result on its own."""
     passed = sum(1 for c in checks if c.passed)
-    skipped = len(_not_checked(checks))
+    skipped = _neither(checks)
     if not skipped:
         return f"{passed}/{len(checks)} passed"
-    other = len(checks) - passed - skipped
-    return f"{passed} passed, {skipped} not checked" + (f", {other} not passed" if other else "")
+    other = len(_not_passed(checks))
+    return f"{passed} passed{skipped}" + (f", {other} not passed" if other else "")
 
 
 def _ids(checks: List[Any]) -> str:
@@ -614,24 +634,23 @@ def _ids(checks: List[Any]) -> str:
 def _unpassed_quality_row(executed: List) -> tuple:
     """The "Quality tests" row when every failure is below warning severity: a rule that did not
     run (or an info-severity failure) is never a pass."""
-    skipped = _not_checked(executed)
-    left = [c for c in executed if not c.passed and not c.not_checked]
+    left = _not_passed(executed)
     detail = (
         f"{len(left)} rule(s) not passed or not executed ({_ids(left)}); "
-        f"{len(executed) - len(left) - len(skipped)} passed"
+        f"{sum(1 for c in executed if c.passed)} passed"
     )
-    if skipped:
-        detail += f", {len(skipped)} not checked"
-    return (_WARN, "Quality tests", detail)
+    return (_WARN, "Quality tests", detail + _neither(executed))
 
 
 def _passed_quality_row(executed: List[Any]) -> Tuple[str, str, str]:
     """The "Quality tests" row when no rule failed. Nothing passed is no green row."""
-    skipped = _not_checked(executed)
-    passed = len(executed) - len(skipped)
+    skipped, empty = _not_checked(executed), _nothing_to_measure(executed)
+    passed = len(executed) - len(skipped) - len(empty)
     detail = f"{passed} rule(s) passed"
     if skipped:
         detail += f", {len(skipped)} not checked ({_ids(skipped)})"
+    if empty:
+        detail += f", {len(empty)} nothing to measure ({_ids(empty)})"
     return (_PASS if passed else _SKIP, "Quality tests", detail)
 
 
@@ -837,7 +856,7 @@ def _build_check_rows(report) -> List[tuple]:
         rows.append((_FAIL, "Quality tests", detail))
     elif q_warns:
         rows.append((_WARN, "Quality tests", "; ".join(e.message for e in q_warns)))
-    elif any(not c.passed and not c.not_checked for c in executed):
+    elif _not_passed(executed):
         rows.append(_unpassed_quality_row(executed))
     elif executed:
         rows.append(_passed_quality_row(executed))
@@ -884,7 +903,7 @@ def _output_plain(report, output_file: Optional[str] = None) -> None:
             lines.append(f"         -> {issue.suggestion}")
 
     lines.append("-" * 60)
-    if _not_checked(getattr(report, "checks", [])):
+    if _neither(getattr(report, "checks", [])):
         lines.append(f"Data-quality rules: {_rules_line(report.checks)}")
     lines.append(
         f"{len(report.get_errors())} error(s), {len(report.get_warnings())} warning(s), {report.duration:.2f}s"
@@ -951,6 +970,7 @@ def _output_json(report, output_file: Optional[str] = None) -> None:
                 "expose_id": getattr(c, "expose_id", None),
                 # Only on a rule that is neither passed nor failed.
                 **({"not_checked": True} if c.not_checked else {}),
+                **({"nothing_to_measure": True} if c.nothing_to_measure else {}),
             }
             for c in getattr(report, "checks", [])
         ],
@@ -958,6 +978,9 @@ def _output_json(report, output_file: Optional[str] = None) -> None:
     skipped = _not_checked(getattr(report, "checks", []))
     if skipped:
         data["summary"]["checks_not_checked"] = len(skipped)
+    empty = _nothing_to_measure(getattr(report, "checks", []))
+    if empty:
+        data["summary"]["checks_nothing_to_measure"] = len(empty)
     text = json.dumps(data, indent=2)
     if output_file:
         write_report(output_file, text)
@@ -1004,7 +1027,7 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
         tc.set("time", "0.000")
         if check.passed:
             continue
-        if check.not_checked:
+        if check.not_checked or check.nothing_to_measure:
             ET.SubElement(tc, "skipped").set("message", check.message)
             continue
         failures += 1
@@ -1058,8 +1081,9 @@ def _output_junit(report, output_file: Optional[str] = None) -> None:
 
     ts.set("tests", str(total))
     ts.set("failures", str(failures))
-    if _not_checked(rule_checks):
-        ts.set("skipped", str(len(_not_checked(rule_checks))))
+    neither = len(_not_checked(rule_checks)) + len(_nothing_to_measure(rule_checks))
+    if neither:
+        ts.set("skipped", str(neither))
     make_readable(ts)
 
     tree = ET.ElementTree(ts)
@@ -1204,11 +1228,21 @@ def _run_soda_engine(
         )
         return 0
 
-    if rendering.unmapped:
+    if rendering.unmapped and _fatal(rendering.unmapped):
         # Loud, itemised, and always fatal. Silently dropping a declared gate
         # is the failure this engine used to ship: it rendered an empty
         # document for every schema-valid contract and exited 0.
-        _report_unmapped(rendering.unmapped)
+        _report_unmapped(_fatal(rendering.unmapped))
+    unchecked = [u for u in rendering.unmapped if u.not_checked]
+    if unchecked:
+        warning(
+            f"{len(unchecked)} data-quality rule(s) were not checked, which stops no run:\n"
+            + "\n".join(f"   - {rule.describe()}" for rule in unchecked)
+        )
+
+    if not rendering.has_checks and not _fatal(rendering.unmapped):
+        warning("No data-quality rule could be checked via Soda, so no scan was run.")
+        return 0
 
     if not rendering.has_checks:
         console_error(
@@ -1286,9 +1320,15 @@ def _run_soda_engine(
     else:
         _emit_soda_text(result, datasource, shown)
 
-    if rendering.unmapped or unaccounted:
+    if _fatal(rendering.unmapped) or unaccounted:
         return 1
     return 0 if result.ok else 1
+
+
+def _fatal(unmapped: List[Any]) -> List[Any]:
+    """The rules the Soda engine did not run that fail the scan: every one but those a 0.8.0
+    contract leaves as not checked."""
+    return [rule for rule in unmapped if not rule.not_checked]
 
 
 def _invariant_rules_unmapped(contract: Dict[str, Any]) -> list:
@@ -1354,12 +1394,13 @@ def _emit_soda_json(result, datasource: str, output_file: Optional[str], renderi
                 "rule_id": u.rule_id,
                 "rule_type": u.rule_type,
                 "reason": u.reason,
+                **({"not_checked": True} if u.not_checked else {}),
             }
             for u in unmapped
         ],
         # A scan whose checks all passed is still not a pass overall when a
         # declared rule never ran.
-        "ok": result.ok and not unmapped,
+        "ok": result.ok and not _fatal(unmapped),
     }
     text = json.dumps(data, indent=2)
     if output_file:
@@ -1392,16 +1433,19 @@ def _emit_soda_junit(result, datasource: str, output_file: Optional[str], render
     ts = ET.Element("testsuite")
     ts.set("name", f"fluid-test-soda:{datasource}")
     ts.set("tests", str(total))
-    ts.set("failures", str(result.checks_failed + len(unmapped)))
+    ts.set("failures", str(result.checks_failed + len(_fatal(unmapped))))
     ts.set("errors", "0")
     # Soda's "not evaluated" is a check that never ran; JUnit's closest
     # honest label is "skipped", not a silent omission from the suite.
-    ts.set("skipped", str(result.checks_not_evaluated))
+    ts.set("skipped", str(result.checks_not_evaluated + len(unmapped) - len(_fatal(unmapped))))
 
     for rule in unmapped:
         tc = ET.SubElement(ts, "testcase")
         tc.set("classname", f"soda.{datasource}.unmapped")
         tc.set("name", f"{rule.expose}.{rule.rule_id}")
+        if rule.not_checked:
+            ET.SubElement(tc, "skipped").set("message", f"not checked: {rule.reason}")
+            continue
         fail = ET.SubElement(tc, "failure")
         fail.set("type", "UnmappedQualityRule")
         fail.set("message", f"rule not executed: {rule.reason}")
@@ -1450,7 +1494,7 @@ def _emit_soda_text(result, datasource: str, rendering=None) -> None:
     """Human-readable terminal output for the soda engine."""
     unmapped = list(getattr(rendering, "unmapped", []) or [])
     # An all-green scan is still not a PASS when a declared rule never ran.
-    icon = "PASS" if (result.ok and not unmapped) else "FAIL"
+    icon = "PASS" if (result.ok and not _fatal(unmapped)) else "FAIL"
     cprint(f"{icon}  fluid test --engine soda  |  datasource: {datasource}")
     counts = (
         f"   passed: {result.checks_passed}, "
@@ -1459,8 +1503,10 @@ def _emit_soda_text(result, datasource: str, rendering=None) -> None:
     )
     if result.checks_not_evaluated:
         counts += f", not evaluated by soda: {result.checks_not_evaluated}"
-    if unmapped:
-        counts += f", not executed: {len(unmapped)}"
+    if _fatal(unmapped):
+        counts += f", not executed: {len(_fatal(unmapped))}"
+    if len(unmapped) > len(_fatal(unmapped)):
+        counts += f", not checked: {len(unmapped) - len(_fatal(unmapped))}"
     cprint(counts)
     if result.failed_check_names:
         cprint("   failed checks:")

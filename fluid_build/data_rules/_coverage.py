@@ -19,6 +19,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from fluid_build import fluid_sql as fs
 
 from ._compile import EXECUTABLE, INFORMATIONAL, compile_rules
+from ._model import has_invariants
 
 EXECUTABLE_STATUS, UNSUPPORTED_STATUS, SKIPPED_STATUS = "executable", "unsupported", "skipped"
 
@@ -92,9 +93,14 @@ def _verdict(row: RuleCoverage, dialect: str) -> Verdict:
     return row.engines.get(dialect) or Verdict(UNSUPPORTED_STATUS, "not compiled for it")
 
 
-def render_table(rows: Sequence[RuleCoverage]) -> str:
+def render_table(rows: Sequence[RuleCoverage], fluid_version: Any = None) -> str:
     """A plain-text table: one row per rule, one column per engine, then each reason once."""
     if not rows:
+        if not has_invariants(fluid_version):
+            return (
+                "A contract of FLUID 0.8.0 declares no rules about valid data. Its quality "
+                "rules are under exposes[].contract.dq.rules[]."
+            )
         return "No declared rules about valid data (exposes[].contract.invariants[] and friends)."
     header = ["rule", "expose", *fs.DIALECTS]
     body = [

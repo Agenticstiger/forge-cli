@@ -286,6 +286,10 @@ class ValidationProvider(TypeComparison, ABC):
     this interface to enable contract validation for their specific platform.
     """
 
+    #: The ``fluidVersion`` of the contract whose rules are run, set by the caller: from 0.8.0 a
+    #: rule is read as that version defines it (``util/dq_checks.py::reading_of``).
+    fluid_version: Optional[str] = None
+
     def __init__(self, config: Dict[str, Any]):
         """
         Initialize the provider with configuration.
