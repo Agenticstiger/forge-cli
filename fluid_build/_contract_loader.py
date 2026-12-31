@@ -379,18 +379,20 @@ def _load_bundle(
     return _as_loaded(contract), frozen
 
 
-def refuse_unknown_contract(contract: Any) -> None:
-    """Raise for a contract no command may act on (``_schema_versions.why_not_act``).
+def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
+    """Raise for a contract no command may act on (``_schema_versions.why_not_act``, and
+    ``_open_names.why_not_act`` unless ``names`` is False: a command that only writes down
+    what the contract says guesses about none of them).
 
     :func:`load_contract_with_overlay` does this for its callers. A command that reads a
     contract another way calls it before its first action.
 
     Raises:
         CLIError: ``contract_version_unknown``, ``contract_preview_replaced``,
-            ``contract_required_extension_unknown``, ``contract_tool_part_not_read`` or
-            ``contract_column_type_not_read``.
+            ``contract_required_extension_unknown``, ``contract_tool_part_not_read``,
+            ``contract_column_type_not_read`` or ``contract_name_unknown``.
     """
-    from fluid_build import _schema_versions
+    from fluid_build import _open_names, _schema_versions
 
     found = _schema_versions.why_not_act(contract)
     if found is not None:
@@ -398,6 +400,13 @@ def refuse_unknown_contract(contract: Any) -> None:
         unknown = event in ("contract_version_unknown", "contract_required_extension_unknown")
         upgrade = " Upgrade data-product-forge." if unknown else ""
         raise _UnknownContract(1, event, {"message": f"{reason} Nothing was built.{upgrade}"})
+    unread = _open_names.why_not_act(contract) if names else None
+    if unread is not None:
+        raise _UnknownContract(
+            1,
+            "contract_name_unknown",
+            {"message": f"{unread} Nothing was built."},
+        )
     from fluid_build._spec_results import warn_of_unreferenced_secrets
 
     # Every command that acts comes this way; ``fluid validate`` shows all the advice itself.
@@ -431,14 +440,21 @@ def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger
 
 
 def load_contract_with_overlay(
-    path: str, env: Optional[str], logger: logging.Logger, *, acts: bool = True
+    path: str,
+    env: Optional[str],
+    logger: logging.Logger,
+    *,
+    acts: bool = True,
+    names: bool = True,
 ) -> Dict[str, Any]:
     """The contract at ``path`` (a file or a bundle), with its ``env`` overlay.
 
     A contract this Forge does not know is refused (:func:`refuse_unknown_contract`), so a new
     command is covered without asking. A command that only reads and reports passes
     ``acts=False``; one that builds, publishes, serves, gives access, deletes or gives a
-    verdict does not.
+    verdict does not. ``names=False`` lets a contract through that names something unknown, for
+    a command that writes a document about it for somebody else (and leaves the content of its
+    extensions out, ``_extension_content.py``).
     """
     # Bundle (.tgz / .tar.gz) input — extract the resolved contract from
     # inside the archive instead of handing gzip bytes to the text loader.
@@ -457,7 +473,7 @@ def load_contract_with_overlay(
     if _is_bundle_path(path):
         bundled = _load_bundle(path, env, logger)[0]
         if acts:
-            refuse_unknown_contract(bundled)
+            refuse_unknown_contract(bundled, names=names)
         return bundled
 
     try:
@@ -491,7 +507,7 @@ def load_contract_with_overlay(
     contract = _normalize_singular_build_key(contract)
     contract = _normalize_map_keys(contract)
     if acts:
-        refuse_unknown_contract(contract)
+        refuse_unknown_contract(contract, names=names)
     return contract
 
 
@@ -811,7 +827,12 @@ def _normalize_contract_aliases(contract: Dict[str, Any]) -> Dict[str, Any]:
         elif isinstance(sub, dict):
             _rewrite_at_path(sub, tuple(rest), mapping)
 
+    from fluid_build._open_names import reads_open_names
+
+    taken_as_written = reads_open_names(contract)
     for path_tuple, mapping in _FIELD_ALIASES.items():
+        if taken_as_written and path_tuple[-1] == "format":
+            continue  # 0.8 takes a name exactly as written: ``kafka`` is not ``kafka_topic``
         head = path_tuple[0]
         rest = path_tuple[1:]
         if head not in contract:

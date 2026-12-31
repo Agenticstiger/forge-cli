@@ -26,6 +26,7 @@ from typing import (
 )
 
 from fluid_build import _column_type_gate, _tool_parts
+from fluid_build._open_names import findings
 from fluid_build._schema_versions import (
     at_least,
     from_08_on,
@@ -1379,6 +1380,10 @@ def _run_contract_rules(
     _note_that_no_command_acts(validation_result, contract)
     _refuse_advised_tool_part(validation_result, contract)
     _column_type_gate.report(validation_result, contract)
+    for unknown in findings(contract):
+        validation_result.add_error(
+            str(unknown), event="contract_name_unknown", pointer=unknown.pointer
+        )
     contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
 
     # FLUID 0.7.1+ governance validation

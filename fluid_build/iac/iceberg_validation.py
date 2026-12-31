@@ -42,6 +42,7 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping, Tuple
 
+from .._open_names import names_unknown_platform
 from .provider_match import is_cloud
 
 #: ``binding.format`` values marking an Iceberg-table expose. Shared shape
@@ -172,6 +173,8 @@ def _check_catalog_kinds(contract: Mapping[str, Any], errors: List[str]) -> None
         binding = exposure.get("binding") or {}
         if not isinstance(binding, Mapping) or is_cloud(binding, "confluent"):
             continue
+        if names_unknown_platform(contract, binding):
+            continue  # what ``location.catalog`` means there, nobody here knows
         # The streaming sink's format predicate, which is the widest of the
         # emitters': every spelling some emitter reads a catalog for is checked.
         if not is_iceberg_format(binding.get("format")):

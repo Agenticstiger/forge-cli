@@ -151,9 +151,10 @@ def why_preview_replaced(version: object) -> Optional[str]:
 
 
 def from_08_on(version: object) -> bool:
-    """Whether ``version`` is 0.8 or later. Of such a version no schema is downloaded, written
-    to the download cache or read from it: a release from before this one would read the file
-    there and act on a contract it does not know."""
+    """Whether ``version`` is 0.8 or later, a preview of it included. Such a contract writes
+    each name as it is meant, and its quality rules mean what FLUID 0.8.0 says. Of such a
+    version no schema is downloaded, written to the download cache or read from it: a release
+    from before this one would read the file there and act on a contract it does not know."""
     key = order_key(version)
     return key is not None and key[:2] >= (0, 8)
 

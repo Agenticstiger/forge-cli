@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.api.catalog import CatalogRegistrar, RegistrationResult
 from fluid_build.api.catalog_publication import CatalogPublicationPayload
 
@@ -190,6 +191,7 @@ def register_all(
     classifications = classifications or {}
     target_configs = target_configs or {}
     outcome = RegistrationOutcome()
+    contract = leave_out_extensions(contract, "The catalog entry")
     for target in plan.targets:
         registrar = get_registrar(target)
         if registrar is None:

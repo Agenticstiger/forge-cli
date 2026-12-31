@@ -257,9 +257,9 @@ def test_a_legacy_build_and_a_nested_column_are_read_too() -> None:
 @pytest.mark.parametrize("version", [PREVIEW, "0.7.6"])
 def test_the_digest_of_a_loaded_080_contract_is_of_the_contract_as_written(version: str) -> None:
     written = _contract(version)
-    written["exposes"][0]["binding"]["format"] = "kafka"  # a short form the engine rewrites
+    written["build"] = written.pop("builds")[0]  # the engine reads it as ``builds``
     loaded = load_contract_from_dict(written)
-    assert loaded.contract["exposes"][0]["binding"]["format"] == "kafka_topic"
+    assert [build["id"] for build in loaded.contract["builds"]] == ["load"]
     digested = written if version == PREVIEW else loaded.contract
     assert loaded.digest == compute_contract_digest(digested)
 

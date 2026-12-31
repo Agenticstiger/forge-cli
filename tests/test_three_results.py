@@ -99,13 +99,8 @@ def _build(**changes: Any) -> Dict[str, Any]:
 
 
 def _typo() -> Dict[str, Any]:
-    contract = _contract()
-    contract["exposes"][0]["binding"] = {
-        "platform": "snowflak",
-        "format": "parquet",
-        "location": {"path": "out/orders.parquet"},
-    }
-    return contract
+    """A contract with one advice: a misspelled name at a place no command of forge acts on."""
+    return _contract(sovereignty={"jurisdiction": "EU", "regulatoryFramework": ["GDRP"]})
 
 
 @pytest.fixture
@@ -172,10 +167,10 @@ def test_advice_never_makes_a_contract_invalid(run, flags) -> None:
     assert doc["valid"] is True, doc["errors"]
     assert code == 0, doc
     assert [(a["pointer"], a["id"]) for a in doc["advice"]] == [
-        ("/exposes/0/binding/platform", "unknown-name")
+        ("/sovereignty/regulatoryFramework/0", "unknown-name")
     ]
     message = doc["advice"][0]["message"]
-    assert "Did you mean 'snowflake'?" in message
+    assert "Did you mean 'GDPR'?" in message
     assert message in doc["notes"]
     assert "consistency" not in doc
 

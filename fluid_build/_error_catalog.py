@@ -455,6 +455,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "schema-evolution",
     ),
+    "contract_name_unknown": (
+        [
+            "Write the name as the message gives it: a name is taken exactly as written",
+            "For a build that names nothing to run, give it properties.sql or properties.model",
+            "For a platform or an engine this data-product-forge does not know, use the tool that does",
+        ],
+        "schema-evolution",
+    ),
     "contract_version_unsupported": (
         [
             "Migrate the contract to the current 0.7.x schema",
@@ -2740,6 +2748,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
+    "contract_name_unknown": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
     "contract_overlay_missing": "fluid validate contract.fluid.yaml --offline --env prod",
     "contract_overlay": "fluid validate contract.fluid.yaml --offline --env prod",

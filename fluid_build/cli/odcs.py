@@ -17,6 +17,7 @@ from typing import Optional
 import click
 
 from fluid_build._console import _redact_error_str
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli import _odcs_version
 from fluid_build.cli._common import CLIError, write_report
 from fluid_build.cli._errors import FluidUserError
@@ -113,7 +114,9 @@ def export_command(
     try:
         # Load FLUID contract
         click.echo(f"Loading FLUID contract: {contract}")
-        fluid_contract = resolve_for_export(load_contract(contract))
+        fluid_contract = resolve_for_export(
+            leave_out_extensions(load_contract(contract), "The ODCS export")
+        )
 
         # Configure provider
         provider = OdcsProvider(version=version)
@@ -417,7 +420,12 @@ def _run_odcs_export(args):
 
     # Load contract
     fluid_contract = resolve_for_export(
-        load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
+        leave_out_extensions(
+            load_contract_with_overlay(
+                args.contract, getattr(args, "env", None), logger, names=False
+            ),
+            "The ODCS export",
+        )
     )
 
     # Configure provider

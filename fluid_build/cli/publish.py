@@ -593,6 +593,11 @@ async def publish_contract(
         return refused
     if force and is_command_center:
         provider.force_contract_sync = True
+    # The Command Center gets the contract as written; a catalog gets no extension's content.
+    if not is_command_center:
+        from fluid_build._extension_content import leave_out_extensions
+
+        contract = leave_out_extensions(contract, "The catalog entry")
 
     # Map contract to asset
     try:

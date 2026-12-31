@@ -78,7 +78,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
-from fluid_build._schema_versions import at_least
+from fluid_build._schema_versions import from_08_on
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.dq_rule_kind import is_condition
 
@@ -109,16 +109,13 @@ _NAME_RE = re.compile(r"[^0-9a-z_]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
 
 
-#: From this version on, previews included, a rule is read as FLUID 0.8.0 defines it.
-_DEFINED_FROM = "0.8.0-0"
-
 #: The rule types whose measure is a share of rows that pass.
 _SHARE_TYPES = ("completeness", "uniqueness", "valid_values", "validity")
 
 
 def reads_as_0_8(fluid_version: Any) -> bool:
     """Whether a contract of ``fluid_version`` has the rules of FLUID 0.8.0."""
-    return at_least(fluid_version, _DEFINED_FROM)
+    return from_08_on(fluid_version)
 
 
 @dataclass(frozen=True)

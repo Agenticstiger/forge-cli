@@ -25,6 +25,10 @@ SOURCE = Path(__file__).resolve().parents[1] / "fluid_build"
 
 #: Callers of the deferring resolver, and why each may leave a placeholder as written.
 DEFERRING_CALLERS = {
+    "_open_names.py": (
+        "the check of a 0.8 contract's names judges a templated one as it is filled in; an unset "
+        "variable stays as written and that name is not judged"
+    ),
     "build_runners/base.py": "the preload of a contract a plan embeds: each build renders it strictly when it runs",
     "cli/_export_env.py": "a catalog export shows the template of a variable this machine does not hold",
     "cli/contract_validation.py": "the validation report reads the contract; fluid validate warns about the name",

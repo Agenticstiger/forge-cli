@@ -60,6 +60,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_PREVIEW_REPLACED` | Set the contract's fluidVersion to the preview the message names. Run 'fluid validate --list-versions' to see the versions this CLI has. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_TOOL_PART_NOT_READ` | Keep the contract on fluidVersion 0.7.7 until this part is an extension Forge reads. Or remove the part the message names, if the product does not need it. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_REQUIRED_EXTENSION_UNKNOWN` | Upgrade data-product-forge to a version that knows the extension. Ask whoever wrote the contract before you take a requiredExtensions entry out. | advanced/typed-cli-errors.html#validation-schema |
+| `ERR_CONTRACT_NAME_UNKNOWN` | Write the name as the message gives it: a name is taken exactly as written. For a platform or an engine this data-product-forge does not know, use the tool that does. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_CONTRACT_VERSION_UNSUPPORTED` | Migrate the contract to the current 0.7.x schema. Pre-0.7 contracts (0.4.0 / 0.5.x) are no longer supported. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_INVALID_MIN_VERSION` | Give --min-version a version constraint, for example --min-version '>=0.7.0'. | advanced/typed-cli-errors.html#validation-schema |
 | `ERR_INVALID_MAX_VERSION` | Give --max-version a version constraint, for example --max-version '<0.8.0'. | advanced/typed-cli-errors.html#validation-schema |

@@ -1,0 +1,24 @@
+### Added
+
+- **A contract of the FLUID 0.8.0 preview (not published yet) that writes a name Forge does
+  not know stops every command that acts on it.** This holds for platforms, formats, engines,
+  orchestrators, languages and catalogs. FLUID 0.8.0 takes any name, exactly as it is written,
+  so Forge falls back to no default for it: `GCP` is not `gcp`, and `kafka` is not
+  `kafka_topic`. The message names the place, the names Forge knows there and the likely one.
+  A place that names nothing keeps its default. `fluid validate --spec-only`, the standard
+  exports and `fluid docs` go on.
+- **A contract of that preview also stops where Forge would run or write something it does
+  not say.** A build with no SQL and no `properties.model` for which Forge would run an
+  `ingest.py` the contract never names, a file on this machine in a format its writer does
+  not write (`orc`, or `json` after inline SQL), and a dead letter format other than
+  `ndjson` or `json`.
+- **What a FLUID 0.8.0 contract says in `extensions` stays out of exports, catalog entries and
+  the copy of the contract beside a Glue or Snowflake table.** A warning names what was left
+  out. The plan, the bundle and what `fluid publish` sends to the Command Center hold the
+  contract as written.
+
+### Upgrade notes
+
+- A contract of FLUID 0.7 behaves as before. When you change one to the 0.8.0 preview, write
+  each name as the message gives it. A platform or an engine that Forge does not know is run
+  by the tool that knows it.
