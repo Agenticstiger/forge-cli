@@ -5,8 +5,8 @@
 
 From FLUID 0.8.0 ``extensions`` stands at the contract, an expose, its binding, a column, a
 build, a consumed input, a consumer, an environment and an environment's expose. What it says is
-written by and for a tool this data-product-forge may not know, so an export, a catalog entry
-and the record beside a table leave it out. What carries the contract as written keeps it: the
+written by and for a tool this data-product-forge may not know, so an export, a catalog entry,
+the page of a plan and the record beside a table leave it out. What carries the contract as written keeps it: the
 plan, the bundle and what ``fluid publish`` sends to the Command Center. A contract before
 0.8.0 is never changed.
 """
@@ -56,6 +56,25 @@ def leave_out_extensions(contract: Any, where: str, *, once: bool = False) -> An
         else:
             LOG.warning("%s", line)
     return kept
+
+
+def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:
+    """``actions``, the steps of a plan of ``contract``, without the content of its extensions:
+    a step repeats parts of the contract. A list of that name, such as
+    ``properties.duckdb.extensions``, is a setting of a tool and stays."""
+    if leave_out_extensions(contract, where) is contract:
+        return actions
+
+    def without(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                key: without(item)
+                for key, item in value.items()
+                if key != "extensions" or not isinstance(item, Mapping)
+            }
+        return [without(item) for item in value] if isinstance(value, list) else value
+
+    return without(actions)
 
 
 def _node(node: Any, place: str, left: List[Tuple[str, str]], **below: _Change) -> Any:

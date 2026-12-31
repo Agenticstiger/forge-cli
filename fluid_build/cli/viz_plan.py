@@ -238,8 +238,13 @@ def render_plan_html(plan_path: str, out_html: str, logger: logging.Logger) -> N
     HTML5 ``<pre>`` is ordinary flow content, NOT a raw-text element,
     so child ``<script>`` tags are parsed + executed.
     """
+    from fluid_build._extension_content import leave_out_of_actions
+
     data = read_json(plan_path)
-    actions = data.get("actions", [])
+    # The page is made for people, who pass it on. ``plan.json`` keeps the contract as written.
+    actions = leave_out_of_actions(
+        data.get("actions", []), data.get("contract"), "The page of the plan"
+    )
     mermaid_body = _build_mermaid_graph(actions)
     # JSON-in-HTML escape: ``json.dumps`` does not by default escape
     # HTML-relevant characters — ``</pre>`` / ``</script>`` pass

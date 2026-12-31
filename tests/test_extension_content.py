@@ -19,7 +19,11 @@ import pytest
 import yaml
 
 from fluid_build import _schema_versions
-from fluid_build._extension_content import leave_out_extensions, without_extensions
+from fluid_build._extension_content import (
+    leave_out_extensions,
+    leave_out_of_actions,
+    without_extensions,
+)
 from fluid_build.api.catalog_publication import CatalogPublicationPayload
 from fluid_build.cli import main
 from fluid_build.forge.core import artifact_fanout
@@ -213,6 +217,25 @@ class TestNothingLeaks:
     def test_the_bundle_keeps_the_contract_as_written(self, work: Path) -> None:
         assert main(["bundle", "contract.fluid.yaml", "--out", "bundle.yaml"]) == 0
         assert "MARKER-binding" in (work / "bundle.yaml").read_text()
+
+    def test_the_plan_keeps_it_and_the_page_of_the_plan_does_not(self, work: Path) -> None:
+        """The page is made for people, who pass it on."""
+        written = contract()
+        written["builds"][0]["properties"].pop("duckdb")  # an acquisition build has these
+        Path("contract.fluid.yaml").write_text(yaml.safe_dump(written, sort_keys=False))
+
+        argv = ["plan", "contract.fluid.yaml", "--out", "plan.json", "--html", "plan.html"]
+        assert main(argv) == 0
+
+        assert "MARKER-column" in Path("plan.json").read_text()
+        page = Path("plan.html").read_text()
+        assert "MARKER" not in page and "garden_shop" in page
+
+    def test_a_setting_of_a_tool_stays_on_the_page(self) -> None:
+        actions = [{"params": {"duckdb": {"extensions": ["httpfs"]}, "extensions": said("x")}}]
+        kept = leave_out_of_actions(actions, contract(), "The page")
+        assert kept == [{"params": {"duckdb": {"extensions": ["httpfs"]}}}]
+        assert leave_out_of_actions(actions, contract("0.7.6"), "The page") is actions
 
     def test_the_record_beside_a_table(self) -> None:
         record = contract_record_yaml(contract(), sort_keys=False)

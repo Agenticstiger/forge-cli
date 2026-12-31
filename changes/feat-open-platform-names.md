@@ -12,10 +12,10 @@
   `ingest.py` the contract never names, a file on this machine in a format its writer does
   not write (`orc`, or `json` after inline SQL), and a dead letter format other than
   `ndjson` or `json`.
-- **What a FLUID 0.8.0 contract says in `extensions` stays out of exports, catalog entries and
-  the copy of the contract beside a Glue or Snowflake table.** A warning names what was left
-  out. The plan, the bundle and what `fluid publish` sends to the Command Center hold the
-  contract as written.
+- **What a FLUID 0.8.0 contract says in `extensions` stays out of exports, catalog entries, the
+  page of `fluid plan --html` and the copy of the contract beside a Glue or Snowflake table.** A
+  warning names what was left out. `plan.json`, the bundle and what `fluid publish` sends to
+  the Command Center hold the contract as written.
 
 ### Upgrade notes
 
