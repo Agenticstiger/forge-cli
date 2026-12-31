@@ -912,7 +912,13 @@ class AwsIacPlugin:
                     placement=placement,
                     labels=gov_labels,
                     expose=_expose_id(exposure) or str(index),
-                    layout=functools.partial(aws_layout.glue_layout, exposure, index, binding),
+                    layout=functools.partial(
+                        aws_layout.glue_layout,
+                        exposure,
+                        index,
+                        binding,
+                        contract.get("fluidVersion"),
+                    ),
                 )
             _emit_s3(resources, loc, cid, tags, placement=placement)
             _emit_kinesis(resources, loc, cid, tags)

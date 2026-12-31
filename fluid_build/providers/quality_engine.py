@@ -28,11 +28,12 @@ from fluid_build.providers._sql_safety import quote_string_literal_for
 from fluid_build.providers.validation_provider import ValidationIssue
 from fluid_build.util.column_reference import split_reference
 from fluid_build.util.column_type import read_enum_list, read_type_enum_levels, split_type_params
-from fluid_build.util.dq_checks import Reading, reading_of, reads_as_0_8
+from fluid_build.util.dq_checks import Reading, reading_of, reads_as_0_8, unsaid
 from fluid_build.util.dq_rule_kind import is_condition
 
 # Re-exported (``as`` names them for the type checker): the engine's own callers, the exporters
 # and the profiler import these from here.
+from fluid_build.util.quality_rule_readers import Allowed, allowed_by_column
 from fluid_build.util.quality_rule_readers import column_constraint as column_constraint
 from fluid_build.util.quality_rule_readers import extract_valid_values as extract_valid_values
 from fluid_build.util.quality_rule_readers import parse_range as parse_range
@@ -406,7 +407,30 @@ def _labels_a_reference(columns: Any, name: str) -> bool:
     return False
 
 
-def rule_references(rules: List[Dict[str, Any]], columns: Any = None) -> List[Tuple[str, str]]:
+def whole_domain(columns: Any, name: str) -> Optional[ValueDomain]:
+    """All that column ``name`` of a 0.8.0 contract allows, for a writer that says it as one
+    list, one pattern, one lower and one upper bound and one reference; ``None`` when those
+    cannot say all of it."""
+    allowed = allowed_by_column(columns, name)
+    sides = [operator[0] for operator, _ in allowed.bounds]
+    if (
+        unsaid(allowed, name)
+        or (allowed.lists and allowed.one_list is None)
+        or len(allowed.patterns) > 1
+        or len(sides) != len(set(sides))
+    ):
+        return None
+    return ValueDomain(
+        values=allowed.one_list or (),
+        pattern=next(iter(allowed.patterns), None),
+        bounds=allowed.bounds,
+        reference=allowed.reference,
+    )
+
+
+def rule_references(
+    rules: List[Dict[str, Any]], columns: Any = None, fluid_version: Any = None
+) -> List[Tuple[str, str]]:
     """Each ``(product id, column)`` that ``rules`` would check against another product.
 
     The engine asks its ``resolve_reference`` for these while it runs (a
@@ -422,7 +446,11 @@ def rule_references(rules: List[Dict[str, Any]], columns: Any = None) -> List[Tu
             continue
         for name in rule_columns(rule.get("selector", "")):
             try:
-                reference = value_domain(rule, columns, name).reference
+                reference = (
+                    allowed_by_column(columns, name)
+                    if reads_as_0_8(fluid_version)
+                    else value_domain(rule, columns, name)
+                ).reference
             except Exception:  # noqa: BLE001 - the rule's own run reports it, rule by rule
                 continue
             if reference is not None and reference not in found:
@@ -856,6 +884,11 @@ def rule_not_checked(
     rule_type = str(rule.get("type") or "").lower()
     selector = rule.get("selector")
     window = rule.get("window", rule.get("freshness"))
+    if reading is not None and rule_type in _VALIDITY_TYPES:
+        for name in rule_columns(selector):
+            left = unsaid(allowed_by_column(columns, name), name)
+            if left:
+                return left
     if rule_type == "schema" and not columns:
         return (
             "has no contract column to compare the table with",
@@ -1464,30 +1497,24 @@ def _execute_read_rule(
     if rule_type in _VALIDITY_TYPES:
         parts: List[QualityCheckResult] = []
         for name in names:
-            domain = value_domain(rule, columns, name)
-            if domain == ValueDomain():
-                parts.append(
-                    not_checked(
-                        f"has no list of allowed values: column '{name}' declares none",
-                        "Declare them on the column, with a type such as enum('a','b') or "
-                        "with its validationRules",
-                    )
-                )
+            allowed = allowed_by_column(columns, name)
+            left = unsaid(allowed, name)
+            if left and not allowed.readable:
+                parts.append(not_checked(*left))
                 continue
             parts.append(
-                _check_validity(
+                _check_allowed(
                     rule_id,
                     name,
                     severity,
                     rule.get("description", ""),
-                    domain,
+                    allowed,
+                    reading.share or ("==", 1.0),
                     table_ref,
                     execute_fn,
                     dialect,
-                    rule_type=rule_type,
-                    resolve_reference=resolve_reference,
-                    share=reading.share or ("==", 1.0),
-                    empty_is_nothing=True,
+                    rule_type,
+                    resolve_reference,
                 )
             )
         # One rule, one result: what failed, else what was not checked, else what had nothing
@@ -1552,6 +1579,101 @@ def _execute_read_rule(
             rule_type="anomaly_detection",
         )
     return None
+
+
+def _check_allowed(
+    rule_id: Any,
+    name: str,
+    severity: Any,
+    description: Any,
+    allowed: Allowed,
+    share: Tuple[str, float],
+    table_ref: str,
+    execute_fn: Callable[[str], Any],
+    dialect: str,
+    rule_type: str,
+    resolve_reference: Optional[ReferenceResolver],
+) -> QualityCheckResult:
+    """A column of a 0.8.0 contract against all it says. What cannot be checked here turns a
+    pass into "not checked"; a failure over the rest stays a failure."""
+    said = unsaid(allowed, name)  # only what cannot be read: the column is readable
+    left = [said] if said else []
+    parent, why = None, "this platform cannot look up another product's table"
+    if allowed.reference is not None:
+        if resolve_reference is not None:
+            try:
+                parent = resolve_reference(*allowed.reference)
+            except LookupError as exc:
+                why = str(exc)
+        if parent is None:
+            target = "{}.{}".format(*allowed.reference)
+            left.append(
+                (
+                    f"checks '{name}' against {target}, but {why}",
+                    "Run it where that table can be read",
+                )
+            )
+    col = _qi(name, dialect)
+    tests = [
+        f"{col} NOT IN ({', '.join(quote_string_literal_for(dialect, v) for v in values)})"
+        for values in allowed.lists
+    ]
+    if allowed.bounds:
+        tests.append(_range_violation(col, allowed.bounds))
+
+    def measure(patterns: Tuple[str, ...]) -> QualityCheckResult:
+        violations = tests + [_pattern_mismatch(col, p, dialect) for p in patterns]
+        return _check_validity_share(
+            rule_id,
+            name,
+            severity,
+            description,
+            share,
+            # With nothing else to compare with, the rows with a value are still counted.
+            violations or ([] if parent is not None else ["1 = 0"]),
+            allowed.reference if parent is not None else None,
+            lambda *_: str(parent),
+            table_ref,
+            execute_fn,
+            dialect,
+            rule_type,
+            empty_is_nothing=True,
+        )
+
+    try:
+        found = measure(allowed.patterns)
+    except Exception:
+        # A regex the database cannot run is one forge-cli cannot read; any other error stands.
+        refused = [p for p in allowed.patterns if not _runs_pattern(p, execute_fn, dialect)]
+        if not refused:
+            raise
+        left.append(
+            (
+                f"reads column '{name}', whose regex {' and '.join(map(repr, refused))} the "
+                "database cannot run",
+                "Write it in the syntax of the database",
+            )
+        )
+        found = measure(tuple(p for p in allowed.patterns if p not in refused))
+    if not left or not found.passed:
+        return found
+    reason = " and ".join(reason for reason, _ in left)
+    return replace(
+        found,
+        passed=False,
+        not_checked=True,
+        message=not_checked_message(rule_id, reason, left[0][1]),
+    )
+
+
+def _runs_pattern(pattern: str, execute_fn: Callable[[str], Any], dialect: str) -> bool:
+    """Whether the database can run ``pattern``, asked about an empty text and no table."""
+    mismatch = _pattern_mismatch(quote_string_literal_for(dialect, ""), pattern, dialect)
+    try:
+        execute_fn(f"SELECT CASE WHEN {mismatch} THEN 1 ELSE 0 END")
+    except Exception:  # noqa: BLE001 - any refusal of the pattern alone
+        return False
+    return True
 
 
 # ------------------------------------------------------------------
@@ -2000,7 +2122,6 @@ def _check_validity(
     rule_type: str = "validity",
     resolve_reference: Optional[ReferenceResolver] = None,
     share: Optional[Tuple[str, float]] = None,
-    empty_is_nothing: bool = False,
 ) -> QualityCheckResult:
     col = _qi(selector, dialect)
     violations: List[str] = []
@@ -2032,7 +2153,6 @@ def _check_validity(
             execute_fn,
             dialect,
             rule_type,
-            empty_is_nothing,
         )
     if not violations and domain.reference is not None:
         return _check_reference(

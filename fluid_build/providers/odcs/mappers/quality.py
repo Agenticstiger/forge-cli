@@ -64,10 +64,10 @@ import re
 from collections.abc import Mapping, MutableMapping
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fluid_build.util.column_type import read_enum_list, write_enum_list
+from fluid_build.util.column_type import write_enum_list
 from fluid_build.util.dq_checks import Reading, reading_of
 from fluid_build.util.dq_rule_kind import is_condition
-from fluid_build.util.quality_rule_readers import valid_values_share
+from fluid_build.util.quality_rule_readers import read_enum_constraint, valid_values_share
 
 from .base import (
     ExportCtx,
@@ -331,7 +331,7 @@ def _attach_declared_quality(
                 check = None
         arguments: Dict[str, Any] = {}
         if check is not None and reading is not None and rule.get("type") == "valid_values":
-            arguments, reason = _allowed_arguments(rule, schema, columns)
+            arguments, reason = _allowed_arguments(schema, columns)
             if reason:
                 check = None
         if check is None:
@@ -395,19 +395,22 @@ def _attach_declared_quality(
         _append_quality(obj, {"id": rule_id, **_expression_to_quality(expr)})
 
 
-def _allowed_arguments(
-    rule: Mapping[str, Any], schema: Any, columns: List[str]
-) -> Tuple[Dict[str, Any], str]:
+def _allowed_arguments(schema: Any, columns: List[str]) -> Tuple[Dict[str, Any], str]:
     """For a 0.8.0 ``valid_values`` rule, the ``validValues`` each of ``columns`` is checked
     against, read as ``fluid test`` reads them; ``({}, reason)`` when a column allows values no
     list says, because an ``invalidValues`` check without the list compares with nothing."""
-    from fluid_build.providers.quality_engine import value_domain
+    from fluid_build.providers.quality_engine import whole_domain
 
-    declared = [dict(c) for c in schema or [] if isinstance(c, Mapping)]
     found: Dict[str, Any] = {}
     for column in columns:
-        domain = value_domain(dict(rule), declared, column)
-        if not domain.values or domain.pattern or domain.bounds or domain.reference is not None:
+        domain = whole_domain(schema, column)
+        if (
+            domain is None
+            or not domain.values
+            or domain.pattern
+            or domain.bounds
+            or domain.reference is not None
+        ):
             return {}, f"no list of values says what column {column} allows"
         found[column] = {"arguments": {"validValues": list(domain.values)}}
     return found, ""
@@ -729,7 +732,7 @@ def _expression_to_quality(expr: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def to_odcs_property(
-    fld: Mapping[str, Any], dialect: Optional[str] = None
+    fld: Mapping[str, Any], dialect: Optional[str] = None, fluid_version: Any = None
 ) -> Optional[List[Dict[str, Any]]]:
     """Return the ``quality[]`` array for an ODCS SchemaProperty.
 
@@ -797,7 +800,9 @@ def to_odcs_property(
             )
 
     for validation in _validation_rules(fld):
-        check = _validation_rule_to_quality(validation, name, _placeholders(fld), dialect)
+        check = _validation_rule_to_quality(
+            validation, name, _placeholders(fld), dialect, fluid_version
+        )
         if check is not None:
             add(check, validation.get("type") or "validationRule")
 
@@ -912,13 +917,14 @@ def _enum_rule(
     message: Any,
     placeholders: Tuple[List[str], List[str]],
     dialect: Optional[str],
+    fluid_version: Any = None,
 ) -> Dict[str, Any]:
     """An enum ``validationRules`` entry as an ``invalidValues`` rule whose ``validValues`` also
     hold the column's placeholder values (``RFC-data-rules.md`` 4); with placeholder prefixes,
     a ``sql`` rule (:func:`_enum_with_prefixes`)."""
     # The constraint is one string: values separated by commas or ``|``, as ``fluid test``
     # reads it, each a quoted string as SQL writes one or plain text (RFC-data-rules.md 2.3).
-    values = read_enum_list(constraint, "|,")
+    values = read_enum_constraint(constraint, fluid_version)
     exempt_values, exempt_prefixes = placeholders
     if exempt_prefixes:
         return _enum_with_prefixes(name, values + exempt_values, exempt_prefixes, message, dialect)
@@ -937,6 +943,7 @@ def _validation_rule_to_quality(
     name: str,
     placeholders: Tuple[List[str], List[str]] = ([], []),
     dialect: Optional[str] = None,
+    fluid_version: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """One ``field.validationRules`` entry as an ODCS quality rule.
 
@@ -969,7 +976,7 @@ def _validation_rule_to_quality(
             "description": message or f"Field '{name}' must match pattern: {constraint}",
         }
     if val_type == "enum":
-        return _enum_rule(name, str(constraint), message, placeholders, dialect)
+        return _enum_rule(name, str(constraint), message, placeholders, dialect, fluid_version)
     if val_type == "range":
         return {
             "type": "text",

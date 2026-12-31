@@ -4349,7 +4349,8 @@ def _glue_layout_of(ctx: RunContext) -> Optional["GlueLayout"]:
     exposes = ctx.contract.get("exposes") or []
     index = next((i for i, e in enumerate(exposes) if e is expose), 0)
     try:
-        return glue_layout(expose, index, _binding_and_location(ctx)[0])
+        version = ctx.contract.get("fluidVersion")
+        return glue_layout(expose, index, _binding_and_location(ctx)[0], version)
     except UnsupportedBindingError:
         return None
     except Exception as exc:  # noqa: BLE001 - a layout nothing can read never fails a build

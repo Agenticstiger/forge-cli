@@ -714,7 +714,7 @@ class LocalValidationProvider(ValidationProvider):
         """
         from fluid_build.providers.quality_engine import rule_references
 
-        wanted = rule_references(rules, expose_columns(resource_spec))
+        wanted = rule_references(rules, expose_columns(resource_spec), self.fluid_version)
         if not wanted:
             return allow, None
         from fluid_build.build_runners._reference_files import open_workspace, require_present

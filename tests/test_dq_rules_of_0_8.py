@@ -41,7 +41,7 @@ COLUMNS: List[Dict[str, Any]] = [
     {
         "name": "a",
         "type": "string",
-        "validationRules": [{"type": "enum", "constraint": "x | y"}],
+        "validationRules": [{"type": "enum", "constraint": "x,y"}],
     },
     {"name": "b", "type": "enum('x','z')"},
     {"name": "c", "type": "string"},
@@ -264,7 +264,7 @@ class TestGeneratedRules:
 
 # ── the five cases, by version ────────────────────────────────────────────────
 
-PAID = [{"type": "enum", "constraint": "x | y"}]
+PAID = [{"type": "enum", "constraint": "x,y"}]
 
 
 def _five(version: str) -> Dict[str, str]:

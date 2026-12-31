@@ -75,7 +75,7 @@ def _provider(account: Account, monkeypatch: pytest.MonkeyPatch, version: str) -
 
 
 def _expose(*names: str) -> Dict[str, Any]:
-    kinds = {"loan_id": "bigint", "loaned_on": "timestamp"}
+    kinds = {"loan_id": "bigint", "loaned_on": "timestamp", "member_code": "enum('M01','M02')"}
     return {
         "exposeId": "loans",
         "binding": {
