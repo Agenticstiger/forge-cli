@@ -308,9 +308,9 @@ request, until the release pull request folds them into this file.
 
 ### Upgrade notes
 
-- A contract of FLUID 0.7 behaves as before. When you change one to the 0.8.0 preview, write
-  each name as the message gives it. A platform or an engine that Forge does not know is run
-  by the tool that knows it.
+- A contract of FLUID 0.7 behaves as before, except for the points of this list that name every
+  version. When you change one to the 0.8.0 preview, write each name as the message gives it. A
+  platform or an engine that Forge does not know is run by the tool that knows it.
 - A `create_table` task: write one type per column, for example `NUMBER(10,2)`, and put a
   default or another clause into the statement of an `execute_sql` task.
 - A 0.8.0 contract: write one type, for example `string`, `decimal(18,4)` or
