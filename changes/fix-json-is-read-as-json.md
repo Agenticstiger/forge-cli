@@ -8,6 +8,11 @@
   http(s) address does not count. Each stream is decided on its own. With
   `source.connection.uri`, the ending of that address decides. `reader.format`, where the
   contract names it, wins.
+- **A dlt build reads a JSON list as rows.** A file that is JSON, by the ending `.json` or by
+  `reader: {format: json}`, and begins with `[` landed as one row with the items in a child
+  table, or stopped the build where the list went over several lines. One object stays one row,
+  also over several lines.
+- **The run record of a dlt build of a file source says how many rows it loaded.** It said 0.
 - **A name that does not say the format is warned of.** A file with no ending, or with an
   unknown one such as `.dat`, is read as a CSV as before.
 - **`source.connection.format` on a file source is no longer passed over without a word.** The
@@ -30,3 +35,6 @@
 - A JSON or Parquet file that had no `reader.format` is now read with its own types. Where they
   differ from the declared schema, for example a `decimal` amount in a JSON file, the first load
   stops with "source schema drift detected".
+- A dlt build that named `reader: {format: json}` for a list in one line wrote its items into
+  the table `_read_jsonl__value`. They are now the rows of `_read_jsonl`. The next run does not
+  fill the child table.

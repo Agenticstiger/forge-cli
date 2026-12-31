@@ -43,6 +43,11 @@ def source_file_format(declared: Optional[str], address: str) -> str:
     return declared or _ENDINGS.get(_ending(address), "csv")
 
 
+def is_json_document(declared: Optional[str], address: str) -> bool:
+    """Whether the file is JSON, which may be one list of rows, and not JSON lines by name."""
+    return declared == "json" if declared else _ending(address) == ".json"
+
+
 def stream_address(source: Any, stream: str) -> str:
     """The file ``stream`` reads. Where the source names a ``connection.uri``, every stream reads
     that address."""

@@ -7,11 +7,12 @@ file was read as a CSV before, so no usable row landed and the run still succeed
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import logging
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -21,7 +22,10 @@ duckdb = pytest.importorskip("duckdb")
 from fluid_build.build_runners._source_format import source_file_format  # noqa: E402
 from fluid_build.build_runners.dlt.runner import (  # noqa: E402
     _make_filesystem_source,
+    _read_json,
+    _rows_loaded,
     _warn_no_row_landed,
+    execute_dlt_build,
 )
 from tests._dlt_stand_in import stand_in_for_dlt  # noqa: E402
 
@@ -194,7 +198,7 @@ def stand_in_for_dlt_files(monkeypatch: pytest.MonkeyPatch) -> None:
         def __or__(self, reader: str) -> str:
             return reader
 
-    stand_in_for_dlt(monkeypatch)
+    stand_in_for_dlt(monkeypatch, transformer=lambda name: lambda function: name)
     module = ModuleType("dlt.sources.filesystem")
     vars(module).update(
         filesystem=lambda **_: Files(),
@@ -209,7 +213,11 @@ def stand_in_for_dlt_files(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     "uri,reader,read_with",
     [
-        ("in/people.json", {}, "jsonl"),
+        ("in/people.json", {}, "_read_jsonl"),
+        ("in/people.json.gz", {}, "_read_jsonl"),
+        ("in/people.dat", {"format": "json"}, "_read_jsonl"),
+        ("in/people.ndjson", {}, "jsonl"),
+        ("in/people.json", {"format": "ndjson"}, "jsonl"),
         ("in/people.parquet", {"format": None, "options": {}}, "parquet"),
         ("in/people.dat", {}, "csv"),
         ("in/people.json", {"format": "csv"}, "csv"),
@@ -452,3 +460,113 @@ def test_dlt_warns_that_no_row_landed(tmp_path: Path, caplog: pytest.LogCaptureF
         "No row landed from https://example.org/p.csv. If it holds only a header, nothing "
         "is missing.",
     ]
+
+
+@pytest.mark.parametrize(
+    "counts,loaded",
+    [
+        ({"_dlt_pipeline_state": 1, "_read_csv": 2}, 2),
+        ({"_read_jsonl": 2, "_read_jsonl__tags": 5}, 2),
+        ({"_dlt_pipeline_state": 1, "_read_csv": 0}, 0),
+        ({"_dlt_pipeline_state": 1}, 0),
+        ({}, 0),
+        (None, None),
+    ],
+)
+def test_dlt_counts_the_rows_it_loaded(
+    counts: Optional[Dict[str, int]], loaded: Optional[int]
+) -> None:
+    info = None if counts is None else SimpleNamespace(row_counts=counts)
+    trace = SimpleNamespace(last_normalize_info=info)
+    assert _rows_loaded(SimpleNamespace(last_trace=trace)) == loaded
+
+
+@pytest.mark.parametrize(
+    "text,pages",
+    [
+        (LIST, [PEOPLE]),
+        (json.dumps(PEOPLE, indent=2), [PEOPLE]),
+        ("\n " + LIST, [PEOPLE]),
+        ("\ufeff" + LIST, [PEOPLE]),
+        ("[]", []),
+        (LINES, [PEOPLE]),
+        (json.dumps(PEOPLE[0]), [[PEOPLE[0]]]),
+        (json.dumps(PEOPLE[0], indent=2), [[PEOPLE[0]]]),
+        ("", []),
+    ],
+)
+def test_the_dlt_reader_of_a_json_file(
+    monkeypatch: pytest.MonkeyPatch, text: str, pages: List[Any]
+) -> None:
+    common = ModuleType("dlt.common")
+    vars(common)["json"] = SimpleNamespace(loadb=json.loads)
+    stand_in_for_dlt_files(monkeypatch)
+    monkeypatch.setitem(sys.modules, "dlt.common", common)
+    file = SimpleNamespace(open=lambda: io.BytesIO(text.encode("utf-8")))
+    assert list(_read_json([file])) == pages
+    rows = [{"id": n} for n in range(5)]
+    for long in (json.dumps(rows), "".join(json.dumps(row) + "\n" for row in rows)):
+        file = SimpleNamespace(open=lambda long=long: io.BytesIO(long.encode("utf-8")))
+        assert list(_read_json([file], chunksize=2)) == [rows[:2], rows[2:4], rows[4:]]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "list.json",
+        "list.json.gz",
+        "pretty.json",
+        "lines.json",
+        "one.json",
+        "one_pretty.json",
+        "p.ndjson.gz",
+        "p.parquet",
+        "p.csv",
+    ],
+)
+def test_a_real_dlt_lands_the_rows(work: Path, caplog: pytest.LogCaptureFixture, name: str) -> None:
+    pytest.importorskip("dlt")
+    texts = {
+        "list": LIST,
+        "pretty": json.dumps(PEOPLE, indent=2),
+        "one": json.dumps(PEOPLE[0]),
+        "one_pretty": json.dumps(PEOPLE[0], indent=2),
+    }
+    text = texts.get(name.split(".")[0], CSV if name.endswith(".csv") else LINES)
+    count = 1 if name.startswith("one") else 2
+    if name.endswith(".parquet"):
+        put_parquet(name)
+    elif name.endswith(".gz"):
+        Path(name).write_bytes(gzip.compress(text.encode("utf-8")))
+    else:
+        put(name, text)
+    document = people(name)
+    build = document["builds"][0]
+    build["engine"] = "dlt"
+    build["properties"] = {
+        "source": {
+            "kind": "filesystem",
+            "mode": "full_refresh",
+            "connection": {"uri": str(work / name)},
+        },
+        "sink": {"format": "parquet"},
+        "dlt": {},
+    }
+    document["exposes"][0]["binding"]["location"] = {"path": str(work / "out" / "people.duckdb")}
+    assert execute_dlt_build(build, document, work) == 0, records(work)
+    con = duckdb.connect(str(work / "out" / "people.duckdb"), read_only=True)
+    try:
+        landed_tables = {}
+        for schema, table in con.execute(
+            "SELECT table_schema, table_name FROM information_schema.tables "
+            "WHERE NOT starts_with(table_name, '_dlt')"
+        ).fetchall():
+            found = con.execute(f'SELECT * FROM "{schema}"."{table}" ORDER BY id')
+            columns = [c[0] for c in found.description if not c[0].startswith("_dlt")]
+            landed_tables[table] = (columns, len(found.fetchall()))
+    finally:
+        con.close()
+    reader = {"parquet": "_read_parquet", "csv": "_read_csv"}.get(name.rsplit(".")[-1])
+    assert landed_tables == {reader or "_read_jsonl": (["id", "email"], count)}
+    assert f'"records_total": {count}' in records(work)
+    assert warnings_of(caplog, "no_row_landed") == []
