@@ -8,7 +8,8 @@ uniqueness rule, and one label or grant where the platform has a free one. Betwe
 runs of a platform only ``fluidVersion`` differs, so the plans have to be equal apart from the
 version and the digests that carry it, and a product applied as 0.7.6 has to plan nothing when
 it is planned as a later version. Databricks and Snowflake show the version on the table: there
-the plan updates that value and nothing else, and after its apply nothing is left to do.
+the plan updates that value, on Snowflake it also attaches the quality metrics again, as after
+any change of the table, and after its apply nothing is left to do.
 
 Every step is the real ``fluid`` entry point: validate, plan, apply of that plan, build, test,
 verify, a second plan, then ``tofu destroy`` in the workdir ``fluid apply`` wrote (there is no
@@ -193,6 +194,9 @@ class Place:
     #: Where forge writes ``fluidVersion`` on the platform, as (resource type, attribute):
     #: what a new version updates in place.
     version_written: Tuple[Tuple[str, str], ...] = ()
+    #: (resource type, part of its name) of what is taken off a table and put back after any
+    #: change of the table, as it was.
+    reattached: Tuple[Tuple[str, str], ...] = ()
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
@@ -353,7 +357,7 @@ def _has_unknown(value: Any) -> bool:
 def _planned_updates(place: Place) -> List[Tuple[str, str, Any, Any]]:
     """What the plan of the last dry run updates: (resource type, attribute, before, after).
 
-    Anything created, destroyed or replaced fails. An attribute the module does not write and
+    Anything created, destroyed or replaced fails, but for ``place.reattached``. An attribute the module does not write and
     the provider only reads again after the apply is no update."""
     [workdir] = place._workdirs()
     module = json.loads((workdir / "main.tf.json").read_text(encoding="utf-8"))
@@ -363,6 +367,8 @@ def _planned_updates(place: Place) -> List[Tuple[str, str, Any, Any]]:
     for resource in shown["resource_changes"]:
         change = resource["change"]
         if change["actions"] in (["no-op"], ["read"]):
+            continue
+        if any(resource["type"] == t and part in resource["name"] for t, part in place.reattached):
             continue
         assert change["actions"] == ["update"], (resource["address"], change["actions"])
         written = module["resource"][resource["type"]][resource["name"]]
@@ -776,6 +782,9 @@ class Snowflake(Place):
     platform = "snowflake"
     provider = "snowflake"
     version_written = (("snowflake_table", "comment"), ("snowflake_tag_association", "tag_value"))
+    # The provider reads ``created_on`` again after a change of the table, so OpenTofu cannot
+    # know beforehand that it is the same table, and attaches the quality metrics again.
+    reattached = (("snowflake_execute", "_dmf_"), ("terraform_data", "_dmf_table"))
 
     def __init__(self, folder: Path, database: str, role: str, connection: Any) -> None:
         super().__init__(folder)

@@ -23,6 +23,10 @@
   `us-east-1` unless you passed `--region`, and said that the table does not exist. The
   region is now `--region`, else the one the bindings name, else `AWS_REGION` or
   `AWS_DEFAULT_REGION` as for `fluid apply`, else `us-east-1`.
+- **`fluid test` on Snowflake finds a column that the contract writes in lower case.**
+  `fluid apply` creates `loan_id` as `LOAN_ID`, as every client does that quotes no name.
+  Each quality rule asked for `"loan_id"` and ended with "was not executed: the snowflake
+  engine failed". A table whose columns are stored in lower case is read as before.
 - **The errors for failed streams and for too many rejected records name a command that
   exists.** They named `fluid logs` and `fluid apply --replay`; it is `fluid runs logs`, and
   the build runs again as it ran before.

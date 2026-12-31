@@ -256,8 +256,10 @@ class TestSnowflakeQualityInjection:
 
         issues = provider.run_quality_checks(spec, RULES)
 
-        assert len(conn.queries) == 1
-        assert 'FROM "DB"."SCH"."TBL"' in conn.queries[0]
+        # One statement reads how the table spells its columns, one runs the rule.
+        names, rule = conn.queries
+        assert "FROM DB.INFORMATION_SCHEMA.COLUMNS" in names
+        assert 'FROM "DB"."SCH"."TBL"' in rule
         assert issues == []
 
 

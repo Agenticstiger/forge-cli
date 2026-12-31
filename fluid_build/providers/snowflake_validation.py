@@ -11,6 +11,7 @@ against actual Snowflake resources via INFORMATION_SCHEMA queries.
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import ExitStack, contextmanager
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -20,6 +21,7 @@ from fluid_build.providers.quality_engine import (
     execute_quality_checks,
     expose_columns,
     quality_results_to_issues,
+    rule_columns,
 )
 from fluid_build.providers.validation_provider import (
     FieldSchema,
@@ -55,6 +57,9 @@ except ImportError:
     SnowflakeConnection = None  # type: ignore[assignment,misc]
 
 LOG = logging.getLogger("fluid.providers.snowflake_validation")
+
+#: A name Snowflake takes without quotes, and then reads in upper case.
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class SnowflakeValidationProvider(ValidationProvider):
@@ -127,6 +132,8 @@ class SnowflakeValidationProvider(ValidationProvider):
         self._stack = ExitStack()
         self._conn: Optional[SnowflakeConnection] = None
         self._connect_failure: Optional[BaseException] = None
+        # The columns of each table as Snowflake spells them (:meth:`_stored_columns`).
+        self._stored: Dict[tuple, List[str]] = {}
 
     @property
     def provider_name(self) -> str:
@@ -248,6 +255,8 @@ class SnowflakeValidationProvider(ValidationProvider):
                             description=comment,
                         )
                     )
+
+                self._stored[fqn] = [field.name for field in fields]
 
                 # Fetch row count
                 count_rows = conn.execute(f'SELECT COUNT(*) FROM "{db}"."{sch}"."{tbl}"')
@@ -486,10 +495,60 @@ class SnowflakeValidationProvider(ValidationProvider):
         with self._connect() as conn:
             results = execute_quality_checks(
                 rules=rules,
-                table_ref=table_ref,
+                table_ref=self._as_the_contract_spells(conn, fqn, table_ref, resource_spec, rules),
                 execute_fn=conn.execute,
                 dialect="snowflake",
                 columns=expose_columns(resource_spec),
                 fluid_version=self.fluid_version,
             )
         return results
+
+    def _stored_columns(self, conn: Any, fqn: tuple) -> List[str]:
+        """The names of the table's columns as Snowflake has them, ``[]`` when they could not
+        be read: the rules then ask for the names as the contract writes them."""
+        if fqn not in self._stored:
+            database, schema, table = (validate_ident(part) for part in fqn)
+            try:
+                rows = conn.execute(
+                    f"SELECT COLUMN_NAME FROM {database}.INFORMATION_SCHEMA.COLUMNS "  # nosec B608
+                    "WHERE TABLE_SCHEMA = %s AND TABLE_NAME = %s",
+                    [schema, table],
+                )
+            except Exception as exc:  # noqa: BLE001 - each rule then reports what it meets
+                LOG.debug("snowflake_column_names_not_read: %s", type(exc).__name__)
+                return []
+            self._stored[fqn] = [str(row[0]) for row in rows or []]
+        return self._stored[fqn]
+
+    def _as_the_contract_spells(
+        self,
+        conn: Any,
+        fqn: tuple,
+        table_ref: str,
+        resource_spec: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+    ) -> str:
+        """``table_ref``, or a subselect over it that has the columns under the contract's
+        spelling.
+
+        A rule asks for ``"loan_id"``, and ``fluid apply``, like every client that quotes no
+        name, creates that column as ``LOAN_ID``: Snowflake then knows no such column, and no
+        rule ran.
+        """
+        written = [str(column.get("name") or "") for column in expose_columns(resource_spec)]
+        for rule in rules:
+            written += rule_columns(rule.get("selector")) if isinstance(rule, dict) else []
+        # A name that is no plain identifier is refused by the rule that uses it.
+        plain = [name for name in dict.fromkeys(written) if _PLAIN_NAME.fullmatch(name)]
+        stored = self._stored_columns(conn, fqn) if plain else []
+        found: Dict[str, str] = {}
+        for name in plain:
+            alike = [s for s in stored if _PLAIN_NAME.fullmatch(s) and s.upper() == name.upper()]
+            for spelled in (name, name.upper(), *(alike if len(alike) == 1 else ())):
+                if spelled in alike:
+                    found[name] = spelled
+                    break
+        if all(name == spelled for name, spelled in found.items()):
+            return table_ref
+        columns = ", ".join(f'"{spelled}" AS "{name}"' for name, spelled in found.items())
+        return f"(SELECT {columns} FROM {table_ref})"  # nosec B608

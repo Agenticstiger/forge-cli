@@ -1793,7 +1793,7 @@ class TestAnUpstreamThisForgeDoesNotKnow:
     @pytest.mark.parametrize(
         ("version", "extra"),
         [
-            ("0.8.0-preview.1", {}),
+            ("0.9.0", {}),
             ("0.7.6", {"requiredExtensions": ["com.example.costs"]}),
         ],
         ids=["version", "extension"],
@@ -1816,7 +1816,7 @@ class TestAnUpstreamThisForgeDoesNotKnow:
 
     def test_a_missing_expose_is_todays_error(self, tmp_path) -> None:
         root = _workspace(tmp_path / "ws")
-        contract = self._products(root, "0.8.0-preview.1")
+        contract = self._products(root, "0.9.0")
         contract["consumes"][0]["exposeId"] = "orders"
         contract["builds"][0]["properties"]["sql"] = "SELECT COUNT(*) AS n FROM orders"
 
@@ -1839,7 +1839,7 @@ class TestAnUpstreamThisForgeDoesNotKnow:
             },
         )
         doc = yaml.safe_load(upstream.read_text(encoding="utf-8"))
-        doc["fluidVersion"] = "0.8.0-preview.1"
+        doc["fluidVersion"] = "0.9.0"
         doc["exposes"][0]["contract"] = {"schema": [{"name": "product_id", "type": "string"}]}
         _dump(upstream, doc)
         contract = _silver(root)
