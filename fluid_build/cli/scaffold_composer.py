@@ -333,6 +333,9 @@ def run(args, logger: logging.Logger) -> int:
             dag_path = os.path.join(os.path.abspath(args.out_dir), f"{dag_id}.py")
             _report_nothing_to_schedule(dag_path, dag_id, reasons=held)
             return 0
+        from fluid_build.schedulers._approval import refuse_unapproved
+
+        refuse_unapproved(c)
         cron, timezone = _schedule_of(c)
         # SECURITY (shell + Python-literal injection): the contract path is
         # interpolated into a generated ``bash_command`` that a shell runs at

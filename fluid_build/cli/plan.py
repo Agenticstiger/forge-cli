@@ -1389,6 +1389,16 @@ def _gate_contract_for_plan_or_apply(
     if served_only:
         return  # what follows is about what a build or a provider would make of the contract
 
+    # A task that asks for an approval, where something is declared to start by itself: what
+    # plan and apply would create starts it without one.
+    if command in ("plan", "apply", "generate iac"):
+        from ..schedulers._approval import ApprovalNotWaitedError, refuse_unapproved_schedule
+
+        try:
+            refuse_unapproved_schedule(contract)
+        except ApprovalNotWaitedError as exc:
+            raise CLIError(1, "task_approval_not_waited", context={"error": str(exc)}) from exc
+
     # Gate 4 - a data profile the providers would plan as a table: every planner and emitter
     # reads a binding by its platform and format, never by the expose's kind, so this is the
     # one place a kind: data_profile expose is kept from them (``fluid_build.data_profile``).

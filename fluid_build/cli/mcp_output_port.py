@@ -452,6 +452,12 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.write(mask_printed(clearance_refusal))
         sys.stderr.flush()
         return 1
+    from fluid_build.policy.unkept_rules import served_beside_a_rule, served_refusal
+
+    if (rows_unkept := served_refusal(contract, expose)) is not None:
+        sys.stderr.write(mask_printed(f"fluid mcp output-port serve: {rows_unkept}\n"))
+        sys.stderr.flush()
+        return 1
     # Before anything else reads the expose's policy: a policy every call would
     # refuse (or one that is not a mapping) stops here with the reason.
     rows_unsatisfiable = _row_filter_gate_unsatisfiable(
@@ -471,7 +477,10 @@ def _run_serve(args, logger: logging.Logger) -> int:
     from fluid_build._extension_content import leave_out_extensions
 
     leave_out_extensions(contract, "The MCP gateway")
-    for notice in shared_table_warnings(contract, second_is=lambda each: each is expose):
+    notices = shared_table_warnings(contract, second_is=lambda each: each is expose)
+    if (rows_open := served_beside_a_rule(contract, expose)) is not None:
+        notices.append(rows_open)
+    for notice in notices:
         sys.stderr.write(mask_printed(f"fluid mcp output-port: warning: {notice}\n"))
         sys.stderr.flush()
     policy = _build_policy(args, contract_path=contract_path, expose=expose, contract=contract)

@@ -33,7 +33,7 @@ from fluid_build._dataset_names import location_parts, table_identities
 from ._common import list_at
 from .column_selection import ColumnSelectionError, restricted_columns, top_level_columns
 
-__all__ = ["restricted_on_table", "shared_table_warnings"]
+__all__ = ["names_one_table", "restricted_on_table", "shared_table_warnings"]
 
 
 #: A local database, which holds many tables: its path names none of them.
@@ -67,7 +67,7 @@ def _tables(expose: Any) -> Set[Hashable]:
     return found
 
 
-def _one_table(first: Any, second: Any) -> bool:
+def names_one_table(first: Any, second: Any) -> bool:
     """Whether two exposes name one table: by its names, unless both say a host or an account
     and these differ."""
     if not _tables(first) & _tables(second):
@@ -96,7 +96,7 @@ def restricted_on_table(expose: Any, exposes: Iterable[Any]) -> Dict[str, str]:
     cannot be told, that of another expose included."""
     found = restricted_columns(expose)
     for other in exposes:
-        if other is expose or not _one_table(expose, other):
+        if other is expose or not names_one_table(expose, other):
             continue
         where = f"exposes[{_id_of(other)}]"
         try:
@@ -138,7 +138,7 @@ def shared_table_warnings(
         if only is not None and not only:
             continue  # it embeds nothing
         for first in named:
-            if first is second or not _one_table(first, second):
+            if first is second or not names_one_table(first, second):
                 continue
             location = _location(first)[0]
             parts = [str(part) for part in location_parts(location) if part]

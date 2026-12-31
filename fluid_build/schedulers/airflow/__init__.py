@@ -32,6 +32,7 @@ from fluid_build.providers.common.codegen_utils import (
     task_upstream_ids,
     unique_task_identifiers,
 )
+from fluid_build.schedulers._approval import refuse_unapproved
 from fluid_build.schedulers._schedule_rule import (
     DEFAULT_CRON,
     When,
@@ -98,6 +99,7 @@ class AirflowScheduler(ScheduleEngine):
         provider_config: Optional[Dict[str, Any]] = None,
         schedule_intent: Optional[ScheduleIntent] = None,
     ) -> ScheduleGenerationResult:
+        refuse_unapproved(contract)
         orchestration = contract.get("orchestration", {})
         tasks = orchestration.get("tasks", [])
         contract_id = contract.get("id", "unknown")

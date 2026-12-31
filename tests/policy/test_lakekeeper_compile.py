@@ -18,6 +18,7 @@ import pytest
 
 from fluid_build.policy.compiler import NO_GRANTS, compile_policy
 from fluid_build.policy.lakekeeper import plan_changes, relations_for
+from fluid_build.policy.unkept_rules import UnkeptRuleError
 
 pytestmark = pytest.mark.unit
 
@@ -241,16 +242,31 @@ class TestExposeLevelAuthz:
             ("group:analysts", ["select", "modify"])
         ]
 
-    def test_column_and_row_rules_are_reported_as_not_enforced_by_lakekeeper(self):
+    def test_masking_is_reported_as_not_enforced_by_lakekeeper(self):
         expose = _expose()
         expose["policy"] = {
-            "authz": {"readers": ["group:a"], "columnRestrictions": [{"columns": ["ssn"]}]},
-            "privacy": {"masking": [{"column": "email"}], "rowLevelPolicy": {"expression": "x"}},
+            "authz": {"readers": ["group:a"]},
+            "privacy": {"masking": [{"column": "email"}]},
         }
         _, warnings = compile_policy({"exposes": [expose]})
         (warning,) = _own(warnings)
-        for name in ("columnRestrictions", "masking", "rowLevelPolicy", "query engine"):
+        for name in ("masking", "query engine"):
             assert name in warning
+
+    @pytest.mark.parametrize(
+        "policy",
+        [
+            {"authz": {"rowFilters": [{"principal": "group:a", "where": "region = 'CH'"}]}},
+            {"authz": {"columnRestrictions": [{"principal": "group:a", "columns": ["ssn"]}]}},
+            {"privacy": {"rowLevelPolicy": {"expression": "x"}}},
+        ],
+    )
+    def test_a_grant_past_a_row_or_column_rule_is_refused(self, policy):
+        """policy apply writes these grants, and Lakekeeper grants whole tables."""
+        expose = _expose()
+        expose["policy"] = {**policy, "authz": {"readers": ["group:a"], **policy.get("authz", {})}}
+        with pytest.raises(UnkeptRuleError, match="Lakekeeper grants whole tables"):
+            compile_policy({"exposes": [expose]})
 
 
 class TestPrincipals:

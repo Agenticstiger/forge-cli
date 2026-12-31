@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from ._common import iter_exposes
+from .unkept_rules import leave_out_unkept, refuse_lakekeeper_grants
 
 # AWS permission mappings
 SAFE_S3_PERMS = {
@@ -186,6 +187,9 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
     from .gcp_bindings import compile_gcp_bindings, is_on_gcp
 
     gcp_bindings, gcp_warnings = compile_gcp_bindings(contract)
+    exposes = iter_exposes(contract)
+    # Refused before anything is written: policy apply would write these grants.
+    refuse_lakekeeper_grants(lakekeeper_bindings, exposes)
     if not grants:
         warnings.append(NO_GRANTS)
         return (
@@ -195,8 +199,9 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
 
     from ..providers._access_grants import has_conditions
 
-    exposes = iter_exposes(contract)
     at: Optional[int] = None  # where the entries of the first expose on GCP go
+    #: ``(expose, binding)`` of each grant, for the check of the expose's rules.
+    granted: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
     for index, g in enumerate(grants):
         principal = g.get("principal")
         if not principal:
@@ -223,6 +228,7 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
                     "compiled for it. Grant it in Redshift."
                 )
                 continue
+            before = len(bindings)
             try:
                 _compile_grant_on(bindings, warnings, exp, principal, permissions)
             except SnowflakePermissionError as exc:
@@ -231,14 +237,22 @@ def compile_policy(contract: dict) -> Tuple[List[Dict[str, Any]], List[str]]:
                     f"accessPolicy.grants[{index}] ({principal}) on Snowflake expose "
                     f"'{expose_id}' {exc}"
                 ) from exc
+            granted += [(exp, binding) for binding in bindings[before:]]
 
     # ``policy-apply`` hands the file to the provider of its first entry.
     at = len(bindings) if at is None else at
     bindings[at:at] = gcp_bindings
     warnings += gcp_warnings
 
+    bindings, left_out = leave_out_unkept(contract, bindings, granted)
+    warnings += left_out
     if not bindings and not lakekeeper_bindings:
-        warnings.append("No IAM bindings generated from contract")
+        warnings.append(
+            "Every binding was left out: bindings.json holds no access for this contract, only "
+            "the rest of it."
+            if left_out
+            else "No IAM bindings generated from contract"
+        )
 
     return bindings + lakekeeper_bindings, warnings + lakekeeper_warnings
 

@@ -42,6 +42,7 @@ from fluid_build.providers.common.operation_code import (
     snowflake_query,
 )
 from fluid_build.providers.common.schedule_operations import PREFECT_OPERATIONS
+from fluid_build.schedulers._approval import refuse_unapproved
 from fluid_build.schedulers._codegen import (
     checked_contract,
     dependencies,
@@ -114,6 +115,7 @@ def render_flow(
 
     Takes and refuses what :func:`fluid_build.schedulers.dagster.render_job` does. The environment
     the flow is made for comes as ``provider_config["env"]``: it is in the deployment's name."""
+    refuse_unapproved(contract)
     config = dict(provider_config or {})
     env = config.pop("env", None)
     allow = bool(config.pop("allow_unmapped", False))
