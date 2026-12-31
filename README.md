@@ -41,7 +41,7 @@ pip install "data-product-forge[local]"
 
 fluid init demo --template hello-world
 cd demo
-fluid validate contract.fluid.yaml     # ✅ Valid FLUID contract (schema v0.7.2)
+fluid validate contract.fluid.yaml     # ✅ Valid FLUID contract (schema v0.7.7)
 fluid plan contract.fluid.yaml         # 2 actions: provision a dataset, schedule a task
 fluid apply contract.fluid.yaml --yes  # ✅ Data product deployed successfully — 1.35s
 ```
@@ -49,8 +49,8 @@ fluid apply contract.fluid.yaml --yes  # ✅ Data product deployed successfully 
 `apply` writes `output/hello_message.parquet` and an HTML run report under `runtime/`. Nothing leaves
 the machine.
 
-Cloud targets are separate extras: `[gcp]`, `[aws]`, `[snowflake]`, or `[all]`. For an isolated
-global install, [pipx](https://pipx.pypa.io/) works too:
+Cloud targets are separate extras: `[gcp]`, `[aws]`, `[snowflake]` and `[databricks]`. `[all]` holds
+the first three. For an isolated global install, [pipx](https://pipx.pypa.io/) works too:
 `pipx install "data-product-forge[all]"`.
 
 ## Preview: managed Flink to Iceberg
@@ -59,7 +59,7 @@ global install, [pipx](https://pipx.pypa.io/) works too:
 recursive schemas, generated operator resources, plan/apply/drift integration,
 and checkpoint/catalog verification. The [runnable example](examples/flink-iceberg/)
 includes an opt-in Kafka-to-Iceberg recovery and nested-value fidelity test.
-This lane is opt-in under schema 0.7.7; existing external Flink behavior is unchanged.
+It needs FLUID 0.7.7, where it is an experimental part; existing external Flink behavior is unchanged.
 
 Since 0.28.0 the base install is the core pipeline only. AI authoring (`fluid forge` with an API-key
 provider, `forge data-model`, `ai setup`) needs `[litellm]` (alias `[ai]`); `fluid mcp serve` and
@@ -69,8 +69,8 @@ provider, `forge data-model`, `ai setup`) needs `[litellm]` (alias `[ai]`); `flu
 
 ## What makes it different
 
-Four properties, each with the command that demonstrates it. Everything below was run against
-`data-product-forge` 0.15.0 installed from PyPI, offline, with no cloud credentials configured.
+Four properties, each with the command that demonstrates it. Everything below was run with
+`data-product-forge` 0.59.0, offline, with no cloud credentials configured.
 
 ### 1. The platform lives in one block, and only that block
 
@@ -79,20 +79,20 @@ carries the same data product bound to AWS, Google Cloud and Snowflake. Strip th
 out of all three files and what remains is byte-identical:
 
 ```bash
-git clone --depth 1 --branch v0.15.0 https://github.com/Agenticstiger/forge-cli.git
+git clone --depth 1 --branch v0.59.0 https://github.com/Agenticstiger/forge-cli.git
 cd forge-cli/examples/sovereignty-platform-swap
 
 for c in contract.fluid.yaml contract.gcp.yaml contract.snowflake.yaml; do
   awk '/^    binding:/{skip=1; next} /^    contract:/{skip=0} !skip' "$c" | shasum
 done
-# three identical hashes: 886dfddc003055d2699008e05e4c40ceb133c39a
+# three identical hashes: 908c4d286953153e1a887cb754c66462a4790958
 ```
 
 Measured against the AWS contract, the GCP version changes 6 lines and the Snowflake version 7:
 platform, format, and the location keys each warehouse actually needs. Every other line of the
-54-line file is untouched — the five-column schema, the completeness rule on `event_id`, the one-hour
+52-line file is untouched — the five-column schema, the completeness rule on `event_id`, the one-hour
 freshness SLO, the owning team. Run `diff contract.fluid.yaml contract.gcp.yaml` and the entire diff
-sits between lines 19 and 26.
+sits between lines 17 and 24.
 
 That separation survives compilation. `fluid generate iac` emits a deterministic OpenTofu
 `main.tf.json` from each contract, offline:
@@ -107,7 +107,9 @@ done
 |---|---|
 | `platform: aws` | `aws_s3_bucket`, `aws_glue_catalog_database`, `aws_glue_catalog_table` |
 | `platform: gcp` | `google_bigquery_dataset`, `google_bigquery_table` |
-| `platform: snowflake` | `snowflake_database`, `snowflake_schema`, `snowflake_table` |
+| `platform: snowflake` | `snowflake_database`, `snowflake_schema`, `snowflake_table`, tags for owner, layer and sensitivity, and the completeness rule as a data metric function |
+
+A `terraform_data` block can stand beside them. It creates nothing in the cloud.
 
 Apply is then delegated to the `tofu` binary, so state, drift detection and idempotency belong to
 OpenTofu rather than to a hand-rolled implementation per cloud.
@@ -121,15 +123,16 @@ against an unchanged contract and the two files differ in exactly one line, the 
 ```bash
 fluid plan contract.fluid.yaml && cp plan.json first.json
 fluid plan contract.fluid.yaml && diff first.json plan.json
-# 233c233
-# <   "generated_at": 1789418017.904394,
+# 323c323
+# <   "generated_at": 1798735989.6915672,
 # ---
-# >   "generated_at": 1789418019.5870879,
+# >   "generated_at": 1798735990.246018,
 ```
 
 Each of the three platform variants yields a different digest, which is what makes the digest usable
 as a gate. Bundle the contract, plan against the bundle, and the plan records the bundle it was
-computed from. Apply it against a bundle whose contents have moved on and it refuses, exit 1:
+computed from. Apply it against a bundle whose contents have moved on and it refuses, exit 1. Here
+with the local product of the quickstart, in its folder `demo`:
 
 ```bash
 fluid bundle contract.fluid.yaml --format tgz -o bundle.tgz   # content-addressed, merkle root
@@ -137,12 +140,13 @@ fluid plan bundle.tgz --out plan.json                          # plan.json recor
 # ...someone edits the contract and re-bundles...
 fluid apply plan.json --bundle bundle2.tgz --dry-run
 # ❌ apply_plan_digest_bundle_mismatch  [ERR_APPLY_PLAN_DIGEST_BUNDLE_MISMATCH]
-#   plan.json was computed against bundle 'sha256:de7a84e5…' but bundle2.tgz has
-#   digest 'sha256:9f006e73…'. Re-run `fluid plan` against the current bundle before applying.
+#   plan.json was computed against bundle 'sha256:24743105…' but bundle2.tgz has
+#   digest 'sha256:ac32f17e…'. Re-run `fluid plan` against the current bundle before applying.
 ```
 
-Against the bundle it was planned from, the same command exits 0. The check is on by default;
-`--no-verify-plan-binding` exists as a documented escape hatch for disaster recovery.
+Against the bundle it was planned from, the same command exits 0. For a cloud contract the check comes
+first too, and after it the dry run needs credentials, because OpenTofu reads the account. The check
+is on by default; `--no-verify-plan-binding` exists as a documented escape hatch for disaster recovery.
 
 ### 3. Data residency is declared in the contract and enforced by the engine
 
@@ -159,8 +163,8 @@ With the binding's `region: eu-central-1`, `fluid validate` exits 0. Change that
 `us-east-1` and it exits 1:
 
 ```
-❌ Invalid FLUID contract (1 error(s)) (schema v0.7.5)
- 1. ❌  Region 'us-east-1' (jurisdiction: US) does not match required jurisdiction: EU
+❌ Invalid FLUID contract (1 error(s)) (schema v0.7.7)
+ 1. ❌ [customer_events] Region 'us-east-1' (jurisdiction: US) does not match required jurisdiction: EU
    💡 Consider using regions in EU jurisdiction
 ```
 
@@ -211,7 +215,7 @@ One file is the source of truth for the whole lifecycle. These blocks are the qu
 product has to answer.
 
 ```yaml
-fluidVersion: "0.7.5"
+fluidVersion: "0.7.7"
 kind: DataProduct
 id: analytics.eu.customer_events_v1
 name: EU Customer Events
@@ -282,13 +286,13 @@ exposes:
       freshnessSLO: "PT1H"
 ```
 
-Save that block and `fluid validate` it: it passes as written against 0.15.0, comments and all.
-`fluid version` prints the schema versions a given release accepts — 0.15.0 validates FLUID 0.7.1
-through 0.7.6, defaults to 0.7.5, and treats 0.7.6 as preview.
+Save that block and `fluid validate` it: it passes as written with 0.59.0, comments and all.
+`fluid version` prints the FLUID versions that a release reads. 0.59.0 reads 0.7.1 through 0.7.7 and
+writes new contracts for 0.7.7. It also reads the preview `0.8.0-preview.1`, when a contract names it.
 
 ## Where it deploys
 
-Three clouds, plus a local path that needs no account. These are the values
+Three clouds and Databricks, plus a local path that needs no account. These are the values
 `fluid generate iac --provider` accepts, which is the honest test of whether
 something is a deployment target:
 
@@ -298,9 +302,11 @@ something is a deployment target:
 | `gcp` | BigQuery datasets and tables with IAM members, GCS buckets and objects, Pub/Sub topics and subscriptions, Cloud Run services, Cloud Scheduler jobs. |
 | `aws` | S3 buckets with policies and notifications, Glue catalog databases, tables and jobs, Lake Formation permissions and LF-tags, Lambda, Kinesis streams, Step Functions, EventBridge rules. |
 | `snowflake` | Databases, schemas, tables, views, warehouses, tasks, streams, masking and row-access policies, RBAC grants, external volumes and the Glue catalog integration that Iceberg tables need. |
+| `databricks` | Unity Catalog schemas, tables, metric views, tags and grants, jobs that run dbt builds, Lakeflow pipelines, data quality monitors with alerts, Genie spaces. |
 
-`--provider` also accepts `confluent`, for Kafka-side resources, and `auto`,
-which is the default and reads the target out of the contract's binding.
+`--provider` also accepts `kafka` and `confluent`, for topics and the subjects of a
+schema registry, and `auto`, which is the default and reads the target out of the
+contract's binding.
 
 **`fluid providers` prints these providers and any third-party plugins.** Two
 names that older releases listed are no longer providers (0.27.0):
@@ -320,9 +326,10 @@ Per-provider setup and credential handling are in the
 [providers documentation](https://agenticstiger.github.io/forge_docs/providers/).
 
 Contracts also export to open standards rather than staying in a private format. `fluid exporters`
-lists what the installed release emits: Bitol Open Data Contract Standard v3.1.0 (`--format odcs`),
-Bitol Open Data Product Standard v1.0.0 (`--format odps`, short for `--format odps-bitol`), and the Open Data
-Product Specification v4.1 (Linux Foundation) (`--format odps-v4.1`). Bitol ODPS is bidirectional: a single ODPS
+lists what the installed release emits: Bitol Open Data Contract Standard v3.1.0 or v3.2.0 (`--format odcs`),
+Bitol Open Data Product Standard v1.0.0 or v1.1.0 (`--format odps`, short for `--format odps-bitol`), and the
+Open Data Product Specification v4.1 (Linux Foundation) (`--format odps-v4.1`). For the draft of its
+version 4.3 there is `fluid odps export --spec odps-4.3-draft`. Bitol ODPS is bidirectional: a single ODPS
 document, a directory bundle, or a lone ODCS file all converge on one validated FLUID contract. The
 [ODPS guide](https://agenticstiger.github.io/forge_docs/cli/odps.html) covers both directions.
 
@@ -363,11 +370,11 @@ Where to go next in the documentation, depending on what you are trying to do:
 - [Why FLUID](https://agenticstiger.github.io/forge_docs/why.html) and [versus the alternatives](https://agenticstiger.github.io/forge_docs/concepts/vs-alternatives.html) — where this sits next to dbt, Terraform and a catalog.
 - [Governance and sovereignty](https://agenticstiger.github.io/forge_docs/advanced/governance.html) — the `sovereignty` block, and how policy compiles to native IAM.
 - [agentPolicy](https://agenticstiger.github.io/forge_docs/concepts/agent-policy.html) and the [MCP output port walkthrough](https://agenticstiger.github.io/forge_docs/walkthrough/mcp-output-port.html) — serving data to agents.
-- [`examples/`](https://github.com/Agenticstiger/forge-cli/tree/main/examples) — 29 runnable contracts, from `01-hello-world` to multi-cloud lakehouses.
+- [`examples/`](https://github.com/Agenticstiger/forge-cli/tree/main/examples) — runnable contracts, from `01-hello-world` to multi-cloud lakehouses.
 
-`fluid init --list-templates` shows the 14 bundled starting points. `hello-world` is the one the
-quickstart above uses; `customer-360`, `incremental-processing`, `multi-source` and
-`data-quality-validation` cover the common patterns.
+`fluid init <name> --template hello-world` is the quickstart above. `customer-360`,
+`incremental-processing`, `multi-source` and `data-quality-validation` cover the common patterns.
+`fluid init --list-templates` shows five more.
 
 ## Contributing
 
