@@ -46,7 +46,7 @@ For one `expose` block at a time, the server advertises:
 
 | Tool | Description |
 |---|---|
-| `describe` | Returns the bound expose's contract — schema, semantic model, QoS, classification, lineage hints, binding location. No engine round-trip. |
+| `describe` | Returns the bound expose's contract — schema, semantic model, QoS, classification, lineage hints, binding location. Where the expose has an `agentPolicy`, `agentPolicyHints` says whether the data may be stored or reasoned over and whether it has to be deleted, each marked as the contract's or as FLUID's default. No engine round-trip. |
 | `sample` | Returns up to `--max-sample-rows` rows. Every column that `expose.policy.authz.columnRestrictions` names is dropped, whatever the restriction's `access`. |
 | `query` | Predeclared semantic query — pick a metric or measure from `expose.semantics`, group by zero or more dimensions, optionally filter on dimension keys. Compiled to parameterised SQL; the LLM never authors raw SQL. The measure column is aliased to the **metric** name when you ask for a metric, so two metrics over one measure stay distinguishable. A grouped result is ordered by the measure descending (then by each grouping key) and reports `truncated: true` when the `LIMIT` clipped it — so "revenue by day" gives you a reproducible top-N, not an arbitrary slice labelled complete. |
 | `query_sql` | **Gated** — only advertised when `--allow-sql` is set. Caller-supplied SQL is checked through the SQL-safety allowlist before execution. |

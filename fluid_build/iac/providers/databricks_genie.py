@@ -38,9 +38,9 @@ Unity Catalog grants, so column masks and row filters apply ("Genie agents: data
 Databricks docs). What could still show data past those grants is not done: prompt matching
 (format assistance and entity matching) samples column values with the author's permissions and
 shows them to everyone in the space, so it is never turned on (a space the API creates has it
-off, and ``agentPolicy.canStore: false`` forbids the cache besides); and the space is shared,
-with ``CAN_RUN``, only with the principals that hold ``SELECT`` on one of its tables. A space
-for a product whose ``agentPolicy`` rules out question answering is refused.
+off, and an ``agentPolicy`` that does not allow storing forbids the cache besides); and the
+space is shared, with ``CAN_RUN``, only with the principals that hold ``SELECT`` on one of its
+tables. A space for a product whose ``agentPolicy`` rules out question answering is refused.
 
 Identity, without state. The databricks/databricks provider has no Genie space resource (v1.142.0
 ships only the Private Preview ``databricks_genie_agent``, a typed definition of another shape),
@@ -105,6 +105,7 @@ from typing import (
 from urllib.parse import quote
 
 from ...policy._common import mapping_at
+from ...policy.agent_policy import agent_policy_block, default_said, may_reason, may_store
 from ...providers._sql_safety import validate_ident, validate_sql_expression_allowlist
 from ...util.prose_masking import mask_prose
 from ..base import UnsupportedBindingError
@@ -837,12 +838,14 @@ def _policy_lines(exposure: Mapping[str, Any]) -> List[str]:
     purpose = _text(policy.get("purposeLimitation"))
     if purpose:
         out.append(_sentence(f"Purpose limitation: {purpose}"))
-    if policy.get("canStore") is False:
-        out.append("AI systems may not cache or store this data (agentPolicy canStore: false).")
-    if policy.get("canReason") is False:
+    block = agent_policy_block(exposure)
+    if block is not None and not may_store(block):
+        why = default_said(block, "canStore") or "agentPolicy canStore: false"
+        out.append(f"AI systems may not cache or store this data ({why}).")
+    if block is not None and not may_reason(block):
+        why = default_said(block, "canReason") or "agentPolicy canReason: false"
         out.append(
-            "Answer by direct retrieval, without multi-step reasoning over this data "
-            "(agentPolicy canReason: false)."
+            f"Answer by direct retrieval, without multi-step reasoning over this data ({why})."
         )
     classification = _text((exposure.get("policy") or {}).get("classification"))
     if classification:

@@ -1459,17 +1459,19 @@ def _read_resource_payload(
 ) -> str:
     """Resolve a resource URI to its body. Unknown URIs raise so the
     SDK turns them into a JSON-RPC error. Neither body carries an expose's
-    access policy (:func:`_without_access_policy`) or anything beyond what
-    :func:`_model_facing` shows."""
+    access policy (:func:`_without_access_policy`), the content of a 0.8
+    contract's ``extensions`` or anything beyond what :func:`_model_facing`
+    shows."""
+    from fluid_build._extension_content import expose_without_extensions, without_extensions
+
     if uri.endswith("/contract.yaml"):
-        shown = dict(contract)
+        shown = dict(without_extensions(contract)[0])
         if isinstance(shown.get("exposes"), list):
             shown["exposes"] = [_without_access_policy(item) for item in shown["exposes"]]
         return yaml.safe_dump(_model_facing(_jsonable(shown)), sort_keys=False)
     if uri.endswith("/expose.json"):
-        return json.dumps(
-            _model_facing(_jsonable(_without_access_policy(expose))), indent=2, default=str
-        )
+        served = _without_access_policy(expose_without_extensions(contract, expose))
+        return json.dumps(_model_facing(_jsonable(served)), indent=2, default=str)
     if uri.endswith("/contract-path"):
         # Best-effort — the server may not have a contract_path bound.
         return uri

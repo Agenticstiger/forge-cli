@@ -466,6 +466,11 @@ def _run_serve(args, logger: logging.Logger) -> int:
         sys.stderr.write(mask_printed(columns_unreadable))
         sys.stderr.flush()
         return 2
+    # The gateway shows a model no content of a 0.8 contract's ``extensions``. Said once, here:
+    # what it hands out carries no note.
+    from fluid_build._extension_content import leave_out_extensions
+
+    leave_out_extensions(contract, "The MCP gateway")
     for notice in shared_table_warnings(contract, second_is=lambda each: each is expose):
         sys.stderr.write(mask_printed(f"fluid mcp output-port: warning: {notice}\n"))
         sys.stderr.flush()
@@ -497,29 +502,8 @@ def _run_serve(args, logger: logging.Logger) -> int:
             f"{rot_counters['kept']} retained.\n"
         )
         sys.stderr.flush()
-    # canStore advisory: surface to operators that the gateway
-    # cannot enforce 'do not store' once data crosses the wire.
-    can_store = ((expose.get("policy") or {}).get("agentPolicy") or {}).get("canStore")
-    if can_store is False:
-        sys.stderr.write(
-            "fluid mcp output-port: agentPolicy.canStore=false is advisory — "
-            "the gateway emits a `do-not-store` hint in the describe payload, "
-            "but cannot prevent the receiving model from storing data once it "
-            "crosses the wire. Combine with cloud-IAM ephemeral credentials "
-            "for a real guarantee.\n"
-        )
-        sys.stderr.flush()
-    # Retention warning: same — the contract can declare a retention
-    # window but the gateway is not the data owner; surface so the
-    # operator wires up a separate retention sweeper.
-    retention = ((expose.get("policy") or {}).get("agentPolicy") or {}).get("retentionPolicy") or {}
-    if isinstance(retention, dict) and retention.get("requireDeletion"):
-        sys.stderr.write(
-            "fluid mcp output-port: agentPolicy.retentionPolicy.requireDeletion=true — "
-            "the gateway honours `auditRequired` and `canStore` advisory hints "
-            "but does NOT delete data on the engine side. Pair with a Snowflake "
-            "TASK / BigQuery scheduled query to enforce retention at the source.\n"
-        )
+    for notice in _policy_notices(expose):
+        sys.stderr.write(notice)
         sys.stderr.flush()
     # Self-attestation warning — caller model_id comes from the MCP
     # initialize handshake's clientInfo. A malicious or buggy client
@@ -598,6 +582,53 @@ def _audit_notice(expose: Mapping[str, Any]) -> Optional[str]:
         "writing audit events to ~/.fluid/store/audit/ (set "
         "FLUID_AUDIT_ROOT to redirect to a SIEM-forwarded path).\n"
     )
+
+
+def _policy_notices(expose: Mapping[str, Any]) -> List[str]:
+    """The start-up lines for what the expose's ``agentPolicy`` asks of the model.
+
+    The gateway cannot enforce either once data has left it, so both are said to the operator
+    and sent to the model as hints (``describe``). A block that leaves a word out gets FLUID's
+    default, and the line says so: nobody wrote ``false``.
+    """
+    from fluid_build.policy.agent_policy import (
+        agent_policy_block,
+        default_said,
+        may_store,
+        must_delete,
+    )
+
+    block = agent_policy_block(expose)
+    if block is None:
+        return []
+    notices: List[str] = []
+    if not may_store(block):
+        default = default_said(block, "canStore")
+        said = (
+            f"{default}. This is advisory" if default else "agentPolicy.canStore=false is advisory"
+        )
+        way_out = " Write canStore: true where storing is allowed." if default else ""
+        notices.append(
+            f"fluid mcp output-port: {said}: the describe payload says so "
+            "(agentPolicyHints.canStore), but the gateway cannot prevent the receiving model "
+            "from storing data once it crosses the wire. Combine with cloud-IAM ephemeral "
+            f"credentials for a real guarantee.{way_out}\n"
+        )
+    if must_delete(block):
+        default = default_said(block, "retentionPolicy.requireDeletion")
+        said = default or "agentPolicy.retentionPolicy.requireDeletion=true"
+        way_out = (
+            " Write retentionPolicy.requireDeletion: false where the data may be kept."
+            if default
+            else ""
+        )
+        notices.append(
+            f"fluid mcp output-port: {said}. The describe payload says so "
+            "(agentPolicyHints.requireDeletion), but the gateway does NOT delete data on the "
+            "engine side. Pair with a Snowflake TASK / BigQuery scheduled query to enforce "
+            f"retention at the source.{way_out}\n"
+        )
+    return notices
 
 
 def _consumer_refusal(args: Any, contract: Any, expose_id: str) -> Optional[str]:

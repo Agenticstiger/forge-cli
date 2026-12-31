@@ -21,7 +21,8 @@
 - **What a FLUID 0.8.0 contract says in `extensions` stays out of exports, catalog entries, the
   page of `fluid plan --html` and the copy of the contract beside a Glue or Snowflake table.** A
   warning names what was left out. `plan.json`, the bundle and what `fluid publish` sends to
-  the Command Center hold the contract as written.
+  the Command Center hold the contract as written. The MCP gateway leaves it out of what it
+  hands a model too, and says at start what it left out.
 
 ### Upgrade notes
 

@@ -27,6 +27,9 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional
 
+from fluid_build._extension_content import expose_without_extensions
+from fluid_build.policy.agent_policy import agent_policy_block, agent_policy_hints
+
 from ._expose_utils import _jsonable
 from ._model_view import _model_facing
 from .drivers.base import EngineDriver, UnsupportedBindingError
@@ -69,13 +72,15 @@ def _serialize_query_result(
 def tool_describe(state: "SessionState") -> Dict[str, Any]:
     driver = state.get_driver()
     descriptor = driver.descriptor()
-    return {
+    # What a 0.8 contract says in ``extensions`` is for another tool: a model gets none of it.
+    expose = expose_without_extensions(getattr(state, "contract", None), state.expose)
+    shown = {
         "exposeId": state.expose.get("exposeId"),
         "title": _model_facing(_jsonable(state.expose.get("title"))),
         "kind": state.expose.get("kind"),
         "version": state.expose.get("version"),
-        "contract": _model_facing(_jsonable(state.expose.get("contract") or {})),
-        "semantics": _model_facing(_jsonable(state.expose.get("semantics") or {})),
+        "contract": _model_facing(_jsonable(expose.get("contract") or {})),
+        "semantics": _model_facing(_jsonable(expose.get("semantics") or {})),
         "binding": {
             "platform": descriptor.platform,
             "format": descriptor.format,
@@ -87,6 +92,12 @@ def tool_describe(state: "SessionState") -> Dict[str, Any]:
             _jsonable((state.expose.get("policy") or {}).get("agentPolicy") or {})
         ),
     }
+    # ``agentPolicy`` is the block as written. What it leaves out counts as FLUID says, so the
+    # three answers go beside it, each marked as the contract's or as the default.
+    block = agent_policy_block(state.expose)
+    if block is not None:
+        shown["agentPolicyHints"] = agent_policy_hints(block)
+    return shown
 
 
 def tool_sample(

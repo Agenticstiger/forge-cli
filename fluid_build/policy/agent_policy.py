@@ -28,9 +28,76 @@ Validator additions in v0.7.4:
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from ._common import iter_exposes
+from ._common import iter_exposes, mapping_at
+
+# ── What a block leaves out ─────────────────────────────────────────────────
+#
+# The schema declares ``canStore`` and ``canReason`` with ``"default": false`` and
+# ``retentionPolicy.requireDeletion`` with ``"default": true``. A block that leaves a word out,
+# or writes no boolean for it, gets that careful answer. An expose with no block has nothing to
+# default. Forge enforces none of the three.
+
+#: The answer FLUID gives each word that nobody wrote.
+_DEFAULTS = {"canStore": False, "canReason": False, "retentionPolicy.requireDeletion": True}
+
+
+def agent_policy_block(expose: Mapping[str, Any]) -> Optional[Mapping[str, Any]]:
+    """The ``policy.agentPolicy`` block of ``expose``, or ``None`` where it has none. A block
+    that is no mapping reads as one that says nothing."""
+    policy = expose.get("policy")
+    block = policy.get("agentPolicy") if isinstance(policy, Mapping) else None
+    if block is None:
+        return None
+    return block if isinstance(block, Mapping) else {}
+
+
+def may_store(block: Mapping[str, Any]) -> bool:
+    """Whether AI systems may store or cache the data: only where the block says ``true``."""
+    return block.get("canStore") is True
+
+
+def may_reason(block: Mapping[str, Any]) -> bool:
+    """Whether AI systems may reason over the data in several steps: only where it says ``true``."""
+    return block.get("canReason") is True
+
+
+def must_delete(block: Mapping[str, Any]) -> bool:
+    """Whether the data has to be deleted: unless ``requireDeletion`` says ``false``."""
+    return mapping_at(block, "retentionPolicy").get("requireDeletion") is not False
+
+
+def default_said(block: Mapping[str, Any], word: str) -> Optional[str]:
+    """What a person reads when FLUID's default counts for ``word``: ``canStore``, ``canReason``
+    or ``retentionPolicy.requireDeletion``. ``None`` where the block writes ``true`` or
+    ``false``."""
+    *above, key = word.split(".")
+    value = mapping_at(block, *above).get(key)
+    if isinstance(value, bool):
+        return None
+    missing = (
+        f"agentPolicy does not say {word}"
+        if value is None
+        else f"agentPolicy.{word} is not true or false"
+    )
+    return f"{missing}, so FLUID's default counts: {'yes' if _DEFAULTS[word] else 'no'}"
+
+
+def agent_policy_hints(block: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The three answers for a block, each marked as the contract's or as FLUID's default."""
+    answers = (
+        ("canStore", "canStore", may_store(block)),
+        ("canReason", "canReason", may_reason(block)),
+        ("requireDeletion", "retentionPolicy.requireDeletion", must_delete(block)),
+    )
+    return {
+        name: {
+            "value": value,
+            "source": "contract" if default_said(block, word) is None else "FLUID default",
+        }
+        for name, word, value in answers
+    }
 
 
 @dataclass
@@ -246,25 +313,35 @@ class AgentPolicyValidator:
         self, agent_policy: Dict[str, Any], expose_id: str, violations: List[AgentPolicyViolation]
     ) -> None:
         """Validate retention policy constraints."""
-        can_store = agent_policy.get("canStore", True)
-        retention_policy = agent_policy.get("retentionPolicy", {})
+        retention_policy = mapping_at(agent_policy, "retentionPolicy")
         max_retention_days = retention_policy.get("maxRetentionDays")
-        require_deletion = retention_policy.get("requireDeletion", False)
 
         # Check 1: Storage disabled but retention policy allows storage
-        if not can_store and max_retention_days and max_retention_days > 0:
+        if not may_store(agent_policy) and max_retention_days and max_retention_days > 0:
+            default = default_said(agent_policy, "canStore")
             violations.append(
                 AgentPolicyViolation(
                     severity="warning",
-                    message="canStore=false but retentionPolicy allows data storage",
+                    message=(
+                        f"retentionPolicy allows data storage, but {default}"
+                        if default
+                        else "canStore=false but retentionPolicy allows data storage"
+                    ),
                     expose_id=expose_id,
                     policy_field="canStore/retentionPolicy",
-                    suggestion="Set maxRetentionDays=0 for ephemeral processing when canStore=false",
+                    suggestion=(
+                        "Write canStore: true where storing is allowed, or take the days away "
+                        "(maxRetentionDays)"
+                        if default
+                        else "Set maxRetentionDays=0 for ephemeral processing when canStore=false"
+                    ),
                 )
             )
 
-        # Check 2: Deletion required but no retention limit
-        if require_deletion and (not max_retention_days or max_retention_days == 0):
+        # Check 2: Deletion required but no retention limit. Only where somebody wrote the
+        # word: said of the default, every block without days would get the line.
+        written = retention_policy.get("requireDeletion") is True
+        if written and (not max_retention_days or max_retention_days == 0):
             violations.append(
                 AgentPolicyViolation(
                     severity="info",
@@ -279,19 +356,26 @@ class AgentPolicyValidator:
         self, agent_policy: Dict[str, Any], expose_id: str, violations: List[AgentPolicyViolation]
     ) -> None:
         """Validate reasoning-related constraints."""
-        can_reason = agent_policy.get("canReason", True)
         allowed_cases = agent_policy.get("allowedUseCases", [])
-        agent_policy.get("deniedUseCases", [])
 
         # Check: canReason=false but reasoning in allowed use cases
-        if not can_reason and "reasoning" in allowed_cases:
+        if not may_reason(agent_policy) and "reasoning" in allowed_cases:
+            default = default_said(agent_policy, "canReason")
             violations.append(
                 AgentPolicyViolation(
                     severity="warning",
-                    message="canReason=false but 'reasoning' is in allowedUseCases",
+                    message=(
+                        f"'reasoning' is in allowedUseCases, but {default}"
+                        if default
+                        else "canReason=false but 'reasoning' is in allowedUseCases"
+                    ),
                     expose_id=expose_id,
                     policy_field="canReason",
-                    suggestion="Remove 'reasoning' from allowedUseCases or set canReason=true",
+                    suggestion=(
+                        "Write canReason: true, or remove 'reasoning' from allowedUseCases"
+                        if default
+                        else "Remove 'reasoning' from allowedUseCases or set canReason=true"
+                    ),
                 )
             )
 
