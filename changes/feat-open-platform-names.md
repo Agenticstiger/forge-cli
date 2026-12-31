@@ -11,11 +11,12 @@
   say.** A file on this machine in a format its writer does not write (`orc`, or `json` after
   inline SQL), and a dead letter format other than `ndjson` or `json`.
 - **A build of that preview that names nothing to run is valid.** It may describe what another
-  tool runs, so `fluid validate` only says it in a note, and `plan` and `apply` go on. Forge
-  runs nothing for it, and never an `ingest.py` the contract does not name. Asked to build,
-  with `fluid apply --mode amend-and-build` or `fluid ship`, Forge ends with exit 1 when it ran
-  nothing for such a build, unless the build is one that another tool runs, such as a dbt,
-  Dataform or Glue build on its platform.
+  tool runs, so `fluid validate` only says it in a note. `plan` goes on, and `apply` sets up
+  the platform. On this machine an output that no build writes stops a plain `fluid apply`, as
+  before. Forge runs nothing for such a build, and never an `ingest.py` the contract does not
+  name. Asked to build, with `fluid apply --mode amend-and-build` or `fluid ship`, Forge ends
+  with exit 1 when it ran nothing for such a build, unless the build is one that another tool
+  runs, such as a dbt, Dataform or Glue build on its platform.
 - **What a FLUID 0.8.0 contract says in `extensions` stays out of exports, catalog entries, the
   page of `fluid plan --html` and the copy of the contract beside a Glue or Snowflake table.** A
   warning names what was left out. `plan.json`, the bundle and what `fluid publish` sends to

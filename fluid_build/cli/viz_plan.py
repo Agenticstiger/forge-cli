@@ -7,6 +7,7 @@ import argparse
 import html
 import json
 import logging
+from typing import Any, Mapping
 
 from ._common import CLIError, read_json
 from ._logging import info
@@ -218,6 +219,12 @@ _HTML_TEMPLATE = """<!doctype html>
 </html>"""
 
 
+def _repeats(action: Any, contract: Any) -> bool:
+    """Whether ``action`` holds the plan's whole ``contract`` in its parameters."""
+    params = action.get("params") if isinstance(action, Mapping) else None
+    return isinstance(params, Mapping) and bool(contract) and params.get("contract") == contract
+
+
 def render_plan_html(plan_path: str, out_html: str, logger: logging.Logger) -> None:
     """Render ``plan.json`` as an HTML page with a mermaid.js DAG +
     colour-coded action-mode legend + raw JSON drill-down.
@@ -239,12 +246,30 @@ def render_plan_html(plan_path: str, out_html: str, logger: logging.Logger) -> N
     so child ``<script>`` tags are parsed + executed.
     """
     from fluid_build._extension_content import leave_out_of_actions
+    from fluid_build.util.masked_values import mask_published
 
     data = read_json(plan_path)
+    contract = data.get("contract")
     # The page is made for people, who pass it on. ``plan.json`` keeps the contract as written.
-    actions = leave_out_of_actions(
-        data.get("actions", []), data.get("contract"), "The page of the plan"
-    )
+    # The steps are masked beside the contract, so a password it holds is masked wherever a
+    # step repeats it. A step that repeats the whole contract gets the masked one: masking it
+    # anew for each step took ten times as long.
+    actions = data.get("actions", [])
+    whole = [_repeats(action, contract) for action in actions]
+    slim = [
+        {**action, "params": {**action["params"], "contract": None}} if repeats else action
+        for action, repeats in zip(actions, whole, strict=True)
+    ]
+    masked = mask_published({"contract": contract, "actions": slim})
+    actions = [
+        (
+            {**action, "params": {**action["params"], "contract": masked["contract"]}}
+            if repeats
+            else action
+        )
+        for action, repeats in zip(masked["actions"], whole, strict=True)
+    ]
+    actions = leave_out_of_actions(actions, contract, "The page of the plan")
     mermaid_body = _build_mermaid_graph(actions)
     # JSON-in-HTML escape: ``json.dumps`` does not by default escape
     # HTML-relevant characters — ``</pre>`` / ``</script>`` pass

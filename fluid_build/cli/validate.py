@@ -1389,6 +1389,16 @@ def _run_contract_rules(
             idle.note, event="contract_build_runs_nothing", pointer=idle.pointer
         )
     contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
+    # A type DuckDB has none of, on a local file: the cloud checks below say it for theirs.
+    from fluid_build.providers.local.column_types import local_type_refusals
+
+    _add_findings(
+        validation_result,
+        contract,
+        "contract_governance",
+        local_type_refusals(contract),
+        anchor="exposes",
+    )
 
     # FLUID 0.7.1+ governance validation
     if target_version and target_version >= _self.SchemaVersion.parse("0.7.1"):
