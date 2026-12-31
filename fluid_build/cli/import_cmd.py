@@ -563,21 +563,29 @@ def _write_scanned(contracts: List[Dict[str, Any]], folder: Path, *, force: bool
     Filenames are sanitized to prevent path-traversal from maliciously named source models (e.g.
     a dbt model called ``../../evil``)."""
     from fluid_build.cli import _existing_files
-    from fluid_build.cli.import_workflow._held_version import held_version, kept_line, schema_takes
+    from fluid_build.cli.import_workflow._held_version import (
+        held_version,
+        schema_takes,
+        version_line,
+    )
     from fluid_build.util.own_files import write_text
 
     files = []
-    held: Dict[Path, str] = {}
     for i, contract in enumerate(contracts):
         name = _safe_contract_filename(contract.get("name", f"contract-{i}"), i)
         path = folder / f"{name}.fluid.yaml"
         there = held_version(path)  # the version of the contract that is there stays
         if there is not None and schema_takes({**contract, "fluidVersion": there}):
-            contract["fluidVersion"] = held[path] = there
+            contract["fluidVersion"] = there
         text = yaml.dump(contract, default_flow_style=False, sort_keys=False)
         files.append((path, text))
     planned = _existing_files.look_at(files)
     _existing_files.refuse(planned, force=force, out=None)
+    said = [  # read before the files are replaced
+        version_line(file.path, contract.get("fluidVersion"))
+        for file, contract in zip(planned, contracts, strict=True)
+        if file.state in _existing_files.REPLACEABLE
+    ]
 
     def say(file: _existing_files.Planned) -> None:
         verb = {"new": "✅ Generated"}.get(file.state, _existing_files.done(file.state))
@@ -585,9 +593,8 @@ def _write_scanned(contracts: List[Dict[str, Any]], folder: Path, *, force: bool
             console.print(f"{verb}: [cyan]{file.path.name}[/cyan]")
 
     _existing_files.write(planned, lambda f: write_text(f.path, f.text), say)
-    for file in planned:
-        if file.state in _existing_files.REPLACEABLE and file.path in held:
-            cprint_literal(kept_line(file.path, held[file.path]), soft_wrap=True)
+    for line in filter(None, said):
+        cprint_literal(line, soft_wrap=True)
 
 
 def _run_directory_scan_import(args: Any, logger: logging.Logger) -> int:

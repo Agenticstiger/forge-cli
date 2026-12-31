@@ -27,6 +27,7 @@ import yaml
 from fluid_build._schema_versions import from_08_on, is_known
 from fluid_build.util.safe_yaml import MAX_YAML_BYTES, load_yaml_safe, read_bounded_file
 
+from ._pysource import clean_chars
 from .registry import ImportReport
 
 #: The name the lookup travels under in an importer's ``options``: called with a contract's id and
@@ -36,11 +37,9 @@ OPTION = "held_version"
 _SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
 
 
-def held_version(path: Path) -> Optional[str]:
-    """The ``fluidVersion`` of the contract at ``path``, when a proposal can be made for it.
-
-    ``None`` when nothing is there, when it is no regular file (a link is not followed) or cannot
-    be read as a contract, and for a version this package does not bundle or 0.8 and later."""
+def named_version(path: Path) -> Optional[str]:
+    """The ``fluidVersion`` of the contract at ``path``; ``None`` when nothing is there, when it
+    is no regular file (a link is not followed), cannot be read, or names none."""
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return None
@@ -49,9 +48,16 @@ def held_version(path: Path) -> Optional[str]:
     except (OSError, ValueError, yaml.YAMLError):  # what is there is judged where it is written
         return None
     version = document.get("fluidVersion") if isinstance(document, Mapping) else None
-    if not isinstance(version, str) or not is_known(version) or from_08_on(version):
+    return (version.strip() or None) if isinstance(version, str) else None
+
+
+def held_version(path: Path) -> Optional[str]:
+    """The version of the contract at ``path``, when a proposal can be made for it: one this
+    package bundles, before 0.8."""
+    version = named_version(path)
+    if version is None or not is_known(version) or from_08_on(version):
         return None
-    return version.strip()
+    return version
 
 
 def version_for(
@@ -108,6 +114,29 @@ def built_for_held_version(
             report.notes.extend(trial.notes)
             return contract
     return build(default, report)
+
+
+def version_line(
+    path: Path, written: object, *, recorded: bool = False, proposed: bool = False
+) -> Optional[str]:
+    """What to say when the contract at ``path`` is replaced by one for ``written``: that its
+    version is kept, or why not. ``None`` where it names none. ``recorded``: the source records
+    a version of its own. ``proposed``: nothing is written, and keeping a version is not said."""
+    named = named_version(path)
+    if named is None:
+        return None
+    if named == written:
+        return None if proposed else kept_line(path, named)
+    if not is_known(named):
+        why = "which this release does not know"
+    elif from_08_on(named):
+        why = "which an import does not write yet"
+    elif recorded:
+        why = "but the source records its own version"
+    else:
+        why = "which has no place for part of what the source says"
+    verb = "would be written" if proposed else "written"
+    return f"{path} names {clean_chars(named)[:64]}, {why}: {verb} for {written}."
 
 
 def kept_line(path: object, version: str) -> str:
