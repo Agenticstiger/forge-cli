@@ -86,10 +86,26 @@ def test_a_json_file_lands_its_rows(work: Path, version: str, name: str, text: s
     assert landed()[1] == ROWS
 
 
-@pytest.mark.parametrize("name", ["people.json.gz", "PEOPLE.JSON.GZ"])
-def test_a_compressed_json_file_lands_its_rows(work: Path, name: str) -> None:
-    Path(name).write_bytes(gzip.compress(LIST.encode("utf-8")))
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("people.json.gz", LIST),
+        ("PEOPLE.JSON.GZ", LIST),
+        ("people.ndjson.GZ", LINES),
+        ("people.csv.gz", CSV),
+        ("PEOPLE.CSV.GZ", CSV),
+    ],
+)
+def test_a_compressed_file_lands_its_rows(work: Path, name: str, text: str) -> None:
+    Path(name).write_bytes(gzip.compress(text.encode("utf-8")))
     assert load(people(f"./{name}"), work) == 0, records(work)
+    assert landed()[1] == ROWS
+
+
+def test_a_compression_the_contract_names_wins_over_the_ending(work: Path) -> None:
+    put("PEOPLE.CSV.GZ", CSV)
+    source = people("./PEOPLE.CSV.GZ", reader={"format": "csv", "options": {"compression": "none"}})
+    assert load(source, work) == 0, records(work)
     assert landed()[1] == ROWS
 
 
@@ -492,6 +508,8 @@ def test_dlt_counts_the_rows_it_loaded(
         (LINES, [PEOPLE]),
         (json.dumps(PEOPLE[0]), [[PEOPLE[0]]]),
         (json.dumps(PEOPLE[0], indent=2), [[PEOPLE[0]]]),
+        ("[1, 2]\n[3, 4]\n", [[[1, 2], [3, 4]]]),  # JSON lines, each one a list
+        (LIST + "\n\n", [PEOPLE]),
         ("", []),
     ],
 )

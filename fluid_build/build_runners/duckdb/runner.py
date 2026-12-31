@@ -642,12 +642,15 @@ def _build_select_for_filesystem(uri: str, fmt: str, opts: Dict[str, Any]) -> st
     """
     fmt = (fmt or "csv").lower()
     quoted_uri = quote_ansi_string_literal(uri)
+    codec = _codec_of(uri)
+    # DuckDB 1.5 knows the ending in small letters only, 2.0 in any.
+    named = {"compression": codec} if codec and not uri.endswith(tuple(_CODEC_BY_EXTENSION)) else {}
     if fmt == "csv":
-        return f"SELECT * FROM read_csv_auto({quoted_uri}{_csv_options_clause(opts)})"
+        return f"SELECT * FROM read_csv_auto({quoted_uri}{_csv_options_clause({**named, **opts})})"
     if fmt == "parquet":
         return f"SELECT * FROM read_parquet({quoted_uri})"
     if fmt in ("json", "ndjson"):
-        return f"SELECT * FROM read_json_auto({quoted_uri})"
+        return f"SELECT * FROM read_json_auto({quoted_uri}{_csv_options_clause(named)})"
     raise ValueError(f"unsupported reader.format for filesystem: {fmt}")
 
 

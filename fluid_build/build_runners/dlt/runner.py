@@ -91,8 +91,8 @@ LOG = logging.getLogger("fluid.acquire.dlt")
 
 def _read_json(items: Any, chunksize: int = 500) -> Iterator[Any]:
     """The rows of JSON files. dlt's ``read_jsonl`` reads lines: it takes a list for one row, and
-    fails on a document over several lines. So a list is read whole and its items are the rows,
-    and so is an object over several lines, one row. Every other file is read line by line, as
+    fails on a document over several lines. So a file that is one document is read whole: the
+    items of a list are the rows, an object is one row. Every other file is read line by line, as
     ``read_jsonl`` does."""
     from dlt.common import json
 
@@ -101,13 +101,14 @@ def _read_json(items: Any, chunksize: int = 500) -> Iterator[Any]:
         with item.open() as f:
             first = next((line for line in f if line.strip()), b"")
             first = first.removeprefix(b"\xef\xbb\xbf").lstrip()
-            if first.startswith(b"["):
-                rows = json.loadb(first + f.read())
-            elif first.startswith(b"{"):
+            if first.startswith((b"[", b"{")):
                 try:
-                    json.loadb(first)
-                except ValueError:  # the object goes on after its first line
-                    rows = [json.loadb(first + f.read())]
+                    rows = json.loadb(first)
+                    if isinstance(rows, dict) or any(line.strip() for line in f):
+                        rows = None  # its first line is a document of its own: JSON lines
+                except ValueError:  # the document goes on after its first line
+                    rows = json.loadb(first + f.read())
+                    rows = [rows] if isinstance(rows, dict) else rows
         if rows is not None:
             for start in range(0, len(rows), chunksize):
                 yield rows[start : start + chunksize]
