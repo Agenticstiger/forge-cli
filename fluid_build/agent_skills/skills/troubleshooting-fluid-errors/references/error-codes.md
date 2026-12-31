@@ -253,6 +253,7 @@ Docs pages are relative to https://agenticstiger.github.io/forge_docs/
 | `ERR_CONTRACT_PRODUCT_TYPE_INCONSISTENT` | Make metadata.productType and metadata.layer agree: SDP with Bronze, ADP with Silver, CDP with Gold (or set only one of them). | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_ID` | Give each output port its own contract id: change or delete the exposes[].contract.id the message names. | cli/validate.html |
 | `ERR_CONTRACT_SQL_STAGE_ORDER` | Declare each stage after the stages its dependsOn names, so the numbered SQL files run in order. | cli/validate.html |
+| `ERR_CONTRACT_BUILD_DEPENDENCIES` | Name a build of this contract in each dependencies[].buildId, and remove one entry of a cycle. | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_BUILD_ID` | Give each build its own id: rename the later build the message names (the id names the build's run state, its result table and its schedule task). | cli/validate.html |
 | `ERR_CONTRACT_CONNECTOR_NAME_CLASH` | Leave the build whose connector runs as it is (the one that ran last), and set connector_name, and for Debezium server_name too, on the other build. Two builds that read one replication slot: give one of them another source.connection.slot_name. | cli/validate.html |
 | `ERR_CONTRACT_DUPLICATE_EXPOSE_ID` | Give each expose its own exposeId: rename the later expose the message names (the id names the expose's plan action and its output). | cli/validate.html |

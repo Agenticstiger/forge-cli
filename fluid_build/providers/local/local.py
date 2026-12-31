@@ -239,6 +239,53 @@ def _s3_bucket_regions(specs: Iterable[Any]) -> Dict[str, Optional[str]]:
     return buckets
 
 
+def _env_values(action: Any) -> Dict[str, str]:
+    """``{variable: value}`` for the variables the SQL of ``action`` names. A planned action holds
+    its SQL as written; the build runner names them (``env_names``) beside the SQL it filled in."""
+    from fluid_build.util.env_templates import placeholder_names
+
+    if not isinstance(action, dict):
+        return {}
+    names = placeholder_names(action.get("sql")) or action.get("env_names") or []
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
+
+
+def _with_placeholders(text: str, values: Dict[str, str]) -> str:
+    """``text`` with each of ``values`` written back as ``{{ env.NAME }}``, in any case, as DuckDB
+    lowers a name. One of one or two characters only where it stands alone."""
+    if not values:
+        return text
+    names = {value.lower(): name for name, value in values.items()}
+    found = "|".join(
+        re.escape(value) if len(value) > 2 else rf"(?<!\w){re.escape(value)}(?!\w)"
+        for value in sorted(values.values(), key=len, reverse=True)
+    )
+    return re.sub(
+        found,
+        lambda m: f"{{{{ env.{names.get(m[0].lower(), 'NAME')} }}}}",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+
+def _quoting_placeholders(run: Any, values: Dict[str, str]) -> Any:
+    """``run``, whose DuckDB errors quote ``{{ env.NAME }}`` and not one of ``values``. DuckDB
+    also quotes the statement, cut short (``LINE 1: ...``) and so maybe within a value: those
+    lines go."""
+    if not values:
+        return run
+    import duckdb
+
+    def asked() -> Any:
+        try:
+            return run()
+        except duckdb.Error as exc:
+            text = re.sub(r"(?m)^\s*(LINE \d+:.*|\^)$\n?", "", str(exc)).rstrip()
+            raise type(exc)(_with_placeholders(text, values)) from None
+
+    return asked
+
+
 def _guess_table_name_from_path(p: Path) -> str:
     stem = re.sub(r"[^A-Za-z0-9_]+", "_", p.stem)
     return stem or "t"
@@ -668,6 +715,9 @@ class LocalProvider(BaseProvider):
                 extras={"errors": list(problems)},
             )
 
+        contract = self._masking_contract(plan, kwargs)
+        needs, build_of = self._build_waits(norm_actions, contract)
+
         # ---- create-only: refuse an existing target before anything is written ----
         self._refuse_existing_files(norm_actions)
 
@@ -676,7 +726,7 @@ class LocalProvider(BaseProvider):
 
         # ---- A masked expose of a SQL build: refuse what cannot be checked, and mark the
         # files whose values are checked before they are put in place ----
-        self._prepare_masking(norm_actions, self._masking_contract(plan, kwargs))
+        self._prepare_masking(norm_actions, contract)
 
         # ---- Execute ----
         # A session-scoped DB file, so tables persist across actions. Created only
@@ -690,7 +740,14 @@ class LocalProvider(BaseProvider):
             error_count = 0
             failed_builds: set = set()  # builds whose stage failed: their later stages do not run
             self._written_files: set = set()  # what this run wrote: all a publish may read
+            unsuccessful: set[str] = set()  # builds that failed or were not run
+            not_made: set[str] = set()  # the tables of the builds that were not run
             for idx, action in enumerate(norm_actions):
+                of_build = build_of.get(idx)
+                skipped = self._skip_waiting(idx, action, of_build, needs, unsuccessful, not_made)
+                if skipped is not None:
+                    results.append(skipped)
+                    continue
                 build_key = self._stage_build(action)
                 if build_key is not None and build_key in failed_builds:
                     self._log_warn(
@@ -717,16 +774,22 @@ class LocalProvider(BaseProvider):
                     if isinstance(e, LocalPlanError) and e.code == "local_masking_unapplied":
                         raise  # a masked column without its shape: nothing more is written
                     error_count += 1
+                    if of_build is not None:
+                        unsuccessful.add(of_build)
                     if build_key is not None:
                         failed_builds.add(build_key)
                     # The error text can carry a value the SQL was templated with
                     # (``CAST('{{ env.X }}' AS INTEGER)`` echoes X's value), and the
                     # result is printed by the build runner and appended to
                     # ``runtime/out/local_apply_log.jsonl``: both get it redacted.
+                    logged, values = action, _env_values(action)
                     error_text = redact_secret_text(user_error_text(e))
+                    error_text = _with_placeholders(error_text, values)
+                    if values:
+                        logged = {**action, "sql": _with_placeholders(action["sql"], values)}
                     self._log_error(
                         "local_apply_action_error",
-                        {"i": idx, "error": error_text, "action": redact_value(action)},
+                        {"i": idx, "error": error_text, "action": redact_value(logged)},
                     )
                     results.append({"i": idx, "status": "error", "error": error_text})
 
@@ -736,7 +799,7 @@ class LocalProvider(BaseProvider):
             # A skipped action (a no-op, an op this provider does not run) did not apply:
             # counting it made a 4-action plan report "Actions Applied 5". Each result
             # carries ``skipped``, so the CLI shows the two counts apart.
-            skipped_count = sum(1 for r in results if r.get("status") == "ok" and r.get("skipped"))
+            skipped_count = sum(1 for r in results if r.get("skipped"))
             summary = ApplyResult(
                 provider="local",
                 applied=len(norm_actions) - error_count - skipped_count,
@@ -1428,6 +1491,79 @@ class LocalProvider(BaseProvider):
         finally:
             con.close()
 
+    # ------------- builds[].dependencies and {{ env.NAME }} ------------- #
+
+    def _skip_waiting(
+        self,
+        idx: int,
+        action: Any,
+        of_build: Optional[str],
+        needs: Dict[str, Tuple[str, ...]],
+        unsuccessful: set[str],
+        not_made: set[str],
+    ) -> Optional[Dict[str, Any]]:
+        """The result of an action that is not run: the SQL of a build that waits for one that
+        did not succeed, or the file of a table such a build would have made. ``None`` for any
+        other action. Adds to ``unsuccessful`` and ``not_made``."""
+        payload = action.get("payload") if isinstance(action, dict) else None
+        payload = payload if isinstance(payload, dict) else {}
+        waits_for = next((u for u in needs.get(of_build or "", ()) if u in unsuccessful), None)
+        if waits_for is not None:
+            if of_build not in unsuccessful:
+                cprint(
+                    f"⏭️  Build '{of_build}' skipped: it waits for build "
+                    f"'{waits_for}', which did not succeed.",
+                    markup=False,
+                )
+            unsuccessful.add(str(of_build))
+            not_made.add(str(payload.get("output_table")))
+        elif self._op_name(action) != "materialize" or payload.get("source_table") not in not_made:
+            return None
+        return {
+            "i": idx,
+            "status": "skipped",
+            "skipped": True,
+            "reason": "dependency_not_successful",
+            **({"build": of_build, "waits_for": waits_for} if of_build else {}),
+        }
+
+    def _build_waits(
+        self, actions: List[Any], contract: Any
+    ) -> Tuple[Dict[str, Tuple[str, ...]], Dict[int, str]]:
+        """``(needs, build_of)``: the builds each build waits for to succeed, and the build of
+        each planned SQL action by position. Both empty unless the actions are the planner's.
+        """
+        planned = [
+            (idx, action)
+            for idx, action in enumerate(actions)
+            if isinstance(action, dict) and self._op_name(action) == "execute_sql"
+        ]
+        builds = contract.get("builds") if isinstance(contract, dict) else None
+        if not planned or not isinstance(builds, list):
+            return {}, {}
+        from fluid_build.util.build_dependencies import build_graph
+
+        from .planner import _result_table
+
+        graph = build_graph(builds)
+        if graph.warning:
+            cprint(f"⚠️  {graph.warning}", markup=False)
+        needs = {str(builds[p].get("id")): ids for p, ids in graph.needs.items() if ids}
+        if not needs:
+            return {}, {}
+        tables = {
+            str(b.get("output_table") or _result_table(b.get("id"))): str(b.get("id"))
+            for b in builds
+            if isinstance(b, dict) and b.get("id")
+        }
+        build_of: Dict[int, str] = {}
+        for idx, action in planned:
+            payload = action.get("payload") or {}
+            found = payload.get("build") or tables.get(str(payload.get("output_table")))
+            if found:
+                build_of[idx] = str(found)
+        return needs, build_of
+
     # ----------------------- SQL (DuckDB) execution --------------------- #
 
     def _run_sql_action(self, idx: int, action: Dict[str, Any]) -> Dict[str, Any]:
@@ -1440,6 +1576,16 @@ class LocalProvider(BaseProvider):
 
         _mkdir("runtime/out")
 
+        # A planned action keeps ``{{ env.NAME }}`` as written, in the plan and in the logs
+        # of this run; only the statement DuckDB gets has the value. The build runner's
+        # actions arrive filled in.
+        self._sql_values = _env_values(action)
+        shown_sql = _with_placeholders(sql, self._sql_values)
+        if self._op_name(action) == "execute_sql" and "{{" in sql:
+            from fluid_build.build_runners.base import _resolve_for_sql
+
+            sql = _resolve_for_sql(sql)
+
         inputs = action.get("inputs") or action.get("tables") or []
         outputs = action.get("outputs") or action.get("out") or []
         if isinstance(outputs, (str, Path)):
@@ -1450,9 +1596,18 @@ class LocalProvider(BaseProvider):
         # Closed on every path, a failure included (see _run_load_data_action):
         # otherwise one failing SQL action fails every later action of the run.
         try:
-            return self._run_sql_on(con, idx, action, sql, inputs, outputs, start_time)
+            return self._run_sql_on(
+                con, idx, action, sql, inputs, outputs, start_time, shown_sql=shown_sql
+            )
         finally:
             con.close()
+            self._sql_values = {}
+
+    def _retried(self, run: Any, max_attempts: int = 3) -> Any:
+        """``with_retry`` of a step of the SQL action that runs: what DuckDB says of it quotes
+        ``{{ env.NAME }}`` and not the value."""
+        run = _quoting_placeholders(run, getattr(self, "_sql_values", {}))
+        return with_retry(run, logger=self.logger, max_attempts=max_attempts)
 
     def _run_sql_on(
         self,
@@ -1463,12 +1618,14 @@ class LocalProvider(BaseProvider):
         inputs: List[Any],
         outputs: List[Any],
         start_time: float,
+        *,
+        shown_sql: Optional[str] = None,
     ) -> Dict[str, Any]:
         """The body of :meth:`_run_sql_action`, on a connection it closes."""
         reg_info = self._register_inputs(con, inputs)
 
         # Log with redacted SQL (in case it contains sensitive data)
-        redacted_sql = redact_sql(sql)
+        redacted_sql = redact_sql(shown_sql or sql)
         self._log_info(
             "local_sql_begin",
             {
@@ -1487,7 +1644,7 @@ class LocalProvider(BaseProvider):
                 return query_relation(con, sql)
 
             attempts = 3 if is_one_statement(con, sql) else 1
-            rel = with_retry(_execute_sql, logger=self.logger, max_attempts=attempts)
+            rel = self._retried(_execute_sql, max_attempts=attempts)
 
         except Exception as e:
             self._log_error(
@@ -1534,7 +1691,7 @@ class LocalProvider(BaseProvider):
             def _write_preview():
                 rel.limit(50).write_csv(str(p))
 
-            with_retry(_write_preview, logger=self.logger, max_attempts=3)
+            self._retried(_write_preview)
             written.append(str(p))
 
         rowcount = None
@@ -1573,7 +1730,7 @@ class LocalProvider(BaseProvider):
             with relation_view(con, rel, "__fluid_output_table") as view:
                 con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM {view}")
 
-        with_retry(_build, logger=self.logger, max_attempts=3)
+        self._retried(_build)
         hidden_by = con.execute(
             "SELECT table_type FROM information_schema.tables "
             "WHERE table_catalog = 'temp' AND lower(table_name) = lower(?)",
@@ -1698,7 +1855,7 @@ class LocalProvider(BaseProvider):
             def _copy_with_retry():
                 self._copy_relation_to_uri(con, rel, uri, remote_fmt)
 
-            with_retry(_copy_with_retry, logger=self.logger, max_attempts=3)
+            self._retried(_copy_with_retry)
             return uri
         p, fmt = self._normalize_output(out_spec)
         masked = self._masked_expose_for(p)
@@ -1710,7 +1867,7 @@ class LocalProvider(BaseProvider):
         def _write_with_retry():
             self._write_relation(rel, p, fmt)
 
-        with_retry(_write_with_retry, logger=self.logger, max_attempts=3)
+        self._retried(_write_with_retry)
         return str(p)
 
     @staticmethod

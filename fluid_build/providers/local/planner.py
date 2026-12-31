@@ -56,6 +56,7 @@ from fluid_build.util.binding_paths import (
     asks_local_provider_for_iceberg,
     local_iceberg_why_and_fix,
 )
+from fluid_build.util.build_dependencies import build_graph
 from fluid_build.util.contract import (
     BuildOutputsError,
     build_output_exposes,
@@ -523,7 +524,10 @@ def plan_actions(
     explicit_ids: Set[str] = set()  # exposes a build names in its own builds[].outputs
     stage_tables: Set[str] = set()  # tables of stages: never an expose's table by name alone
 
-    for build_idx, build in enumerate(builds):
+    # A build runs after the builds it waits for (``builds[].dependencies``); beside that
+    # the order of the contract stays.
+    for build_idx in build_graph(builds).order:
+        build = builds[build_idx]
         if not build:
             continue
 

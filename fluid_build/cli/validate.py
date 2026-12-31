@@ -1523,6 +1523,7 @@ def _run_contract_rules(
         _check_table_pools(validation_result, contract)
         # SQL stages declared before a stage they depend on: the numbered scripts run wrong.
         _check_sql_stage_order(validation_result, contract)
+        _check_build_dependencies(validation_result, contract)
         # A hand-declared orchestration.tasks entry the named scheduler refuses to render
         # (``fluid generate schedule`` stops on it): a warning here, before the DAG is made.
         _check_orchestration_tasks(validation_result, contract)
@@ -3749,6 +3750,23 @@ def _check_sql_stage_order(
         )
     _add_findings(
         validation_result, contract, "contract_sql_stage_order", notes=notes, anchor="builds"
+    )
+
+
+def _check_build_dependencies(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """Note each ``builds[].dependencies`` entry a run passes over. The exit code stays."""
+    from fluid_build.util.build_dependencies import build_graph
+
+    builds = contract.get("builds")
+    graph = build_graph(builds if isinstance(builds, list) else [])
+    _add_findings(
+        validation_result,
+        contract,
+        "contract_build_dependencies",
+        notes=[graph.warning] if graph.warning else [],
+        anchor="builds",
     )
 
 
