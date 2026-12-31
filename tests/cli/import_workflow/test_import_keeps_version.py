@@ -514,3 +514,126 @@ def test_an_odcs_document_that_records_its_version_wins_over_the_file(
     assert code == 0, said
     assert _written()["fluidVersion"] == "0.7.6"
     assert "Kept fluidVersion" not in said and "no place for" not in said
+
+
+# ── a version that is not kept is said, once ─────────────────────────────────
+
+_NOT_WRITTEN = {
+    "0.8.0-preview.1": "which an import does not write yet",
+    "9.9.9": "which this release does not know",
+}
+
+
+def _renamed(path: Path, version: str) -> None:
+    """Name ``version`` in the contract at ``path``, which an import wrote."""
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    document["fluidVersion"] = version
+    path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+
+
+@pytest.mark.parametrize("held", _NOT_WRITTEN)
+@pytest.mark.parametrize("tool", _TOOLS)
+def test_an_import_over_a_version_it_does_not_write_says_so_once(
+    tool: str,
+    held: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture,
+) -> None:
+    argv = _prepare(tool, tmp_path, monkeypatch)
+    _default(monkeypatch, "0.7.7")
+    _fluid(capfd, *argv)
+    _renamed(Path("out.fluid.yaml"), held)
+
+    refused, said = _fluid(capfd, *argv)
+    assert refused != 0 and "written for" not in said
+    _code, said = _fluid(capfd, *argv, "--force")
+
+    line = f"out.fluid.yaml names {held}, {_NOT_WRITTEN[held]}: written for 0.7.7."
+    assert said.count(line) == 1 and said.count("written for") == 1, said
+    assert "Kept fluidVersion" not in said and _written()["fluidVersion"] == "0.7.7"
+
+
+@pytest.mark.parametrize("held", _NOT_WRITTEN)
+def test_an_import_from_code_says_it_for_each_contract_and_shows_it_as_a_proposal(
+    held: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    _code(tmp_path)
+    _default(monkeypatch, "0.7.7")
+    assert _fluid(capfd, *_from_code("pyspark"))[0] == 0
+    for path in Path("contracts").glob("*.yaml"):
+        _renamed(path, held)
+
+    _code_, said = _fluid(capfd, *_from_code("pyspark", "--check"))
+    assert "written for" not in said
+    _code_, said = _fluid(capfd, *_from_code("pyspark", "--dry-run"))
+    assert said.count(f"{_NOT_WRITTEN[held]}: would be written for 0.7.7.") == 2, said
+    code, said = _fluid(capfd, *_from_code("pyspark", "--force"))
+
+    assert code == 0 and said.count(f"{_NOT_WRITTEN[held]}: written for 0.7.7.") == 2, said
+    assert "would be written for" not in said
+
+
+def test_the_directory_scan_says_a_version_it_does_not_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    (tmp_path / "loans.sql").write_text("select 1 as id\n", encoding="utf-8")
+    _default(monkeypatch, "0.7.7")
+    assert _fluid(capfd, "import", "--yes")[0] == 0
+    (written,) = sorted(tmp_path.glob("*.fluid.yaml"))
+    _renamed(written, "0.8.0-preview.1")
+
+    code, said = _fluid(capfd, "import", "--yes", "--force")
+
+    assert code == 0, said
+    assert said.count("which an import does not write yet: written for 0.7.7.") == 1, said
+
+
+def test_an_import_says_why_a_known_version_is_not_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    argv = _dbt(tmp_path, percentile=True)
+    _default(monkeypatch, "0.7.5")
+    _fluid(capfd, *argv)
+    _default(monkeypatch, "0.7.7")
+
+    _code_, said = _fluid(capfd, *argv, "--force")
+
+    line = "names 0.7.5, which has no place for part of what the source says: written for 0.7.7."
+    assert said.count(line) == 1, said
+
+
+def test_an_odcs_document_that_records_another_version_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    _default(monkeypatch, "0.7.6")
+    argv = _odcs_with_a_column_rule(tmp_path, "0.7.6")
+    assert _fluid(capfd, *argv, "--force")[0] == 0
+    authored = _written()
+    del authored["extensions"]
+    Path("out.fluid.yaml").write_text(yaml.safe_dump(authored, sort_keys=False), "utf-8")
+    export = ["generate", "standard", "out.fluid.yaml", "--format", "odcs", "--out", "back.yaml"]
+    assert main(export) == 0
+    _renamed(Path("out.fluid.yaml"), "0.7.5")
+
+    argv = ["odcs", "import", "back.yaml", "--output", "out.fluid.yaml", "--force"]
+    code, said = _fluid(capfd, *argv)
+
+    assert code == 0, said
+    line = "out.fluid.yaml names 0.7.5, but the source records its own version: written for 0.7.6."
+    assert said.count(line) == 1, said
+
+
+@pytest.mark.parametrize("there", [None, "id: loans\n", "- a list\n", "fluidVersion: [1]\n"])
+def test_a_file_that_names_no_version_says_nothing(
+    there: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture
+) -> None:
+    argv = _singer(tmp_path)
+    _default(monkeypatch, "0.7.7")
+    if there is not None:
+        Path("out.fluid.yaml").write_text(there, encoding="utf-8")
+
+    code, said = _fluid(capfd, *argv, "--force")
+
+    assert code == 0, said
+    assert "written for" not in said and "Kept fluidVersion" not in said

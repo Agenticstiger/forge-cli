@@ -196,7 +196,7 @@ def _schema_error_text(error: Any) -> str:
     return f"fails {error.validator}: {error.validator_value!r} (value not shown)"
 
 
-#: Fields of the 0.7.7 preview, by the object that holds them (the last named key of its
+#: Fields new in 0.7.7, by the object that holds them (the last named key of its
 #: path: a column's path ends in its index in ``schema``) and a key its path must contain:
 #: an older schema's message would only say the field was unexpected.
 _PREVIEW_FIELDS = {
@@ -205,8 +205,8 @@ _PREVIEW_FIELDS = {
         "dimensions",
         "the validity window of a slowly changing dimension",
     ),
-    # The AWS streaming container kinds (packaging.containers); every other field the
-    # preview adds for AWS streaming sits under a 0.7.7-only object (stream, mapping) or
+    # The AWS streaming container kinds (packaging.containers); every other field
+    # 0.7.7 adds for AWS streaming sits under a 0.7.7-only object (stream, mapping) or
     # under the free-form properties.parameters, so an older schema never names it.
     **{
         ("containers", kind): ("packaging", f"the {what} container kind")
@@ -235,7 +235,7 @@ _PREVIEW_FIELDS = {
     ("consumers", "clearance"): ("consumers", "the classification a consumer is cleared to read"),
 }
 
-#: Top-level fields of the 0.7.7 preview: the object that holds them is the contract itself.
+#: Top-level fields new in 0.7.7: the object that holds them is the contract itself.
 _PREVIEW_ROOT_FIELDS = {
     "privacy": "the owner's privacy rules for releases",
     "version": "the contract's own version",
@@ -243,7 +243,7 @@ _PREVIEW_ROOT_FIELDS = {
 
 
 def _preview_field_hint(error: Any, path: List[Any]) -> Optional[str]:
-    """What to do about a 0.7.7 preview field on a contract of an older version, or ``None``.
+    """What to do about a field new in 0.7.7 on a contract of an older version, or ``None``.
 
     Only when every key the object does not take is such a field: a typo next to one
     keeps jsonschema's message, which names every unexpected key.

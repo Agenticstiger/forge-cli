@@ -1,7 +1,7 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The references of a contract's ``privacy`` block (schema 0.7.7 preview) that a schema cannot check.
+"""The references of a contract's ``privacy`` block (schema 0.7.7) that a schema cannot check.
 
 The block holds the owner's rules for a release of the product's records: the privacy unit
 (``unit``), the most total privacy loss a release may state (``maxRho``), whether a release

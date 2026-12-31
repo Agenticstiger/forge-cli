@@ -1266,7 +1266,8 @@ class ContractValidator:
             else:
                 passed, actual = True, "all contract columns match"
                 message = "Schema conforms to the contract"
-            skipped = engine.rule_not_checked(rule, columns) if passed else None
+            version = (getattr(self, "contract", None) or {}).get("fluidVersion")
+            skipped = engine.rule_not_checked(rule, columns, version) if passed else None
             if skipped is not None:
                 passed, message = False, engine.not_checked_message(rule_id, *skipped)
             message += from_cache

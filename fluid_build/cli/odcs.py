@@ -218,11 +218,12 @@ def import_command(odcs_file: str, output: Optional[str], format: str, force: bo
             odcs_path = Path(odcs_file)
             output = odcs_path.stem + f"-fluid.{format}"
 
-        held, note, fluid_contract = _imported(provider, odcs_file, output)
+        note, fluid_contract = _imported(provider, odcs_file, output)
 
         # Write FLUID contract
         text = _contract_text(fluid_contract, format)
-        _write_import(output, text, force=force, held=held, note=note)
+        written = fluid_contract.get("fluidVersion")
+        _write_import(output, text, force=force, written=written, note=note)
 
         click.echo(f"✓ Successfully imported to {output}")
 
@@ -457,14 +458,11 @@ def _run_odcs_export(args):
     return 0
 
 
-def _imported(
-    provider: Any, odcs_file: str, output: str
-) -> Tuple[Optional[str], Optional[str], Dict[str, Any]]:
-    """The contract imported from ``odcs_file``; the version it kept of the one at ``output``
-    (``None``: it kept none); and, when a version held there was not kept, the line that says why.
-
-    The version is kept only when the document says as much in it as in the version the import
-    writes by itself. A version the document records stands before both."""
+def _imported(provider: Any, odcs_file: str, output: str) -> Tuple[Optional[str], Dict[str, Any]]:
+    """The contract imported from ``odcs_file``, for the version of the one at ``output`` when
+    the document says as much in it as in the version the import writes by itself; a version the
+    document records stands before both. With it, the line that says what had no place in the
+    version held there, when that is why it was not kept."""
     from fluid_build.cli.import_workflow._held_version import (
         held_version,
         not_kept_line,
@@ -474,15 +472,15 @@ def _imported(
     held = held_version(Path(output))
     contract = provider.import_contract(odcs_file)
     if held is None or held == contract.get("fluidVersion"):
-        return held, None, contract
+        return None, contract
     written = contract["fluidVersion"]
     aside = provider.import_contract(odcs_file, fallback_version=held)
     if aside == contract:  # the document records its version
-        return None, None, contract
+        return None, contract
     lost = _lost(contract, aside)
     if aside["fluidVersion"] == held and not lost and schema_takes(aside):
-        return held, None, aside
-    return None, not_kept_line(output, held, lost, written), contract
+        return None, aside
+    return not_kept_line(output, held, lost, written), contract
 
 
 def _lost(written: Mapping[str, Any], kept: Mapping[str, Any]) -> List[str]:
@@ -517,12 +515,14 @@ def _lost(written: Mapping[str, Any], kept: Mapping[str, Any]) -> List[str]:
 
 
 def _write_import(
-    output: str, text: str, *, force: bool, held: Optional[str] = None, note: Optional[str] = None
+    output: str, text: str, *, force: bool, written: Any = None, note: Optional[str] = None
 ) -> None:
     """Write the imported contract, over no file that holds something else."""
     from fluid_build.cli._existing_files import REPLACEABLE, write_one
-    from fluid_build.cli.import_workflow._held_version import kept_line
+    from fluid_build.cli.import_workflow._held_version import version_line
 
+    # read before the file is replaced
+    said = note or (version_line(Path(output), written, recorded=True) if written else None)
     state = write_one(
         Path(output),
         text,
@@ -531,10 +531,8 @@ def _write_import(
         out="--output",
         doc=_DOC,
     )
-    if held is not None and state in REPLACEABLE:
-        click.echo(kept_line(output, held))
-    if note is not None:
-        click.echo(note)
+    if said and state in REPLACEABLE:
+        click.echo(said)
 
 
 def _run_odcs_import(args):
@@ -554,7 +552,7 @@ def _run_odcs_import(args):
         args.output = odcs_path.stem + f"-fluid.{args.format}"
 
     try:
-        held, note, fluid_contract = _imported(provider, args.odcs_file, args.output)
+        note, fluid_contract = _imported(provider, args.odcs_file, args.output)
     except (UnsafeYamlError, yaml.YAMLError) as exc:
         console_error(f"Error importing: {exc}")
         return 1
@@ -564,7 +562,7 @@ def _run_odcs_import(args):
         args.output,
         _contract_text(fluid_contract, args.format),
         force=bool(getattr(args, "force", False)),
-        held=held,
+        written=fluid_contract.get("fluidVersion"),
         note=note,
     )
 

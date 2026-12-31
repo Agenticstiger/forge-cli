@@ -50,7 +50,9 @@ BUNDLED_VERSIONS: List[str] = bundled_versions()
 # down: packaging modes, engine flink, the continuous trigger,
 # identity-keyed overlay merges, column masking and row filters, and the
 # exporter fields. 0.7.7 opened as the next preview, identical at open.)
-PREVIEW_VERSIONS: FrozenSet[str] = frozenset({"0.7.7"})
+# (0.7.7 was promoted to stable with the first preview of 0.8.0, whose name
+# says that it is one, so no entry is left here.)
+PREVIEW_VERSIONS: FrozenSet[str] = frozenset()
 
 
 def newest_stable(bundled: Sequence[str], preview: Collection[str]) -> str:

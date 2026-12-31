@@ -158,6 +158,33 @@ def unsaid(allowed: Allowed, name: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _no_column(selector: str, columns: List[Mapping[str, Any]]) -> Optional[Tuple[str, str]]:
+    """``(reason, fix)`` when a part of ``selector`` is no column of ``columns``, by its name in
+    any case; ``None`` otherwise, for ``*``, and without columns, when nothing is known."""
+    declared = [str(column.get("name", "")) for column in columns]
+    if not declared or selector == "*":
+        return None
+    known = {name.lower() for name in declared}
+    in_names = set("_$").union(*declared)  # what a name may hold beside letters and digits
+    for part in (part.strip() for part in selector.split(",")):
+        if not part or part.lower() in known:
+            continue
+        if all(char.isalnum() or char in in_names for char in part):
+            return (
+                f"names the column {part!r}, which the output does not have",
+                "Name a column of contract.schema",
+            )
+        # A call with a comma in it was split: name the selector as written.
+        written = part if part.count("(") == part.count(")") else selector
+        return (
+            f"names {written!r}, which is no column but an expression, and forge-cli does not "
+            "read expressions there",
+            "Name the column alone, and write a condition over rows as an expression in "
+            "contract.quality[]",
+        )
+    return None
+
+
 def reading_of(rule: Any, columns: Any, fluid_version: Any) -> Optional[Reading]:
     """``rule`` of an expose whose ``contract.schema`` is ``columns``, read as FLUID 0.8.0
     defines it; ``None`` for a contract before 0.8.0, which every reader reads as it did.
@@ -171,6 +198,9 @@ def reading_of(rule: Any, columns: Any, fluid_version: Any) -> Optional[Reading]
     columns = [c for c in columns or [] if isinstance(c, Mapping)]
     selector = rule.get("selector")
     selector = selector.strip() if isinstance(selector, str) else ""
+    wrong = _no_column(selector, columns)
+    if wrong:
+        return _cannot(*wrong)
     if kind in _SHARE_TYPES:
         return _share_reading(rule, kind, selector, columns)
     if kind == "accuracy":

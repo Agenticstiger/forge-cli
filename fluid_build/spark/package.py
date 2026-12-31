@@ -3,7 +3,7 @@
 
 """A Spark build that runs the team's own prebuilt PySpark package, by its sha256 digest.
 
-``builds[].properties.package`` (0.7.7 preview) names a ``.whl`` or ``.zip`` the team
+``builds[].properties.package`` (schema 0.7.7) names a ``.whl`` or ``.zip`` the team
 published, its sha256 and the function to call. forge's runner owns everything around
 that function, so the package computes rows and never writes:
 

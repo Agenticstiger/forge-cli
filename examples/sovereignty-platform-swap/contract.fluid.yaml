@@ -10,7 +10,6 @@ metadata:
   productType: ADP
   owner:
     team: customer-platform
-
 exposes:
   - exposeId: customer_events
     kind: table

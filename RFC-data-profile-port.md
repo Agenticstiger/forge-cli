@@ -4,7 +4,7 @@
 |---|---|
 | Status | Accepted, partly built (2026-12-17; proposed 2026-11-08) |
 | Built | Step 1 of the delivery plan: the kind and the `profile` block in schema 0.7.7, and the rules below in `fluid validate` (`fluid_build/data_profile/`). Steps 2 to 4 (the state format and its announcement, the reference profiler, the check in `fluid verify`) are not built. |
-| Target schema | 0.7.7 (the open preview, per `schema_manager.PREVIEW_VERSIONS`) |
+| Target schema | 0.7.7 |
 | Scope | `$defs.expose` (one new kind and one kind block), the validator, the ODPS and ODCS exporters, the OpenLineage emitter. User docs go to forge_docs. |
 | Related | Companion FLUX RFC (Agenticstiger/flux) that reads a Playback's source through this port. `RFC-packaging-modes.md` for the preview lifecycle. |
 

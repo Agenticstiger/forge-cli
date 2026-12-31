@@ -26,7 +26,7 @@ import os
 import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import yaml
 
@@ -34,7 +34,7 @@ from fluid_build.cli import _existing_files
 from fluid_build.cli._errors import FluidUserError, SchemaValidationError
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.cli.import_workflow import coerce_report, get_importer, importer_names
-from fluid_build.cli.import_workflow._held_version import OPTION, held_version, kept_line
+from fluid_build.cli.import_workflow._held_version import OPTION, held_version, version_line
 from fluid_build.cli.import_workflow._pysource import clean_chars
 from fluid_build.cli.import_workflow.airbyte import SERVER_URL_ENV as AIRBYTE_SERVER_URL_ENV
 from fluid_build.util.atomic_write import atomic_write_bytes
@@ -253,16 +253,16 @@ def _write_planned(planned: List[_existing_files.Planned]) -> list[Path]:
     return _existing_files.write(planned, lambda f: _write_file(f.path, f.text, f.state), say)
 
 
-def _replaced_in_its_version(
-    planned: List[_existing_files.Planned], contracts: list
-) -> List[Tuple[Path, str]]:
-    """The files that ``--force`` replaces by a contract of the version they already name."""
-    return [
-        (file.path, str(contract.get("fluidVersion")))
+def _version_lines(
+    planned: List[_existing_files.Planned], contracts: list, *, proposed: bool
+) -> List[str]:
+    """For each file that is replaced, what becomes of the version it names."""
+    lines = (
+        version_line(file.path, contract.get("fluidVersion"), proposed=proposed)
         for file, contract in zip(planned, contracts, strict=True)
         if file.state in _existing_files.REPLACEABLE
-        and held_version(file.path) == contract.get("fluidVersion")
-    ]
+    )
+    return [line for line in lines if line]
 
 
 def run_import_from_tool(args, logger: logging.Logger, *, tool: str, source: Optional[str]) -> int:
@@ -274,9 +274,13 @@ def run_import_from_tool(args, logger: logging.Logger, *, tool: str, source: Opt
 
     force = bool(getattr(args, "force", False))
     planned = _plan_writes(contracts, getattr(args, "out_path", None))
-    kept = _replaced_in_its_version(planned, contracts) if OPTION in options else []
-    if getattr(args, "dry_run", False):
+    dry = bool(getattr(args, "dry_run", False))
+    # read before the files are replaced; a plugin is not told the version, so says nothing of it
+    said = _version_lines(planned, contracts, proposed=dry) if OPTION in options else []
+    if dry:
         _print_proposal(contracts, planned, force=force)
+        for line in said:
+            _line(line)
         _print_report(report)
         _print_dry_run_summary(planned, force=force)
         return 0
@@ -288,8 +292,8 @@ def run_import_from_tool(args, logger: logging.Logger, *, tool: str, source: Opt
     _existing_files.refuse(planned, force=force, also=also, named=named)
 
     written = _write_planned(planned)
-    for path, version in kept:
-        _line(kept_line(path, version))
+    for line in said:
+        _line(line)
     _print_report(report)
     if written:
         cprint("")

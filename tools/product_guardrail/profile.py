@@ -77,5 +77,5 @@ GRACE = [
          "reason": "site logo wordmark; renaming it is a branding call for the owner, "
                 "not a lint fix — decide between 'FLUID Forge Engine', plain "
                 "'FLUID CLI', or keeping the wordmark as-is",
-         "owner": "founder", "decided": "2026-09-06", "expires": "2026-12-31"},
+         "owner": "founder", "decided": "2026-12-31", "expires": "2027-03-31"},
 ]

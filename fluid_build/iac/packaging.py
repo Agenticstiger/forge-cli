@@ -99,7 +99,7 @@ PLATFORM_CONTAINER_KINDS: Mapping[str, FrozenSet[str]] = {
 
 _ALL_KINDS: FrozenSet[str] = frozenset(CONTAINER_KINDS)
 
-#: NEW in schema 0.7.7 (preview): the AWS streaming container kinds
+#: NEW in schema 0.7.7: the AWS streaming container kinds
 #: (AWS streaming-to-Iceberg plan §3b). lfTagVocabulary →
 #: aws_lakeformation_lf_tag; emrApplication → aws_emrserverless_application;
 #: schemaRegistry → aws_glue_registry; athenaWorkgroup → aws_athena_workgroup;
@@ -270,7 +270,7 @@ class PackagingResolution:
     the :data:`LEGACY` sentinel) narrows nothing.
 
     ``preview_decisions`` covers :data:`PREVIEW_CONTAINER_KINDS` (schema
-    0.7.7 preview), apart from ``decisions`` so the plan summary and its
+    0.7.7), apart from ``decisions`` so the plan summary and its
     digest keep their shape. All ``LEGACY`` when no block is declared.
     """
 
