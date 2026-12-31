@@ -391,6 +391,32 @@ class TestStreamsThatArePaths:
         assert why in said(capsys, caplog)
         assert sorted(p for p in work.parent.rglob("*.csv")) == before
 
+    def test_the_way_out_of_a_build_with_several_streams_is_a_build_of_its_own(
+        self, work: Path, capsys, caplog
+    ) -> None:
+        """Every stream of a build reads ``source.connection.uri``: named there beside another
+        stream, the file would land twice, once under the other stream's name."""
+        put("data/people.csv", "id\n1\n")
+        put("up.csv", "id\n3\n")
+        document = acquisition(["data/../up.csv", "data/people.csv"])
+        write(document)
+        assert main(APPLY) != 0
+        text = said(capsys, caplog)
+        assert "give it a build of its own, which names it in source.connection.uri" in text
+        assert "give the stream a plain name" not in text
+
+        up = acquisition(["up"], path="out/up.csv")
+        up["builds"][0]["properties"]["source"]["connection"] = {"uri": "data/../up.csv"}
+        up["builds"][0]["id"], up["builds"][0]["outputs"] = "load_up", ["up"]
+        up["exposes"][0]["exposeId"] = "up"
+        document = acquisition(["data/people.csv"], path="out/sales.csv")
+        document["builds"] += up["builds"]
+        document["exposes"] += up["exposes"]
+        write(document)
+        assert main(APPLY) == 0, said(capsys, caplog)
+        assert Path("out/sales.csv").read_text() == "id\n1\n"
+        assert Path("out/up.csv").read_text() == "id\n3\n"
+
 
 class TestAQualityExpressionWhereNothingRunsIt:
     RULE = [{"rule": "positive", "expression": "amount > 0", "severity": "error"}]

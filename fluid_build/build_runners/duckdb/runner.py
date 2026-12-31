@@ -3742,10 +3742,16 @@ def _stream_files_refusal(ctx: RunContext, streams: List[str], out_dir: Path) ->
         return None
     for stream in streams:
         if ".." in Path(stream).parts and not url_scheme(stream):
+            # Every stream of a build reads source.connection.uri, where there is one.
+            way_out = (
+                "or give it a build of its own, which names it in source.connection.uri"
+                if len(streams) > 1
+                else "or name it in source.connection.uri and give the stream a plain name"
+            )
             return (
                 f"stream {stream!r} cannot name a file in {out_dir.name}/: the rows of a stream "
                 f"go to {out_dir.name}/<stream>, so it may not hold '..'. Name the file without "
-                "it, or name it in source.connection.uri and give the stream a plain name."
+                f"it, {way_out}."
             )
     # macOS and Windows take "People" and "people" for one file.
     one_case = (out_dir.parent / out_dir.name.upper()).exists()

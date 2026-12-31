@@ -64,8 +64,9 @@
 ### Upgrade notes
 
 - **Breaking: a stream with `..` in it is refused** where the files are named after the
-  streams. Name the file without it, or name it in `source.connection.uri` and give the stream
-  a plain name.
+  streams. Name the file without it. Or give the file a build of its own that names it in
+  `source.connection.uri`, with a plain name for the stream: every stream of a build reads that
+  address.
 - **Breaking: in a contract of the FLUID 0.8.0 preview, a script that the contract does not
   name is no longer run.** Where `fluid apply` ran an `ingest.py` beside the contract, name it
   in `properties.model`. `--mode amend-and-build` ends with exit 1 for a build that names

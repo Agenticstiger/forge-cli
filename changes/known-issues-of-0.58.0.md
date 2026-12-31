@@ -20,5 +20,8 @@
 - **`fluid test` runs no quality rule on AWS (Athena).** For a contract of FLUID 0.7 such a rule fails
   as "not executed", for one of the 0.8.0 preview it is "not checked".
 - **A DuckDB build with several streams writes a stream with an absolute path beside its source,** not
-  into `out/`. 0.57.0 does this too. Name the file in `source.connection.uri`, or relative to the
-  contract.
+  into `out/`. 0.57.0 does this too. Name the file relative to the contract, or give it a build of its
+  own.
+- **A DuckDB build that names `source.connection.uri` and several streams reads that one file for each
+  stream.** 0.57.0 does this too. Name the files in `streams` and leave `uri` out, or give each file a
+  build of its own.

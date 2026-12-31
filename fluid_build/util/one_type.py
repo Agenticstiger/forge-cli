@@ -220,11 +220,14 @@ class _Reader:
         self.take(">")
 
     def part(self, depth: int) -> None:
-        """A part of a container: a type, or a length (``vector(float, 768)``)."""
+        """A part of a container: a type, which may be ``NOT NULL`` (``array(number not null)``
+        on Snowflake), or a length (``vector(float, 768)``)."""
         if self.peek().kind == "number":
             self.take()
-        else:
-            self.type(depth + 1)
+            return
+        self.type(depth + 1)
+        if self.skip("not"):
+            self.take("null")
 
     def field(self, depth: int) -> None:
         """A field of a record, with its name or without one, or a part of a container."""
