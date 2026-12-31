@@ -34,6 +34,7 @@ import pytest
 import yaml
 
 from fluid_build import schema_authoring
+from fluid_build._schema_versions import is_preview, order_key
 
 _REPO = Path(__file__).resolve().parents[2]
 _SCHEMAS = Path(schema_authoring.__file__).parent / "schemas"
@@ -83,6 +84,7 @@ _EDITED_SINCE_V0_24_0: Dict[str, List[Tuple[str, str]]] = {
 #: v0.24.0 bytes to hold one to; K-01 holds the set of files to these plus the golden.
 _ADDED_SINCE_V0_24_0 = {
     "0.7.7": "#752 opened it as the next preview when it promoted 0.7.6 to stable",
+    "0.8.0-preview.1": "the first preview of 0.8.0, a copy of the specification's file",
 }
 
 
@@ -90,7 +92,7 @@ def _known_versions() -> List[str]:
     """Every canonical schema version K-01 accounts for, oldest first."""
     return sorted(
         {*_V0_24_0_SHA256, *_ADDED_SINCE_V0_24_0},
-        key=lambda v: tuple(int(part) for part in v.split(".")),
+        key=lambda v: order_key(v) or (),
     )
 
 
@@ -379,7 +381,7 @@ def test_k02_the_shipped_multifile_example_only_lacks_a_version_the_schema_accep
 
 
 def _known_stable_versions(preview: Any) -> List[str]:
-    return [v for v in _known_versions() if v not in preview]
+    return [v for v in _known_versions() if not is_preview(v, preview)]
 
 
 def test_k03_the_authoring_file_is_not_a_schema_version(tmp_path: Path) -> None:
@@ -876,7 +878,8 @@ def test_k08_the_id_with_a_defs_pointer_names_a_definition(authoring: Dict[str, 
 
 
 def test_k09_the_bundled_file_is_what_the_generator_writes() -> None:
-    assert schema_authoring.AUTHORING_VERSIONS == ("0.7.6", "0.7.7")  # none older than these
+    # none older than these
+    assert schema_authoring.AUTHORING_VERSIONS == ("0.7.6", "0.7.7", "0.8.0-preview.1")
     for version in schema_authoring.AUTHORING_VERSIONS:
         path = schema_authoring.authoring_schema_path(version)
         assert path.read_bytes() == schema_authoring.render(version).encode("utf-8")

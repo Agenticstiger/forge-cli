@@ -231,7 +231,12 @@ class OdcsProvider(BaseProvider):
 
     # ---- import ---------------------------------------------------------
 
-    def import_contract(self, odcs: Union[Mapping[str, Any], str, Path]) -> Dict[str, Any]:
+    def import_contract(
+        self,
+        odcs: Union[Mapping[str, Any], str, Path],
+        *,
+        fallback_version: Optional[str] = None,
+    ) -> Dict[str, Any]:
         odcs_data = read_input(odcs) if isinstance(odcs, (str, Path)) else dict(odcs)
         if self._schema_for(odcs_data):
             try:
@@ -259,7 +264,7 @@ class OdcsProvider(BaseProvider):
         # The mappers write an intermediate shape; ``to_document`` turns it into
         # a document ``fluid validate`` accepts, parking the round-trip
         # pass-through in the schema's one open bucket (``extensions.odcs``).
-        return normalize.to_document(fluid, odcs_data)
+        return normalize.to_document(fluid, odcs_data, fallback_version=fallback_version)
 
     # ---- validation / round-trip ---------------------------------------
 

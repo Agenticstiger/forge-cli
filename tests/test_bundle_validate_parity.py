@@ -317,7 +317,9 @@ def test_a_version_with_no_schema_is_an_error_on_both(
     bundle_code, report = _json(capsys, "b.tgz")
 
     assert (file_code, bundle_code) == (1, 1), report
-    message = f"Schema not available for version {version}"
+    message = _schema_versions.why_no_schema(
+        version
+    )  # from 0.8 on it says that an upgrade is the way
     assert message in document["errors"], document
     assert ("error", message) in [(r["severity"], r["message"]) for r in report["issues"]]
 

@@ -56,6 +56,7 @@ def _warnings(tmp_path: Path, *types: str) -> List[str]:
         "string(10)",
         "float(53)",
         "timestamp(3)",
+        "enum('seed', 'tool')",
     ],
 )
 def test_a_standard_type_with_arguments_is_not_non_standard(tmp_path: Path, declared: str):

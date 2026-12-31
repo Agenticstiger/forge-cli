@@ -587,6 +587,7 @@ def _needs(contract: Mapping[str, Any], operation: str, clouds: Sequence[str]) -
 def _schema_revision(contract: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[Capability]]:
     """The schema the contract resolves to, from the bundled schemas only. A version
     that is not bundled is reported, never fetched."""
+    from fluid_build._schema_versions import is_preview
     from fluid_build.schema_manager import FluidSchemaManager
 
     declared = _text(contract.get("fluidVersion") or "") if isinstance(contract, Mapping) else ""
@@ -597,7 +598,7 @@ def _schema_revision(contract: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[
         "declared": declared or None,
         "resolved": resolved if bundled else None,
         "source": "bundled" if bundled else "missing",
-        "preview": resolved in FluidSchemaManager.PREVIEW_VERSIONS,
+        "preview": is_preview(resolved, FluidSchemaManager.PREVIEW_VERSIONS),
         "latest_stable": latest,
         "sha256": None,
     }

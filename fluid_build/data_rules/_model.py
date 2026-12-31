@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Set, Tuple
 
 from fluid_build import fluid_sql as fs
+from fluid_build._schema_versions import at_least
 from fluid_build.forge_datamodel.semantics_builder import VersionWindow, version_window
 from fluid_build.forge_datamodel.semantics_builder import nfc as nfc  # explicit re-export
 from fluid_build.util.column_type import read_enum_list
@@ -28,6 +29,12 @@ from fluid_build.util.column_type import read_enum_list
 
 def as_list(value: Any) -> List[Any]:
     return value if isinstance(value, list) else []
+
+
+def has_invariants(fluid_version: Any) -> bool:
+    """Whether a contract of ``fluid_version`` can declare rules about valid data: FLUID 0.8.0,
+    previews included, has no ``contract.invariants[]``, so no hint may name it there."""
+    return not at_least(fluid_version, "0.8.0-0")
 
 
 def as_dict(value: Any) -> Mapping[str, Any]:

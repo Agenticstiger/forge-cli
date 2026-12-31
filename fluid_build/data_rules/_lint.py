@@ -60,7 +60,7 @@ from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
 from . import _condition as cond
 from . import _masks
-from ._model import Expose, Relationship, as_dict, as_list, build, by_id
+from ._model import Expose, Relationship, as_dict, as_list, build, by_id, has_invariants
 
 OPERATORS = (
     "mustBe",
@@ -1615,16 +1615,24 @@ class _Lint:
                     continue
                 pairs = self.unrelated_pairs(expose, rel, target)
                 if pairs:
+                    # A 0.8.0 contract has no invariants to relate two columns with.
+                    or_invariant = (
+                        ""
+                        if not has_invariants(self.contract.get("fluidVersion"))
+                        else ", or relate the two with an invariant"
+                    )
                     self.note(
                         expose.relationship_label(rel.name),
                         ("exposes", expose.index, "semantics", "relationships", rel.index),
                         f"{expose.label} and {target.label} both have {', '.join(pairs)}, and "
                         "nothing says whether they are one attribute (names never decide it)",
                         f"list {'them' if len(pairs) > 1 else 'it'} in sharedColumns if the values "
-                        "agree through the link, or relate the two with an invariant",
+                        "agree through the link" + or_invariant,
                     )
 
     def quality_notes(self) -> None:
+        if not has_invariants(self.contract.get("fluidVersion")):
+            return  # the note says to move a rule to contract.invariants[], which 0.8.0 has not
         for expose in self.exposes:
             for k, rule in enumerate(as_list(expose.contract.get("quality"))):
                 expression = as_dict(rule).get("expression")

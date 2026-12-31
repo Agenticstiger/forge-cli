@@ -413,10 +413,59 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "schema-evolution",
     ),
+    "contract_preview_replaced": (
+        [
+            "Set the contract's fluidVersion to the preview the message names",
+            "Run 'fluid validate --list-versions' to see the versions this CLI has",
+        ],
+        "schema-evolution",
+    ),
+    "contract_inconsistent": (
+        [
+            "Fix the place the message names: FLUID asks this of a contract beyond its schema",
+            "fluid validate <contract> --spec-only checks the rules of FLUID alone",
+        ],
+        "validate",
+    ),
+    "contract_advice": (
+        [
+            "Nothing has to change: the contract is valid. Follow the advice when what it says "
+            + "is not what you meant",
+        ],
+        "validate",
+    ),
+    "contract_location_field_not_read": (
+        [
+            "Remove the field the message names from binding.location: forge-cli does not read "
+            + "it for this platform and format",
+        ],
+        "validate",
+    ),
+    "contract_tool_part_not_read": (
+        [
+            "Keep the contract on fluidVersion 0.7.7 until this part is an extension Forge reads",
+            "Or remove the part the message names, if the product does not need it",
+        ],
+        "schema-evolution",
+    ),
     "contract_required_extension_unknown": (
         [
             "Upgrade data-product-forge to a version that knows the extension",
             "Ask whoever wrote the contract before you take a requiredExtensions entry out",
+        ],
+        "schema-evolution",
+    ),
+    "contract_column_type_not_read": (
+        [
+            "Write one data type, for example string, decimal(18,4) or array<struct<a:int>>",
+            "Take a default or another clause out of the type: the contract has other fields for it",
+        ],
+        "schema-evolution",
+    ),
+    "contract_name_unknown": (
+        [
+            "Write the name as the message gives it: a name is taken exactly as written",
+            "For a platform or an engine this data-product-forge does not know, use the tool that does",
         ],
         "schema-evolution",
     ),
@@ -2380,14 +2429,23 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_build_runs_nothing": (
+        [
+            "The contract is valid: forge-cli runs nothing for this build, and `fluid apply "
+            + "--mode amend-and-build` ends with exit 1 because no data was made",
+            "If forge-cli should run it, write properties.sql, or name your script in "
+            + "properties.model",
+        ],
+        "validate",
+    ),
     "contract_quality_expression": (
         [
             "`fluid test` runs a contract.quality[] expression on local DuckDB, BigQuery and "
             + "Databricks, as one condition over the expose's columns with built-in functions "
             + "only (no aggregate, subquery, user function or comment); a NULL result fails it",
-            "On any other platform the rule is reported as not executed at its severity: run the "
-            + "contract where `fluid test` can reach the data, or state the check as a rule the "
-            + "platform's own tooling runs",
+            "On any other platform the rule is reported as not executed at its severity, and for "
+            + "a contract of FLUID 0.8.0 as not checked: run the contract where `fluid test` can "
+            + "reach the data, or state the check as a rule the platform's own tooling runs",
         ],
         "validate",
     ),
@@ -2699,12 +2757,15 @@ _EXAMPLES: Dict[str, str] = {
     "contract_data_rules": _VERBOSE,
     "contract_data_profile": _VERBOSE,
     "contract_dq_condition": _VERBOSE,
+    "contract_build_runs_nothing": _VERBOSE,
     "contract_quality_expression": _VERBOSE,
     "contract_quality_gate_unchecked": _VERBOSE,
     "contract_reference_unresolved": _VERBOSE,
     "contract_reference_outside_scope": _VERBOSE,
     "contract_privacy": _VERBOSE,
     "contract_extension": _VERBOSE,
+    "contract_column_type_not_read": _VERBOSE,
+    "contract_name_unknown": _VERBOSE,
     "contract_validator_finding": _VERBOSE,
     "contract_overlay_missing": "fluid validate contract.fluid.yaml --offline --env prod",
     "contract_overlay": "fluid validate contract.fluid.yaml --offline --env prod",
@@ -2716,6 +2777,11 @@ _EXAMPLES: Dict[str, str] = {
     "schema_not_available": "fluidVersion: {FLUID_VERSION}\n",
     "contract_version_unsupported": "fluidVersion: {FLUID_VERSION}\n",
     "contract_version_unknown": "fluidVersion: {FLUID_VERSION}\n",
+    "contract_preview_replaced": "fluidVersion: {FLUID_VERSION}\n",
+    "contract_tool_part_not_read": "fluid validate contract.fluid.yaml --offline",
+    "contract_inconsistent": "fluid validate contract.fluid.yaml --spec-only",
+    "contract_advice": _VERBOSE,
+    "contract_location_field_not_read": "fluid validate contract.fluid.yaml --offline",
     "validation_error": _VERBOSE,
     "optional_dependency_missing": "fluid doctor",
     "contract_file_not_found": "fluid validate contract.fluid.yaml --offline",

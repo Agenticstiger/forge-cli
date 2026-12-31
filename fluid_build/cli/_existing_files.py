@@ -312,11 +312,12 @@ def write(
 
 def write_one(
     path: Path, text: str, writer: Callable[[str], None], *, force: bool, out: str, doc: str
-) -> None:
+) -> str:
     """Write the one file of a command that names a new one itself; what became of a file that
-    was there is said here."""
+    was there is said here, and its state is returned."""
     planned = look_at([(path, text)], devices=True)
     refuse(planned, force=force, out=out, named=path, doc=doc)
     write(planned, lambda file: writer(file.text))
     if planned[0].state != "new":
         cprint_literal(f"{done(planned[0].state)} {_clean(path)}")
+    return planned[0].state

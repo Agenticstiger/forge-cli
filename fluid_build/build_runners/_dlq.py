@@ -15,13 +15,16 @@ When ``maxRecordsBeforeAbort`` is exceeded, the run transitions to
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
+import shlex
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 # Re-exported from the typed-error catalog so a single class name has a
 # single class identity. Keeping the symbol here lets existing
@@ -44,6 +47,8 @@ class DLQConfig:
     location: Optional[str] = None  # absolute or s3:// URI
     max_records_before_abort: int = 10_000
     alert_on: List[str] = None  # type: ignore[assignment]
+    #: The field that raises the cap, as an overflow names it: empty where there is none.
+    cap_setting: str = "delivery.dlq.maxRecordsBeforeAbort"
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "DLQConfig":
@@ -59,6 +64,40 @@ class DLQConfig:
 
 
 LOG = logging.getLogger("fluid.acquire.dlq")
+
+#: A stream is often a path (``./data/people.csv``): these would end the name of its file.
+#: Windows refuses more of them in a name, and reads ``C:name`` as a file on drive C.
+_NOT_IN_A_NAME = "/\\" + (':*?"<>|' if os.name == "nt" else "")
+#: A file name holds 255 bytes: this much, ``.ndjson`` and a number.
+_MAX_STEM_BYTES = 240
+
+
+def _file_stem(stream: str) -> str:
+    """``stream`` as a file name in the run's folder: as it is when it already is one, else
+    with each path separator, control character and ``%`` written as ``%XX``."""
+    unsafe = [c in _NOT_IN_A_NAME or unicodedata.category(c) in ("Cc", "Cs") for c in stream]
+    stem = stream
+    if any(unsafe):
+        stem = "".join(
+            (
+                "".join(f"%{byte:02X}" for byte in c.encode("utf-8", "surrogatepass"))
+                if bad or c == "%"
+                else c
+            )
+            for c, bad in zip(stream, unsafe, strict=True)
+        )
+    encoded = stem.encode("utf-8")
+    if len(encoded) <= _MAX_STEM_BYTES:
+        return stem
+    digest = hashlib.sha256(stream.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{encoded[: _MAX_STEM_BYTES - 17].decode('utf-8', 'ignore')}~{digest}"
+
+
+def state_root_flag(root: Path) -> List[str]:
+    """``--state-root`` for a ``fluid runs`` command that reads ``root``; nothing when it is
+    the one the command reads by itself, ``./.fluid``."""
+    default = (Path.cwd() / ".fluid").resolve()
+    return [] if Path(root).resolve() == default else ["--state-root", str(root)]
 
 
 def _marker_body(run_id: str, product_id: str, build_id: str) -> Dict[str, Any]:
@@ -153,7 +192,8 @@ def _replace_marker(path: Path, body: Dict[str, Any]) -> None:
 
 
 class DLQWriter:
-    """Append-only JSONL writer at ``location/<run-id>/<stream>.ndjson``.
+    """Append-only JSONL writer at ``location/<run-id>/<stream>.ndjson``. A stream whose
+    name is no file name gets one made of it (:func:`_file_stem`); each line names its stream.
 
     Parquet sink is left for a later pass; NDJSON is universal and works
     on any object store via standard fs.
@@ -180,9 +220,13 @@ class DLQWriter:
         self.config = config
         self.run_id = run_id
         loc = config.location
+        self.product_id = product_id
+        #: The state root ``fluid runs logs`` reads these records from, else ``None``.
+        self._state_root: Optional[Path] = None
         if loc is None or has_scheme(loc, "s3", "gs", "azure"):
             # Cloud sinks are deferred — fall back to local file under .fluid/dlq.
             base = default_root / "dlq"
+            self._state_root = default_root
         else:
             base = Path(loc)
         self.root = base / run_id
@@ -191,11 +235,27 @@ class DLQWriter:
             _write_owner(self.root, run_id, product_id, build_id)
         self.count = 0
         self._handles: Dict[str, Any] = {}
+        # The file of each stream, and the names taken as a disk that ignores case and
+        # Unicode form (the macOS default) compares them.
+        self._files: Dict[str, str] = {}
+        self._taken: Set[str] = set()
+
+    def _file_of(self, stream: str) -> str:
+        """The name of ``stream``'s file, which no other stream of this writer has."""
+        name = self._files.get(stream)
+        if name is None:
+            stem = _file_stem(stream)
+            name, number = f"{stem}.ndjson", 2
+            while unicodedata.normalize("NFD", name).casefold() in self._taken:
+                name, number = f"{stem}~{number}.ndjson", number + 1
+            self._taken.add(unicodedata.normalize("NFD", name).casefold())
+            self._files[stream] = name
+        return name
 
     def _handle_for(self, stream: str):
         h = self._handles.get(stream)
         if h is None:
-            path = self.root / f"{stream}.ndjson"
+            path = self.root / self._file_of(stream)
             h = path.open("a", encoding="utf-8")
             self._handles[stream] = h
         return h
@@ -239,7 +299,18 @@ class DLQWriter:
                 count=self.count,
                 cap=self.config.max_records_before_abort,
                 alerts=list(self.config.alert_on or []),
+                folder=str(self.root),
+                command=self._read_command(),
+                cap_setting=self.config.cap_setting,
             )
+
+    def _read_command(self) -> str:
+        """The command that prints this run's records, as a person types it, else ``""``."""
+        if self._state_root is None:
+            return ""
+        command = ["fluid", "runs", "logs", self.product_id or "<product>", "--component", "dlq"]
+        command += ["--run-id", self.run_id, *state_root_flag(self._state_root)]
+        return shlex.join(command)
 
     def close(self) -> None:
         """Flush + close all open per-stream file handles."""

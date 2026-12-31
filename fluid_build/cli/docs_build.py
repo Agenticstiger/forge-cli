@@ -19,6 +19,8 @@ import stat
 import time
 from typing import Any, Mapping
 
+from fluid_build._extension_content import leave_out_extensions
+
 from ..util.masked_values import mask_stored, mask_url_passwords
 from ._common import CLIError, load_contract_with_overlay
 from ._logging import info
@@ -479,7 +481,10 @@ def _load_contract_quiet(path: str, logger: logging.Logger) -> tuple[Any, Any]:
     the password of any URL it holds, and the error is masked as a log record is.
     """
     try:
-        return mask_url_passwords(load_contract_with_overlay(path, None, logger, acts=False)), None
+        contract = leave_out_extensions(
+            load_contract_with_overlay(path, None, logger, acts=False), "The catalog"
+        )
+        return mask_url_passwords(contract), None
     except Exception as exc:  # noqa: BLE001 - one bad contract, not the catalog
         logger.debug("docs_contract_skipped: %s: %s", path, exc)
         return None, mask_stored(f"not loaded: {exc}")

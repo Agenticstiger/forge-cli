@@ -24,6 +24,7 @@ from typing import Optional
 import click
 
 from fluid_build._console import _redact_error_str
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.loader import load_contract
 from fluid_build.providers.odps_standard import OdpsStandardProvider
@@ -74,7 +75,7 @@ def export_command(contract: str, output: Optional[str], format: str, include_cu
     try:
         # Load FLUID contract
         click.echo(f"Loading FLUID contract: {contract}")
-        fluid_contract = load_contract(contract)
+        fluid_contract = leave_out_extensions(load_contract(contract), "The ODPS export")
 
         # Configure provider
         provider = OdpsStandardProvider()
@@ -281,7 +282,10 @@ def _run_odps_export(args):
     logger = logging.getLogger(__name__)
 
     # Load contract
-    fluid_contract = load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
+    fluid_contract = leave_out_extensions(
+        load_contract_with_overlay(args.contract, getattr(args, "env", None), logger, names=False),
+        "The ODPS export",
+    )
 
     # Configure provider
     provider = OdpsStandardProvider()

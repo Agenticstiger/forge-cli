@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 from fluid_build.cli._errors import SchemaValidationError
 
+from ._held_version import built_for_held_version
 from ._settings import address_without_login, as_id, connection_settings
 from .registry import Importer, ImportReport
 
@@ -109,59 +110,63 @@ class AirbyteImporter(Importer):
             # The newest stable bundled schema, never a literal: one goes stale every release.
             from fluid_build._schema_versions import latest_bundled_version
 
-            version = latest_bundled_version()
-            contract = {
-                "fluidVersion": version,
-                "kind": "DataProduct",
-                "id": product_id,
-                "name": f"Imported from Airbyte: {kind}",
-                "domain": "imported",
-                "description": f"Auto-converted from Airbyte workspace {source}",
-                "metadata": {
-                    "layer": "Bronze",
-                    "productType": "SDP",
-                    "owner": {"team": "imported"},
-                },
-                "builds": [
-                    {
-                        "id": "ingest",
-                        "pattern": "acquisition",
-                        "engine": "airbyte",
-                        "capabilities": ["full_refresh"],
-                        "properties": {
-                            "source": {
-                                "kind": kind.lower(),
-                                "connection": connection_settings(
-                                    connection_config, report, version=version
-                                ),
-                                "mode": "full_refresh",
-                                "streams": [],
-                            },
-                            "sink": {"format": "parquet"},
-                            "airbyte": {
-                                "deployment": {
-                                    "mode": "bring-your-own",
-                                    "server_url": address_without_login(url, report),
+            def build(version: str, said: ImportReport) -> Dict[str, Any]:
+                return {
+                    "fluidVersion": version,
+                    "kind": "DataProduct",
+                    "id": product_id,
+                    "name": f"Imported from Airbyte: {kind}",
+                    "domain": "imported",
+                    "description": f"Auto-converted from Airbyte workspace {source}",
+                    "metadata": {
+                        "layer": "Bronze",
+                        "productType": "SDP",
+                        "owner": {"team": "imported"},
+                    },
+                    "builds": [
+                        {
+                            "id": "ingest",
+                            "pattern": "acquisition",
+                            "engine": "airbyte",
+                            "capabilities": ["full_refresh"],
+                            "properties": {
+                                "source": {
+                                    "kind": kind.lower(),
+                                    "connection": connection_settings(
+                                        connection_config, said, version=version
+                                    ),
+                                    "mode": "full_refresh",
+                                    "streams": [],
                                 },
-                                "workspace_id": source,
+                                "sink": {"format": "parquet"},
+                                "airbyte": {
+                                    "deployment": {
+                                        "mode": "bring-your-own",
+                                        "server_url": address_without_login(url, said),
+                                    },
+                                    "workspace_id": source,
+                                },
                             },
-                        },
-                        "outputs": ["data"],
-                    }
-                ],
-                "exposes": [
-                    {
-                        "exposeId": "data",
-                        "kind": "table",
-                        "binding": {
-                            "platform": "local",
-                            "format": "parquet",
-                            "location": {"path": "./out/data.parquet"},
-                        },
-                        "contract": {"schema": [], "schemaPolicy": "discover_and_freeze"},
-                    }
-                ],
-            }
+                            "outputs": ["data"],
+                        }
+                    ],
+                    "exposes": [
+                        {
+                            "exposeId": "data",
+                            "kind": "table",
+                            "binding": {
+                                "platform": "local",
+                                "format": "parquet",
+                                "location": {"path": "./out/data.parquet"},
+                            },
+                            "contract": {"schema": [], "schemaPolicy": "discover_and_freeze"},
+                        }
+                    ],
+                }
+
+            contract = built_for_held_version(
+                options, product_id, latest_bundled_version(), build, report
+            )
             if not connection_config:
                 report.required_defaults.append("source.connection (provide credentials)")
             return contract, report

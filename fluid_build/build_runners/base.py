@@ -1463,10 +1463,15 @@ def _plan_local_sql(
         io = _plan_duckdb_io(unresolved_contract, build, contract_dir, env=env)
         return io is not None, io
     from fluid_build._errors import FluidUserError
+    from fluid_build._open_names import names_work, why_no_sql
     from fluid_build.providers.local.planner import is_multi_stage_build, validate_stage_build
 
     from ._embedded_sql_io import refuse_unlandable_first_expose, refuse_unlandable_stage_exposes
 
+    if not names_work(build):
+        _show(f"   ❌ {one_line(why_no_sql(unresolved_contract, build))}")
+        LOG.error("embedded_sql_build_without_sql build_id=%s", build.get("id"))
+        return False, None
     try:
         if is_multi_stage_build(build):
             # Everything that needs no data is checked here, so ``--dry-run`` refuses too
@@ -1870,6 +1875,7 @@ def run_builds_from_args(
     """
     # Deferred imports to avoid circular import at module-load time:
     # base.py -> python.runner -> base.py (for _resolve_env_placeholders).
+    from fluid_build._open_names import names_work, reads_open_names, runs_on_its_own_tool
     from fluid_build.engines.dbt._old_project import ContractSource
 
     from .dbt.runner import execute_dbt_build, resolve_dbt_project_path
@@ -2107,6 +2113,8 @@ def run_builds_from_args(
     total_executed = 0
     total_failed = 0
     total_skipped = 0
+    # Of the skipped ones, the builds that name nothing to run and that no other tool runs.
+    total_unnamed = 0
     # Builds whose engine runs on another platform: not run here, and not a
     # skip either, which means a missing artifact (see the guard below).
     total_external = 0
@@ -2260,6 +2268,26 @@ def run_builds_from_args(
             )
         elif _spark_without_runner(build):
             result = _refuse_spark_without_runner(build_id)
+        elif reads_open_names(contract) and not (build.get("properties") or {}).get("model"):
+            # From 0.8 on a script the contract does not name is never run, ``ingest.py`` too.
+            if runs_on_its_own_tool(build):
+                _show(
+                    f"\n⏭️  Build '{one_line(build_id)}' names no script (properties.model): "
+                    "its own tool runs it, and forge-cli runs nothing for it."
+                )
+                _record_run_elsewhere(build_id, report)
+                total_external += 1
+                continue
+            _show(
+                f"\n⚠️  Build '{one_line(build_id)}' names no script (properties.model), so "
+                "nothing is run for it. A script the contract does not name is not run."
+                + (" Its SQL runs in a plain fluid apply." if names_work(build) else "")
+            )
+            total_skipped += 1
+            total_unnamed += 1
+            if report is not None:
+                report.record_build(build_id=build_id, status="skipped")
+            continue
         else:
             # Resolve script path
             script_path = resolve_script_path(contract_path, build)
@@ -2317,6 +2345,18 @@ def run_builds_from_args(
     cprint(f"{'=' * 80}\n")
 
     if total_failed:
+        return 1
+
+    # Such a build is valid, so no gate before this one stops at it: no data must not end green.
+    if total_unnamed and not getattr(args, "allow_skipped_builds", False):
+        if report is not None:
+            report.build_failed("builds_name_nothing")
+        console_error(
+            f"Nothing was run for {total_unnamed} build(s) that no other tool runs. Name what to "
+            "run (properties.sql or properties.model), or pass --allow-skipped-builds if nothing "
+            "is meant to run."
+        )
+        LOG.error("build.names_nothing count=%d total=%d", total_unnamed, len(builds))
         return 1
 
     # Green-on-nothing guard. A build-augmented apply whose every build was

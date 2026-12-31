@@ -29,6 +29,8 @@ pytestmark = pytest.mark.unit
 PACKAGE = Path(versions.__file__).parent
 PREVIEW = "0.8.0-preview.1"
 LATER = ["0.8.0", "0.8.3", PREVIEW]
+#: A later one this package bundles no schema of.
+UNBUNDLED = "0.7.8"
 
 
 class TestTheOrder:
@@ -140,8 +142,8 @@ class TestValidateSaysThatNoCommandWillAct:
 
     @pytest.mark.parametrize("flags", [[], ["--strict"]], ids=["plain", "strict"])
     def test_a_note_and_nothing_else_changes(self, work, capfd, flags) -> None:
-        _download(PREVIEW)
-        _write(_contract(PREVIEW))
+        _download(UNBUNDLED)
+        _write(_contract(UNBUNDLED))
         code, report = self._report(capfd, *flags)
         assert code == 0, report
         assert "no command" in json.dumps(report.get("notes")), report
@@ -158,9 +160,9 @@ class TestTheChangelogGivesNoVerdict:
         from fluid_build.api.changelog import ContractValidationError, compare_contracts
 
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
-        _download(PREVIEW)
+        _download(UNBUNDLED)
         with pytest.raises(ContractValidationError) as refused:
-            compare_contracts(_contract("0.7.5"), _contract(PREVIEW))
+            compare_contracts(_contract("0.7.5"), _contract(UNBUNDLED))
         assert "does not know" in str(refused.value.errors["new"])
 
 

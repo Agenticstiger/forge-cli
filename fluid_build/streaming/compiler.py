@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 import jsonschema
 
+from fluid_build._schema_versions import older_than
+from fluid_build._tool_parts import SINCE as TOOL_PARTS_LEFT
 from fluid_build.providers._iceberg_catalog import (
     catalog_kind_info,
     resolve_iceberg_catalog,
@@ -252,7 +254,9 @@ def managed_lane_enabled(contract: Mapping[str, Any]) -> bool:
     version = contract.get("fluidVersion")
     if not isinstance(version, str) or version not in FluidSchemaManager.BUNDLED_VERSIONS:
         return False
-    return SchemaVersion.parse(_MANAGED_SINCE) <= SchemaVersion.parse(version)
+    # 0.8.0 has no managed lane: it is a tool part (:mod:`fluid_build._tool_parts`).
+    since = SchemaVersion.parse(_MANAGED_SINCE)
+    return since <= SchemaVersion.parse(version) and older_than(version, TOOL_PARTS_LEFT)
 
 
 def managed_builds(contract: Mapping[str, Any]) -> list[Mapping[str, Any]]:

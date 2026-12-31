@@ -27,6 +27,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli.console import cprint_json, cprint_literal
 from fluid_build.providers.datamesh_manager._ids import dmm_product_id
 from fluid_build.providers.datamesh_manager._lifecycle import RETIRED, status_to_send
@@ -367,6 +368,7 @@ def load_items(
         if not product_id:
             failures.append(ItemOutcome(label, label, FAILED, "the contract declares no id"))
             continue
+        contract = leave_out_extensions(contract, f"The Data Mesh Manager publish of {label}")
         items.append(BatchItem(label, contract, product_id, _upstreams_of(contract)))
     return items, failures, failed_ids
 

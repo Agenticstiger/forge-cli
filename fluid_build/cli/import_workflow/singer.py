@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from ._held_version import built_for_held_version
 from ._settings import as_id, connection_settings
 from .registry import Importer, ImportReport
 
@@ -56,47 +57,52 @@ class SingerImporter(Importer):
         # The newest stable bundled schema, never a literal: one goes stale every release.
         from fluid_build._schema_versions import latest_bundled_version
 
-        version = latest_bundled_version()
-        return {
-            "fluidVersion": version,
-            "kind": "DataProduct",
-            "id": product_id,
-            "name": f"Imported from Singer: tap-{tap_kind}",
-            "domain": "imported",
-            "description": f"Auto-converted from Singer tap config {tap_cfg_path}",
-            "metadata": {
-                "layer": "Bronze",
-                "productType": "SDP",
-                "owner": {"team": "imported"},
-            },
-            "builds": [
-                {
-                    "id": as_id(f"ingest_{tap_kind}"),
-                    "pattern": "acquisition",
-                    "engine": "meltano",
-                    "capabilities": ["full_refresh"],
-                    "properties": {
-                        "source": {
-                            "kind": tap_kind,
-                            "connection": connection_settings(tap_cfg, report, version=version),
-                            "mode": "full_refresh",
+        def build(version: str, said: ImportReport) -> Dict[str, Any]:
+            return {
+                "fluidVersion": version,
+                "kind": "DataProduct",
+                "id": product_id,
+                "name": f"Imported from Singer: tap-{tap_kind}",
+                "domain": "imported",
+                "description": f"Auto-converted from Singer tap config {tap_cfg_path}",
+                "metadata": {
+                    "layer": "Bronze",
+                    "productType": "SDP",
+                    "owner": {"team": "imported"},
+                },
+                "builds": [
+                    {
+                        "id": as_id(f"ingest_{tap_kind}"),
+                        "pattern": "acquisition",
+                        "engine": "meltano",
+                        "capabilities": ["full_refresh"],
+                        "properties": {
+                            "source": {
+                                "kind": tap_kind,
+                                "connection": connection_settings(tap_cfg, said, version=version),
+                                "mode": "full_refresh",
+                            },
+                            "sink": {"format": "parquet"},
+                            "meltano": {"tap": f"tap-{tap_kind}"},
                         },
-                        "sink": {"format": "parquet"},
-                        "meltano": {"tap": f"tap-{tap_kind}"},
-                    },
-                    "outputs": ["data"],
-                }
-            ],
-            "exposes": [
-                {
-                    "exposeId": "data",
-                    "kind": "table",
-                    "binding": {
-                        "platform": "local",
-                        "format": "parquet",
-                        "location": {"path": "./out/data.parquet"},
-                    },
-                    "contract": {"schema": [], "schemaPolicy": "discover_and_freeze"},
-                }
-            ],
-        }, report
+                        "outputs": ["data"],
+                    }
+                ],
+                "exposes": [
+                    {
+                        "exposeId": "data",
+                        "kind": "table",
+                        "binding": {
+                            "platform": "local",
+                            "format": "parquet",
+                            "location": {"path": "./out/data.parquet"},
+                        },
+                        "contract": {"schema": [], "schemaPolicy": "discover_and_freeze"},
+                    }
+                ],
+            }
+
+        contract = built_for_held_version(
+            options, product_id, latest_bundled_version(), build, report
+        )
+        return contract, report

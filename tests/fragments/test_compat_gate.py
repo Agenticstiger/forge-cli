@@ -64,7 +64,7 @@ from tests.fragments import release_contracts
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RELEASE_TAG = "v0.24.0"
 #: The newest release. ci.yml reads this line to fetch the tag, so keep its shape.
-LAST_RELEASE_TAG = "v0.56.0"
+LAST_RELEASE_TAG = "v0.57.0"
 
 
 # ── fixtures ────────────────────────────────────────────────────────────

@@ -35,6 +35,7 @@ from fluid_build.providers.common.codegen_utils import (
     json_literal,
     py_str_literal,
 )
+from fluid_build.util.one_type import NotOneType, read_column_type
 
 from ._config import snowflake_connection
 
@@ -672,16 +673,24 @@ def _glue_helper_task(ctx: TaskContext, call: str, helper: str) -> Emitted:
 # --------------------------------------------------------------------------
 
 
+def _one_type(ctx: TaskContext, column: str, declared: Any) -> str:
+    """``declared`` when it reads as one data type, else a refusal naming task and column."""
+    try:
+        return read_column_type(declared, column)
+    except NotOneType as exc:
+        raise ValueError(f"task {ctx.task_id!r}: {exc}") from None
+
+
 def snowflake_task(ctx: TaskContext) -> Emitted:
     _, operation = ctx.service_and_operation
     params = ctx.params
     database = ctx.config.get("database")
 
     # Every identifier and column type reaches the SQL the operator runs at
-    # task time, so each goes through validate_ident / validate_sql_type_name
-    # (a value holding a quote, semicolon, parenthesis or comment marker raises
-    # ValueError and never reaches the emitted SQL). py_str_literal below only
-    # protects the Python layer.
+    # task time, so each goes through validate_ident, and a type through
+    # read_column_type and validate_sql_type_name (a value that is not one name or
+    # one type raises ValueError and never reaches the emitted SQL). py_str_literal
+    # below only protects the Python layer.
     if operation == "create_database":
         db = validate_ident(_need(ctx, "params.database", params.get("database")))
         sql = f"CREATE DATABASE IF NOT EXISTS {db}"
@@ -714,7 +723,9 @@ def snowflake_task(ctx: TaskContext) -> Emitted:
                     f"task {ctx.task_id!r}: every create_table column needs a name and a type"
                 )
         cols = ", ".join(
-            f"{validate_ident(c['name'])} {validate_sql_type_name(c['type'])}" for c in columns
+            f"{validate_ident(c['name'])} "
+            f"{validate_sql_type_name(_one_type(ctx, c['name'], c['type']))}"
+            for c in columns
         )
         sql = f"CREATE TABLE IF NOT EXISTS {db}.{schema}.{table} ({cols})"
     elif operation in ("query", "run_query", "execute_sql"):

@@ -291,7 +291,7 @@ def materialize_contract(
     quiet.info("compile_start", extra={"path": str(contract_path)})
     composed = compose_contract(contract_path, env, logger=logger)
     quiet.info("compile_done", extra={"path": str(contract_path)})
-    refuse_unknown_contract(composed.document)
+    refuse_unknown_contract(composed.document, names=False)
     return composed.document, composed.overlay
 
 

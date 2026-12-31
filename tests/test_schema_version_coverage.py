@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from fluid_build._schema_versions import is_preview
 from fluid_build.schema_manager import FluidSchemaManager
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "contracts" / "compatibility"
@@ -76,7 +77,7 @@ class TestSchemaVersionCoverage:
         stable = [
             v
             for v in FluidSchemaManager.BUNDLED_VERSIONS
-            if v not in FluidSchemaManager.PREVIEW_VERSIONS
+            if not is_preview(v, FluidSchemaManager.PREVIEW_VERSIONS)
         ]
         assert latest == stable[-1]
         # any preview version is bundled (opt-in) yet excluded from the default

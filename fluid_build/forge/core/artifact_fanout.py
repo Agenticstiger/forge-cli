@@ -82,6 +82,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Sequence, 
 
 import yaml
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.forge.core.bundle import _slug, build_manifest, validate_manifest
 from fluid_build.forge.core.standards_versions import StandardsVersions
 from fluid_build.util.contract import REFERENCE_PATTERNS, build_pattern
@@ -602,7 +603,7 @@ def _emit_odps_bitol(
     """
     from fluid_build.providers.odps_standard import BitolOdpsProvider
 
-    contract = _load_contract(contract_path)
+    contract = leave_out_extensions(_load_contract(contract_path), "The ODPS export")
 
     # No ``mkdir`` here: the provider's own bundle writer creates ``out_dir``
     # when it has something to write into it. Creating it first left an empty
@@ -643,7 +644,7 @@ def _emit_odcs(
     the provider directly rather than the CLI shim so we control output paths exactly."""
     from fluid_build.providers.odcs.odcs import OdcsProvider
 
-    contract = _load_contract(contract_path)
+    contract = leave_out_extensions(_load_contract(contract_path), "The ODCS export")
     # No ``mkdir`` here either, for the reason given in ``_emit_odps_bitol``:
     # the per-port writer creates the directory as it writes the first file,
     # so a refused render leaves nothing behind.

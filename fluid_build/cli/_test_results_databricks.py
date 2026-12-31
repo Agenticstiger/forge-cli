@@ -174,7 +174,7 @@ def results_rows(
     }
     rows: List[Dict[str, Any]] = []
     for check in rule_checks(report):
-        if check.not_checked:
+        if check.not_checked or check.nothing_to_measure:
             # ``passed`` is NOT NULL, and the dashboard and the alert read FALSE as a failure:
             # a rule that is neither has no row.
             continue

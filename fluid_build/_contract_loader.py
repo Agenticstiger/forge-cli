@@ -362,10 +362,11 @@ def _read_bundle_contract(
 
 def _as_loaded(contract: Dict[str, Any]) -> Dict[str, Any]:
     """A bundle's contract with the rewrites :func:`load_contract_with_overlay` applies to a
-    contract file, in its order: value aliases, then the legacy ``build:``. Applied where a
+    contract file, in its order: value aliases, the legacy ``build:``, then the map keys of
+    0.8.0. Applied where a
     bundle is loaded (plan, apply, the API) and where ``fluid validate`` checks it;
     ``fluid bundle`` writes the contract as it was authored."""
-    return _normalize_singular_build_key(_normalize_contract_aliases(contract))
+    return _normalize_map_keys(_normalize_singular_build_key(_normalize_contract_aliases(contract)))
 
 
 def _load_bundle(
@@ -378,23 +379,38 @@ def _load_bundle(
     return _as_loaded(contract), frozen
 
 
-def refuse_unknown_contract(contract: Any) -> None:
-    """Raise for a contract no command may act on (``_schema_versions.why_not_act``).
+def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
+    """Raise for a contract no command may act on (``_schema_versions.why_not_act``, and
+    ``_open_names.why_not_act`` unless ``names`` is False: a command that only writes down
+    what the contract says guesses about none of them).
 
     :func:`load_contract_with_overlay` does this for its callers. A command that reads a
     contract another way calls it before its first action.
 
     Raises:
-        CLIError: ``contract_version_unknown`` or ``contract_required_extension_unknown``.
+        CLIError: ``contract_version_unknown``, ``contract_preview_replaced``,
+            ``contract_required_extension_unknown``, ``contract_tool_part_not_read``,
+            ``contract_column_type_not_read`` or ``contract_name_unknown``.
     """
-    from fluid_build import _schema_versions
+    from fluid_build import _open_names, _schema_versions
 
     found = _schema_versions.why_not_act(contract)
     if found is not None:
         event, reason = found
+        unknown = event in ("contract_version_unknown", "contract_required_extension_unknown")
+        upgrade = " Upgrade data-product-forge." if unknown else ""
+        raise _UnknownContract(1, event, {"message": f"{reason} Nothing was built.{upgrade}"})
+    unread = _open_names.why_not_act(contract) if names else None
+    if unread is not None:
         raise _UnknownContract(
-            1, event, {"message": f"{reason} Nothing was built. Upgrade data-product-forge."}
+            1,
+            "contract_name_unknown",
+            {"message": f"{unread} Nothing was built."},
         )
+    from fluid_build._spec_results import warn_of_unreferenced_secrets
+
+    # Every command that acts comes this way; ``fluid validate`` shows all the advice itself.
+    warn_of_unreferenced_secrets(contract)
 
 
 def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger) -> Dict[str, Any]:
@@ -406,7 +422,12 @@ def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger
     contract = load_contract_with_overlay(path, env, logger, acts=False)
     from fluid_build import _schema_versions
 
-    if _schema_versions.why_not_act(contract) is not None:
+    found = _schema_versions.why_not_act(contract)
+    # A tool part or a column type is refused where it would be acted on, not for an upstream.
+    if found is not None and found[0] not in (
+        "contract_tool_part_not_read",
+        "contract_column_type_not_read",
+    ):
         said = f"fluidVersion {str(contract.get('fluidVersion'))[:64]!r}"
         if contract.get("requiredExtensions"):
             said += f" and requiredExtensions {repr(contract.get('requiredExtensions'))[:200]}"
@@ -419,14 +440,21 @@ def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger
 
 
 def load_contract_with_overlay(
-    path: str, env: Optional[str], logger: logging.Logger, *, acts: bool = True
+    path: str,
+    env: Optional[str],
+    logger: logging.Logger,
+    *,
+    acts: bool = True,
+    names: bool = True,
 ) -> Dict[str, Any]:
     """The contract at ``path`` (a file or a bundle), with its ``env`` overlay.
 
     A contract this Forge does not know is refused (:func:`refuse_unknown_contract`), so a new
     command is covered without asking. A command that only reads and reports passes
     ``acts=False``; one that builds, publishes, serves, gives access, deletes or gives a
-    verdict does not.
+    verdict does not. ``names=False`` lets a contract through that names something unknown, for
+    a command that writes a document about it for somebody else (and leaves the content of its
+    extensions out, ``_extension_content.py``).
     """
     # Bundle (.tgz / .tar.gz) input — extract the resolved contract from
     # inside the archive instead of handing gzip bytes to the text loader.
@@ -445,7 +473,7 @@ def load_contract_with_overlay(
     if _is_bundle_path(path):
         bundled = _load_bundle(path, env, logger)[0]
         if acts:
-            refuse_unknown_contract(bundled)
+            refuse_unknown_contract(bundled, names=names)
         return bundled
 
     try:
@@ -477,8 +505,9 @@ def load_contract_with_overlay(
     # (the runner logs "No builds defined in contract" and returns 0).
     # Coerce here so both schema forms behave identically end-to-end.
     contract = _normalize_singular_build_key(contract)
+    contract = _normalize_map_keys(contract)
     if acts:
-        refuse_unknown_contract(contract)
+        refuse_unknown_contract(contract, names=names)
     return contract
 
 
@@ -746,8 +775,12 @@ def _normalize_singular_build_key(contract: Dict[str, Any]) -> Dict[str, Any]:
         # Plural already present — drop the legacy singular to avoid
         # downstream confusion. If the user set both, plural wins.
         if "build" in contract:
-            contract = dict(contract)
-            del contract["build"]
+            from fluid_build._spec_results import build_breaks_a_rule
+
+            # Kept when a rule of FLUID 0.8 is about it, so that the contract is refused.
+            if not build_breaks_a_rule(contract):
+                contract = dict(contract)
+                del contract["build"]
         return contract
     build = contract.get("build")
     if isinstance(build, dict):
@@ -794,7 +827,12 @@ def _normalize_contract_aliases(contract: Dict[str, Any]) -> Dict[str, Any]:
         elif isinstance(sub, dict):
             _rewrite_at_path(sub, tuple(rest), mapping)
 
+    from fluid_build._open_names import reads_open_names
+
+    taken_as_written = reads_open_names(contract)
     for path_tuple, mapping in _FIELD_ALIASES.items():
+        if taken_as_written and path_tuple[-1] == "format":
+            continue  # 0.8 takes a name exactly as written: ``kafka`` is not ``kafka_topic``
         head = path_tuple[0]
         rest = path_tuple[1:]
         if head not in contract:
@@ -805,6 +843,25 @@ def _normalize_contract_aliases(contract: Dict[str, Any]) -> Dict[str, Any]:
         elif isinstance(sub, dict):
             _rewrite_at_path(sub, rest, mapping)
 
+    return contract
+
+
+def _normalize_map_keys(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """In a contract of 0.8.0, write ``required: true`` on each map key that does not say, so
+    every reader of the types takes it as the version means it. An older one is untouched."""
+    from fluid_build._schema_versions import at_least
+    from fluid_build._tool_parts import SINCE
+
+    if not isinstance(contract, dict) or not at_least(contract.get("fluidVersion"), SINCE):
+        return contract
+    from fluid_build.streaming.types import with_required_map_keys
+
+    exposes = contract.get("exposes")
+    for expose in exposes if isinstance(exposes, list) else []:
+        declared = expose.get("contract") if isinstance(expose, dict) else None
+        columns = declared.get("schema") if isinstance(declared, dict) else None
+        if isinstance(columns, list):
+            declared["schema"] = [with_required_map_keys(column) for column in columns]
     return contract
 
 

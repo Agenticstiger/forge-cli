@@ -1386,7 +1386,7 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
     (
         "fluid_build/_schema_versions.py",
         "bundled_versions",
-        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$",
+        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?(?:-preview\.\d+)?)\.json$",
     ): "reads the version out of a bundled schema's file name",
     (
         "fluid_build/build_runners/duckdb/runner.py",
@@ -1421,7 +1421,7 @@ _ACCEPTED: Dict[Tuple[str, str, str], str] = {
     (
         "fluid_build/schema_manager.py",
         "FluidSchemaManager._load_bundled_schemas",
-        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$",
+        r"^fluid-schema-(\d+\.\d+(?:\.\d+)?(?:-preview\.\d+)?)\.json$",
     ): "reads the version out of a bundled schema's file name",
     # Judgment calls, and a known gap left for a follow-up.
     (

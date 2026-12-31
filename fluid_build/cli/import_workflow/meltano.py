@@ -13,6 +13,7 @@ import yaml
 
 from fluid_build.util.source_names import usable_names
 
+from ._held_version import built_for_held_version
 from ._settings import as_id, connection_settings
 from .registry import Importer, ImportReport
 
@@ -59,53 +60,59 @@ class MeltanoImporter(Importer):
         # The newest stable bundled schema, never a literal: one goes stale every release.
         from fluid_build._schema_versions import latest_bundled_version
 
-        version = latest_bundled_version()
-        contract = {
-            "fluidVersion": version,
-            "kind": "DataProduct",
-            "id": product_id,
-            "name": f"Imported from Meltano: {tap_name}",
-            "domain": "imported",
-            "description": f"Auto-converted from Meltano project at {project_dir}",
-            "metadata": {
-                "layer": "Bronze",
-                "productType": "SDP",
-                "owner": {"team": "imported"},
-            },
-            "builds": [
-                {
-                    "id": as_id(f"ingest_{tap_kind}"),
-                    "pattern": "acquisition",
-                    "engine": "meltano",
-                    "capabilities": ["full_refresh"],
-                    "properties": {
-                        "source": {
-                            "kind": tap_kind,
-                            "connection": connection_settings(config, report, version=version),
-                            "mode": "full_refresh",
-                            "streams": usable_names(
-                                "stream", _streams_from_select(extractor), report.unsupported.append
-                            ),
+        def build(version: str, said: ImportReport) -> Dict[str, Any]:
+            return {
+                "fluidVersion": version,
+                "kind": "DataProduct",
+                "id": product_id,
+                "name": f"Imported from Meltano: {tap_name}",
+                "domain": "imported",
+                "description": f"Auto-converted from Meltano project at {project_dir}",
+                "metadata": {
+                    "layer": "Bronze",
+                    "productType": "SDP",
+                    "owner": {"team": "imported"},
+                },
+                "builds": [
+                    {
+                        "id": as_id(f"ingest_{tap_kind}"),
+                        "pattern": "acquisition",
+                        "engine": "meltano",
+                        "capabilities": ["full_refresh"],
+                        "properties": {
+                            "source": {
+                                "kind": tap_kind,
+                                "connection": connection_settings(config, said, version=version),
+                                "mode": "full_refresh",
+                                "streams": usable_names(
+                                    "stream",
+                                    _streams_from_select(extractor),
+                                    said.unsupported.append,
+                                ),
+                            },
+                            "sink": {"format": "parquet"},
+                            "meltano": {"tap": tap_name, "project_dir": str(project_dir)},
                         },
-                        "sink": {"format": "parquet"},
-                        "meltano": {"tap": tap_name, "project_dir": str(project_dir)},
-                    },
-                    "outputs": ["data"],
-                }
-            ],
-            "exposes": [
-                {
-                    "exposeId": "data",
-                    "kind": "table",
-                    "binding": {
-                        "platform": "local",
-                        "format": "parquet",
-                        "location": {"path": "./out/data.parquet"},
-                    },
-                    "contract": {"schema": [], "schemaPolicy": "discover_and_freeze"},
-                }
-            ],
-        }
+                        "outputs": ["data"],
+                    }
+                ],
+                "exposes": [
+                    {
+                        "exposeId": "data",
+                        "kind": "table",
+                        "binding": {
+                            "platform": "local",
+                            "format": "parquet",
+                            "location": {"path": "./out/data.parquet"},
+                        },
+                        "contract": {"schema": [], "schemaPolicy": "discover_and_freeze"},
+                    }
+                ],
+            }
+
+        contract = built_for_held_version(
+            options, product_id, latest_bundled_version(), build, report
+        )
         if not config:
             report.required_defaults.append("source.connection (provide tap-specific config)")
         return contract, report

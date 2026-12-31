@@ -401,11 +401,20 @@ class PartialFailureError(FluidUserError):
     code: str = "PartialFailureError"
 
     @classmethod
-    def for_streams(cls, *, succeeded: list[str], failed: list[str]) -> "PartialFailureError":
+    def for_streams(
+        cls,
+        *,
+        succeeded: list[str],
+        failed: list[str],
+        status_command: str = "fluid runs status <product>",
+    ) -> "PartialFailureError":
         return cls(
             what="partial success: some streams failed",
             why=f"succeeded={succeeded}; failed={failed}.",
-            fix="Inspect logs for failed streams (`fluid logs <product> --component build`) and replay (`fluid apply --replay --run-id last-failure`).",
+            fix=(
+                f"Read why each stream failed: `{status_command}` shows the error of each "
+                "stream. Repair it and run the build again."
+            ),
             doc=doc_url("replay"),
         )
 
@@ -415,13 +424,28 @@ class DLQOverflowError(FluidUserError):
     code: str = "DLQOverflowError"
 
     @classmethod
-    def for_run(cls, *, count: int, cap: int, alerts: list[str]) -> "DLQOverflowError":
+    def for_run(
+        cls,
+        *,
+        count: int,
+        cap: int,
+        alerts: list[str],
+        folder: str = "",
+        command: str = "fluid runs logs <product> --component dlq",
+        cap_setting: str = "maxRecordsBeforeAbort",
+    ) -> "DLQOverflowError":
+        """``folder`` holds the rejected records and ``command`` prints them: empty when the
+        records are where ``fluid runs logs`` does not read. ``cap_setting`` names the field
+        that raises ``cap``: empty where the build has none."""
+        where = f"The rejected records are in {folder}, one .ndjson file for each stream. "
+        read = f"Read them with `{command}`, repair" if command else "Read them, repair"
+        raising = f" or raise {cap_setting}" if cap_setting else ""
         return cls(
             what="DLQ overflow",
             why=f"{count} records exceeded maxRecordsBeforeAbort={cap}; alerts={alerts}.",
             fix=(
-                "Inspect DLQ contents (`fluid logs <product> --component dlq`); fix upstream "
-                "data quality or raise the cap; rerun via `fluid apply --replay --include-dlq`."
+                f"{where if folder else ''}{read} them at the source{raising}, and run the "
+                "build again."
             ),
             doc=doc_url("dlq"),
         )

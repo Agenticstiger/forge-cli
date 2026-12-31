@@ -406,6 +406,11 @@ def validate_json_schema(
                     code="SCHEMA-MISSING-VERSION",
                 )
             ]
+        from fluid_build._schema_versions import newer_preview, why_no_schema
+        from fluid_build._tool_parts import schema_errors
+
+        if newer_preview(version):
+            return []  # the contract checks say which preview is read
         schema = schema_manager.get_schema(version)
         if schema is None:
             # An error as for a contract file, strict or not: nothing was checked.
@@ -414,7 +419,7 @@ def validate_json_schema(
                     file=path,
                     validator="json-schema",
                     severity="error",
-                    message=f"Schema not available for version {version}",
+                    message=why_no_schema(version),
                     code="SCHEMA-NOT-AVAILABLE",
                 )
             ]
@@ -439,7 +444,8 @@ def validate_json_schema(
         # Honour the schema's declared $schema; Draft 7 silently ignores
         # newer keywords, which drops the constraints they express.
         validator = schema_validator(schema)
-        errors = sorted(validator.iter_errors(doc), key=lambda e: list(e.absolute_path))
+        # A tool part at its old place is reported by the contract checks, in its own words.
+        errors = sorted(schema_errors(validator, doc), key=lambda e: list(e.absolute_path))
         for err in errors:
             loc = "/".join(str(p) for p in err.absolute_path) or "<root>"
             issues.append(

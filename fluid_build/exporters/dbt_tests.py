@@ -99,6 +99,7 @@ from ..engines.dbt.schema_yml import TESTS_KEY_LEGACY, normalize_tests_key
 
 # Contract text reaches dbt as text, never as Jinja it would run (one helper, every path).
 from ..util.dbt_jinja import GeneratedJinja, dbt_name, inert
+from ..util.dq_checks import reads_as_0_8
 from ..util.quality_rule_readers import valid_values_share
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -208,6 +209,7 @@ def render_project_tests(
             tests_key=resolved_tests_key,
             untested_keys=None if key_combinations else untested_keys,
             unshared=None if share_tests else unshared,
+            fluid_version=contract.get("fluidVersion"),
         )
         if model_block is not None:
             models.append(model_block)
@@ -291,6 +293,7 @@ def _expose_to_model(
     tests_key: str = TESTS_KEY_LEGACY,
     untested_keys: list[str] | None = None,
     unshared: list[str] | None = None,
+    fluid_version: Any = None,
 ) -> dict[str, Any] | None:
     """Convert one ``exposes[i]`` entry to a dbt model dict. The test of a primary key of several
     columns is written, or with ``untested_keys`` added to that list instead."""
@@ -299,9 +302,15 @@ def _expose_to_model(
         return None
 
     rules = _dq_rules(expose)
-    if unshared is not None:
-        rules = _without_shares(rules, name, unshared)
-    tests_by_column, model_tests = _group_rules(rules, _schema_cols(expose))
+    # A 0.8.0 rule that needs a macro the project cannot carry is left out, never tightened.
+    if unshared is not None and not reads_as_0_8(fluid_version):
+        rules = _without_shares(rules, name, unshared, _schema_cols(expose))
+    tests_by_column, model_tests = _group_rules(
+        rules,
+        _schema_cols(expose),
+        fluid_version=fluid_version,
+        share_tests=unshared is None,
+    )
 
     key = _tm.primary_key_columns(_schema_cols(expose))
     key_tests = _tm.primary_key_tests(key, model_tests)
@@ -389,7 +398,10 @@ def _dq_rules(expose: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _without_shares(
-    rules: Sequence[Mapping[str, Any]], model: str, unshared: list[str]
+    rules: Sequence[Mapping[str, Any]],
+    model: str,
+    unshared: list[str],
+    schema_cols: Sequence[Any] = (),
 ) -> list[Mapping[str, Any]]:
     """``rules`` with no share, so each gets ``accepted_values``; the ones that had one are
     added to ``unshared``."""
@@ -397,8 +409,15 @@ def _without_shares(
     for rule in rules:
         if (
             _tm.rule_type(rule) == "valid_values"
-            and _tm.valid_values(rule)
             and valid_values_share(rule) is not None
+            and (
+                _tm.valid_values(rule)
+                or any(
+                    _tm.allowed_values(rule, schema_cols, column.strip())
+                    for column in str(rule.get("selector") or "").split(",")
+                    if column.strip()
+                )
+            )
         ):
             unshared.append(f"{model}: {rule.get('id')}")
             rule = {key: value for key, value in rule.items() if key != "threshold"}
@@ -409,6 +428,9 @@ def _without_shares(
 def _group_rules(
     rules: Sequence[Mapping[str, Any]],
     schema_cols: Sequence[Any] = (),
+    *,
+    fluid_version: Any = None,
+    share_tests: bool = True,
 ) -> tuple[dict[str, list[Any]], list[Any]]:
     """Split dq rules into per-column tests and model-level tests.
 
@@ -418,7 +440,9 @@ def _group_rules(
     measures (previously hardcoded to ``updated_at``, a column that appears
     in no contract).
     """
-    return _tm.partition_rules(rules, schema_cols=schema_cols)
+    return _tm.partition_rules(
+        rules, schema_cols=schema_cols, fluid_version=fluid_version, share_tests=share_tests
+    )
 
 
 def _columns_with_tests(

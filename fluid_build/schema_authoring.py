@@ -35,7 +35,7 @@ from typing import Any, Dict
 __all__ = ["AUTHORING_VERSIONS", "authoring_schema", "authoring_schema_path"]
 
 #: Schema versions that ship an authoring variant: the default version has to be one of them.
-AUTHORING_VERSIONS = ("0.7.6", "0.7.7")
+AUTHORING_VERSIONS = ("0.7.6", "0.7.7", "0.8.0-preview.1")
 
 _SCHEMAS = Path(__file__).parent / "schemas"
 

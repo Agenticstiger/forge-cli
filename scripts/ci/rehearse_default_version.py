@@ -13,6 +13,9 @@ files to ``verdict``. The tests known to fail that way are listed in
     python scripts/ci/rehearse_default_version.py verdict RESULTS [--proposed FILE]
     python scripts/ci/rehearse_default_version.py list RESULTS
 
+``verdict`` and ``list`` take ``--known FILE``, the list of another nightly run: the preview
+rehearsal (``.github/workflows/preview-rehearsal.yml``) has its own.
+
 ``list`` prints the file as it should be after that run: the reasons of the entries that
 are still red are kept, and a new one gets ``TODO``, which the tests of the list refuse,
 so somebody has to say why. Standard library only: the verdict job installs nothing.
@@ -35,6 +38,7 @@ KNOWN_RED = Path("tests") / "default_version_known_red.txt"
 
 #: The version rehearsed, and the one line that makes it the default.
 REHEARSED = "0.7.7"
+TITLE = f"## Rehearsal: FLUID {REHEARSED} as the default"
 LINE_NOW = 'PREVIEW_VERSIONS: FrozenSet[str] = frozenset({"0.7.7"})\n'
 LINE_REHEARSED = "PREVIEW_VERSIONS: FrozenSet[str] = frozenset()\n"
 
@@ -165,14 +169,14 @@ def differences(
     return more, fewer
 
 
-def summary(outcomes: Dict[str, str], known: Dict[str, str]) -> str:
+def summary(outcomes: Dict[str, str], known: Dict[str, str], listed: Path = KNOWN_RED) -> str:
     """The markdown of the run's summary."""
     more, fewer = differences(outcomes, known)
     red = sum(what == "red" for what in outcomes.values())
     lines = [
-        f"## Rehearsal: FLUID {REHEARSED} as the default",
+        TITLE if listed == KNOWN_RED else f"## Rehearsal listed in `{listed.as_posix()}`",
         "",
-        f"{len(outcomes)} tests, {red} red, {len(known)} listed in `{KNOWN_RED.as_posix()}`.",
+        f"{len(outcomes)} tests, {red} red, {len(known)} listed in `{listed.as_posix()}`.",
     ]
     if not more and not fewer:
         lines += ["", "Exactly the listed tests are red."]
@@ -203,6 +207,7 @@ def main(argv: Optional[Sequence[str]] = None, root: Path = REPO_ROOT) -> int:
     for name in ("verdict", "list"):
         command = commands.add_parser(name)
         command.add_argument("results", type=Path, help="the folder with the junit files")
+        command.add_argument("--known", type=Path, default=KNOWN_RED, help="the list of the known")
         if name == "verdict":
             command.add_argument("--proposed", type=Path, help="write the list as it should be")
     args = parser.parse_args(argv)
@@ -212,13 +217,13 @@ def main(argv: Optional[Sequence[str]] = None, root: Path = REPO_ROOT) -> int:
             return 0
         outcomes = read_results(args.results, root)
         red = [test for test, what in outcomes.items() if what == "red"]
-        path = root / KNOWN_RED
+        path = root / args.known
         if args.command == "list":
             print(proposed_list(path, red), end="")
             return 0
         known = read_known(path)
         more, fewer = differences(outcomes, known)
-        _tell(summary(outcomes, known))
+        _tell(summary(outcomes, known, args.known))
         if not more and not fewer:
             return 0
         for test in more:

@@ -7,6 +7,7 @@ import argparse
 import logging
 import os
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli.console import error as console_error
 
 from ._common import CLIError, load_contract_with_overlay, write_json
@@ -59,7 +60,12 @@ def run(args, logger: logging.Logger) -> int:
         from fluid_build.providers.opds.opds import OdpsProvider
 
         c = resolve_for_export(
-            load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
+            leave_out_extensions(
+                load_contract_with_overlay(
+                    args.contract, getattr(args, "env", None), logger, names=False
+                ),
+                "The ODPS export",
+            )
         )
         rendered = OdpsProvider().render(c)
         # Unwrap the provider's ``{..., artifacts: {...}}`` envelope so the

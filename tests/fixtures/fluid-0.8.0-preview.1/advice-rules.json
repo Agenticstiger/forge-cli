@@ -1,0 +1,3074 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "schema": "https://open-data-protocol.github.io/fluid/schema/fluid-schema-0.8.0-preview.1.json",
+  "group": "advice-rules",
+  "description": "Advice from the other rules, such as the form of the address of a secret. Every contract here is valid. No value here is a real secret.",
+  "cases": [
+    {
+      "description": "secret addresses of each known store and of one other store",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "secretRef": "aws-sm://demo/crm#password"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes",
+                  "secrets": [
+                    {
+                      "name": "s0",
+                      "ref": "env://DB_PASSWORD"
+                    },
+                    {
+                      "name": "s1",
+                      "ref": "file:///run/secrets/crm"
+                    },
+                    {
+                      "name": "s2",
+                      "ref": "vault://secret/data/crm#password"
+                    },
+                    {
+                      "name": "s3",
+                      "ref": "aws-sm://demo/crm#password"
+                    },
+                    {
+                      "name": "s4",
+                      "ref": "gcp-sm://projects/demo-project/secrets/crm/versions/latest"
+                    },
+                    {
+                      "name": "s5",
+                      "ref": "azure-kv://demo-vault/crm"
+                    },
+                    {
+                      "name": "s6",
+                      "ref": "doppler://demo/crm"
+                    },
+                    {
+                      "name": "s7",
+                      "ref": "file:///run/secrets/..data/crm"
+                    },
+                    {
+                      "name": "s8",
+                      "ref": "aws-sm://arn:aws:secretsmanager:eu-central-1:123456789012:secret:demo"
+                    },
+                    {
+                      "name": "s9",
+                      "ref": "azure-kv://demo-vault/crm?version=0123456789abcdef0123456789abcdef"
+                    },
+                    {
+                      "name": "s10",
+                      "ref": "op://vault/item/field"
+                    }
+                  ]
+                },
+                "auth": {
+                  "secretRef": "env://DB_PASSWORD"
+                }
+              },
+              "schema_registry": {
+                "url": "http://registry.example.invalid",
+                "auth": {
+                  "secretRef": "vault://secret/data/crm#password"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "secret addresses in a form that no store has",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes",
+                  "secrets": [
+                    {
+                      "name": "s0",
+                      "ref": "env://DB-PASSWORD"
+                    },
+                    {
+                      "name": "s1",
+                      "ref": "file://run/secrets/crm"
+                    },
+                    {
+                      "name": "s2",
+                      "ref": "vault://secret/data/crm"
+                    },
+                    {
+                      "name": "s3",
+                      "ref": "aws-sm://demo crm"
+                    },
+                    {
+                      "name": "s4",
+                      "ref": "gcp-sm://demo/crm"
+                    },
+                    {
+                      "name": "s5",
+                      "ref": "azure-kv://demo_vault/crm"
+                    },
+                    {
+                      "name": "s6",
+                      "ref": "https://demo-user:not-a-password@db.example.invalid"
+                    },
+                    {
+                      "name": "s7",
+                      "ref": "db.example.invalid"
+                    },
+                    {
+                      "name": "s8",
+                      "ref": "file:///run/../etc/crm"
+                    },
+                    {
+                      "name": "s9",
+                      "ref": "file:///run//crm"
+                    },
+                    {
+                      "name": "s10",
+                      "ref": "file:///run/secrets/"
+                    },
+                    {
+                      "name": "s11",
+                      "ref": "vault://secret//crm#password"
+                    },
+                    {
+                      "name": "s12",
+                      "ref": "vault://secret/../crm#password"
+                    },
+                    {
+                      "name": "s13",
+                      "ref": "aws-sm://demo/crm?version=1"
+                    },
+                    {
+                      "name": "s14",
+                      "ref": "azure-kv://v/crm"
+                    },
+                    {
+                      "name": "s15",
+                      "ref": "azure-kv://demo-vault/crm?version=1"
+                    },
+                    {
+                      "name": "s16",
+                      "ref": "file:///run/crm\tkey"
+                    },
+                    {
+                      "name": "s17",
+                      "ref": "my_store://demo/crm"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/0/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/1/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/2/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/3/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/4/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/5/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/6/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/7/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/8/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/9/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/10/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/11/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/12/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/13/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/14/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/15/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/16/ref",
+          "id": "unknown-secret-address"
+        },
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/managed/secrets/17/ref",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "a secret of the deployment that is not an address",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                },
+                "auth": {
+                  "secretRef": "db.example.invalid"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/auth/secretRef",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "a secret of the schema registry that is not an address",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              },
+              "schema_registry": {
+                "url": "http://registry.example.invalid",
+                "auth": {
+                  "secretRef": "db.example.invalid"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/kafka-connect/schema_registry/auth/secretRef",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "a secret address in the connection with a user and a password",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "secretRef": "postgres://demo-user:not-a-password@db.example.invalid/crm"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/secretRef",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "a variable for the password in the connection",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "user": "demo-user",
+                "password": "${DB_PASSWORD}"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/password",
+          "id": "secret-without-reference"
+        }
+      ]
+    },
+    {
+      "description": "a password written in the connection",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "password": "not-a-real-password"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/password",
+          "id": "secret-without-reference"
+        }
+      ]
+    },
+    {
+      "description": "a number as a password in the connection",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "password": 12345
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/password",
+          "id": "secret-without-reference"
+        }
+      ]
+    },
+    {
+      "description": "the other form of a placeholder for the password",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "password": "{{ env.DB_PASSWORD }}"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/password",
+          "id": "secret-without-reference"
+        }
+      ]
+    },
+    {
+      "description": "the other form of a placeholder for a key",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "api_key": "{{ env.API_KEY }}"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "the same placeholder with a key as its default value",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "api_key": "{{ env.API_KEY | default('not-a-real-key') }}"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/api_key",
+          "id": "secret-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "a number as a key",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "api_key": 4711
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/api_key",
+          "id": "secret-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "a variable for the token of the deployment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                },
+                "auth": {
+                  "token": "${CONNECT_TOKEN}"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/kafka-connect/deployment/auth/token",
+          "id": "secret-without-reference"
+        }
+      ]
+    },
+    {
+      "description": "a variable for a key with a line break after it",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "api_key": "${API_KEY}\n"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/api_key",
+          "id": "secret-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "a key beside a variable",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "api_key": "${API_KEY}not-a-real-key"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/api_key",
+          "id": "secret-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "a variable with a key as its default value",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "host": "db.example.invalid",
+                "api_key": "${API_KEY:-not-a-real-key}"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/api_key",
+          "id": "secret-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "a secret address with a token in front of the host",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "secretRef": "https://not-a-real-token@example.invalid/crm"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/secretRef",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "a secret address with a password that has a slash",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "secretRef": "postgres://demo-user:not/a-password@db.example.invalid/crm"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/secretRef",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "variables for each other secret in the connection",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "access_key": "${CRM_SECRET}",
+                "access_token": "${CRM_SECRET}",
+                "accessKey": "${CRM_SECRET}",
+                "accessToken": "${CRM_SECRET}",
+                "api_key": "${CRM_SECRET}",
+                "apiKey": "${CRM_SECRET}",
+                "client_secret": "${CRM_SECRET}",
+                "clientSecret": "${CRM_SECRET}",
+                "passphrase": "${CRM_SECRET}",
+                "passwd": "${CRM_SECRET}",
+                "Password": "${CRM_SECRET}",
+                "private_key": "${CRM_SECRET}",
+                "privateKey": "${CRM_SECRET}",
+                "pwd": "${CRM_SECRET}",
+                "refresh_token": "${CRM_SECRET}",
+                "refreshToken": "${CRM_SECRET}",
+                "secret": "${CRM_SECRET}",
+                "secret_access_key": "${CRM_SECRET}",
+                "secret_key": "${CRM_SECRET}",
+                "secretAccessKey": "${CRM_SECRET}",
+                "secretKey": "${CRM_SECRET}",
+                "token": "${CRM_SECRET}"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "values written for each other secret in the connection",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "acquisition",
+          "engine": "kafka-connect",
+          "properties": {
+            "source": {
+              "kind": "postgres",
+              "mode": "cdc",
+              "reader": {
+                "format": "avro"
+              },
+              "connection": {
+                "access_key": "not-a-real-secret",
+                "access_token": "not-a-real-secret",
+                "accessKey": "not-a-real-secret",
+                "accessToken": "not-a-real-secret",
+                "api_key": "not-a-real-secret",
+                "apiKey": "not-a-real-secret",
+                "client_secret": "not-a-real-secret",
+                "clientSecret": "not-a-real-secret",
+                "passphrase": "not-a-real-secret",
+                "passwd": "not-a-real-secret",
+                "Password": "not-a-real-secret",
+                "private_key": "not-a-real-secret",
+                "privateKey": "not-a-real-secret",
+                "pwd": "not-a-real-secret",
+                "refresh_token": "not-a-real-secret",
+                "refreshToken": "not-a-real-secret",
+                "secret": "not-a-real-secret",
+                "secret_access_key": "not-a-real-secret",
+                "secret_key": "not-a-real-secret",
+                "secretAccessKey": "not-a-real-secret",
+                "secretKey": "not-a-real-secret",
+                "token": "not-a-real-secret"
+              }
+            },
+            "sink": {
+              "format": "iceberg",
+              "catalog": "rest"
+            },
+            "delivery": {
+              "dlq": {
+                "sink": {
+                  "format": "json"
+                }
+              }
+            },
+            "catalog": {
+              "register": [
+                "datahub"
+              ]
+            },
+            "kafka-connect": {
+              "deployment": {
+                "mode": "managed",
+                "managed": {
+                  "target": "kubernetes"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/build/properties/source/connection/access_key",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/access_token",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/accessKey",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/accessToken",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/api_key",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/apiKey",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/client_secret",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/clientSecret",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/passphrase",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/passwd",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/Password",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/private_key",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/privateKey",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/pwd",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/refresh_token",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/refreshToken",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/secret",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/secret_access_key",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/secret_key",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/secretAccessKey",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/secretKey",
+          "id": "secret-in-contract"
+        },
+        {
+          "pointer": "/build/properties/source/connection/token",
+          "id": "secret-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "ids of Airflow with 250 characters",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "orchestration": {
+          "engine": "airflow",
+          "airflow": {
+            "dagId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "tasks": [
+              {
+                "taskId": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a DAG id with 251 characters",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "orchestration": {
+          "engine": "airflow",
+          "airflow": {
+            "dagId": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "tasks": [
+              {
+                "taskId": "load"
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/orchestration/airflow/dagId",
+          "id": "airflow-id-length"
+        }
+      ]
+    },
+    {
+      "description": "a task id with 251 characters",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "orchestration": {
+          "engine": "airflow",
+          "airflow": {
+            "dagId": "trips",
+            "tasks": [
+              {
+                "taskId": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+              }
+            ]
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/orchestration/airflow/tasks/0/taskId",
+          "id": "airflow-id-length"
+        }
+      ]
+    },
+    {
+      "description": "version 3 of the Iceberg table format",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "aws",
+              "format": "iceberg",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "icebergConfig": {
+                "writeVersion": 3
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "version 4 of the Iceberg table format",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "aws",
+              "format": "iceberg",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "icebergConfig": {
+                "writeVersion": 4
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/binding/icebergConfig/writeVersion",
+          "id": "iceberg-version"
+        }
+      ]
+    },
+    {
+      "description": "a column restriction with a principal, columns and access",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "authz": {
+                "columnRestrictions": [
+                  {
+                    "principal": "group:analysts",
+                    "columns": [
+                      "trip_id"
+                    ],
+                    "access": "deny"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a column restriction without access",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "authz": {
+                "columnRestrictions": [
+                  {
+                    "principal": "group:analysts",
+                    "columns": [
+                      "trip_id"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/policy/authz/columnRestrictions/0",
+          "id": "restriction-without-effect"
+        }
+      ]
+    },
+    {
+      "description": "a column restriction with an empty list of columns",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "authz": {
+                "columnRestrictions": [
+                  {
+                    "principal": "group:analysts",
+                    "columns": [],
+                    "access": "deny"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/policy/authz/columnRestrictions/0",
+          "id": "restriction-without-effect"
+        }
+      ]
+    },
+    {
+      "description": "a salt written in the contract",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "privacy": {
+                "masking": [
+                  {
+                    "column": "trip_id",
+                    "strategy": "hash",
+                    "params": {
+                      "salt": "not-a-real-salt"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/salt",
+          "id": "salt-or-key-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "a key written in the contract",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "privacy": {
+                "masking": [
+                  {
+                    "column": "trip_id",
+                    "strategy": "encrypt",
+                    "params": {
+                      "key": "not-a-real-key"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/key",
+          "id": "salt-or-key-in-contract"
+        }
+      ]
+    },
+    {
+      "description": "the names of the variables for a salt and a key",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "privacy": {
+                "masking": [
+                  {
+                    "column": "trip_id",
+                    "strategy": "tokenize",
+                    "params": {
+                      "saltEnv": "FLUID_PII_HASH_SECRET",
+                      "keyEnv": "FLUID_PII_TOKENIZATION_KEY"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "variables for a salt and a key that can hold any other secret",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "policy": {
+              "privacy": {
+                "masking": [
+                  {
+                    "column": "trip_id",
+                    "strategy": "tokenize",
+                    "params": {
+                      "saltEnv": "AWS_SECRET_ACCESS_KEY",
+                      "keyEnv": "DB_PASSWORD"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/keyEnv",
+          "id": "secret-variable-name"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/saltEnv",
+          "id": "secret-variable-name"
+        }
+      ]
+    },
+    {
+      "description": "members of experimental parts of 0.7.7, where 0.7.6 accepts any member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "properties": {
+                "registry": {
+                  "auth": {
+                    "secretRef": "env://REGISTRY_PASSWORD"
+                  }
+                }
+              }
+            },
+            "policy": {
+              "privacy": {
+                "masking": [
+                  {
+                    "column": "trip_id",
+                    "strategy": "hash",
+                    "params": {
+                      "family": "x",
+                      "maxDays": 1,
+                      "maxPercent": 2,
+                      "minDays": 1,
+                      "minPercent": 1,
+                      "secretEnv": "FLUID_DISTORTION_SECRET",
+                      "secretKeyring": "distortion.x"
+                    }
+                  }
+                ]
+              }
+            },
+            "iceberg": {
+              "maintenance": {
+                "compaction": {}
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "trips",
+            "pattern": "embedded-logic",
+            "engine": "spark",
+            "properties": {
+              "language": "sql",
+              "sql": "SELECT 1",
+              "parameters": {
+                "spark": {
+                  "mode": "batch"
+                }
+              }
+            },
+            "execution": {
+              "runtime": {
+                "resources": {
+                  "computeClass": "small"
+                }
+              }
+            }
+          }
+        ],
+        "orchestration": {
+          "engine": "airflow",
+          "airflow": {
+            "dagId": "trips",
+            "poolPerOutputTable": true,
+            "taskRunner": {
+              "type": "x"
+            }
+          }
+        }
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/builds/0/execution/runtime/resources/computeClass",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/builds/0/properties/parameters/spark",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/binding/properties/registry",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/iceberg/maintenance",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/family",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/maxDays",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/maxPercent",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/minDays",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/minPercent",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/secretEnv",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/policy/privacy/masking/0/params/secretKeyring",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/orchestration/airflow/poolPerOutputTable",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/orchestration/airflow/taskRunner",
+          "id": "experimental-part"
+        }
+      ]
+    },
+    {
+      "description": "the settings of a Kafka topic, an experimental part of 0.7.7",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "kafka",
+              "format": "kafka_topic",
+              "location": {
+                "topic": "trips"
+              },
+              "properties": {
+                "topic": {
+                  "partitions": 3
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/binding/properties/topic",
+          "id": "experimental-part"
+        }
+      ]
+    },
+    {
+      "description": "a member topic on a binding that is no Kafka topic",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "gcp",
+              "format": "pubsub_topic",
+              "location": {
+                "project": "bikes",
+                "topic": "trips"
+              },
+              "properties": {
+                "topic": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    },
+    {
+      "description": "a password in place of a reference, inside of an experimental part",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "double precision"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              },
+              "properties": {
+                "registry": {
+                  "auth": {
+                    "secretRef": "hunter2"
+                  }
+                }
+              }
+            },
+            "policy": {
+              "privacy": {
+                "masking": [
+                  {
+                    "column": "trip_id",
+                    "strategy": "tokenize",
+                    "params": {
+                      "saltEnv": "FLUID_PII_HASH_SECRET",
+                      "keyEnv": "FLUID_PII_TOKENIZATION_KEY"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/binding/properties/registry",
+          "id": "experimental-part"
+        },
+        {
+          "pointer": "/exposes/0/binding/properties/registry/auth/secretRef",
+          "id": "unknown-secret-address"
+        }
+      ]
+    },
+    {
+      "description": "a limit for the values where a share of the rows is meant",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                }
+              ],
+              "dq": {
+                "rules": [
+                  {
+                    "id": "not-negative",
+                    "type": "accuracy",
+                    "selector": "minutes",
+                    "threshold": 0,
+                    "operator": ">=",
+                    "severity": "error",
+                    "description": "No trip has a negative length."
+                  },
+                  {
+                    "id": "ninety-nine",
+                    "type": "completeness",
+                    "selector": "trip_id",
+                    "threshold": 99,
+                    "operator": ">=",
+                    "severity": "error"
+                  }
+                ]
+              }
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": [
+        {
+          "pointer": "/exposes/0/contract/dq/rules/0",
+          "id": "share-out-of-range"
+        },
+        {
+          "pointer": "/exposes/0/contract/dq/rules/1",
+          "id": "share-out-of-range"
+        }
+      ]
+    },
+    {
+      "description": "shares of the rows, and limits that are no share",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                }
+              ],
+              "dq": {
+                "rules": [
+                  {
+                    "id": "length",
+                    "type": "accuracy",
+                    "selector": "minutes",
+                    "threshold": 0.999,
+                    "operator": ">=",
+                    "severity": "error",
+                    "description": "A trip is as long as the time between its start and its end."
+                  },
+                  {
+                    "id": "number",
+                    "type": "completeness",
+                    "selector": "trip_id",
+                    "threshold": 1,
+                    "operator": ">=",
+                    "severity": "error"
+                  },
+                  {
+                    "id": "once",
+                    "type": "uniqueness",
+                    "selector": "trip_id",
+                    "severity": "error"
+                  },
+                  {
+                    "id": "rows",
+                    "type": "anomaly_detection",
+                    "selector": "*",
+                    "threshold": 500,
+                    "operator": ">=",
+                    "severity": "error"
+                  }
+                ]
+              }
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true,
+      "advice": []
+    }
+  ]
+}

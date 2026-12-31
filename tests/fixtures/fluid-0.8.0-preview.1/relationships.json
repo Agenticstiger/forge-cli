@@ -1,0 +1,1782 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "schema": "https://open-data-protocol.github.io/fluid/schema/fluid-schema-0.8.0-preview.1.json",
+  "group": "relationships",
+  "description": "The semantic model's named relationships and validity windows, which came from the 0.7.7 preview.",
+  "cases": [
+    {
+      "description": "a relationship and a validity window",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "a relationship without its target",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0",
+          "keyword": "required",
+          "detail": "to"
+        }
+      ]
+    },
+    {
+      "description": "a relationship without a name",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0",
+          "keyword": "required",
+          "detail": "name"
+        }
+      ]
+    },
+    {
+      "description": "a relationship without its columns",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0",
+          "keyword": "required",
+          "detail": "fromColumns"
+        }
+      ]
+    },
+    {
+      "description": "a relationship without the target's columns",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0",
+          "keyword": "required",
+          "detail": "toColumns"
+        }
+      ]
+    },
+    {
+      "description": "a relationship without a cardinality",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0",
+          "keyword": "required",
+          "detail": "cardinality"
+        }
+      ]
+    },
+    {
+      "description": "a relationship with an unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at",
+                  "on": "x"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0",
+          "keyword": "additionalProperties",
+          "detail": "on"
+        }
+      ]
+    },
+    {
+      "description": "a relationship with a cardinality outside the list",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_many",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/cardinality",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "description": "a relationship with a join outside the list",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "full",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/joinType",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "description": "a relationship over no column",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/fromColumns",
+          "keyword": "minItems"
+        }
+      ]
+    },
+    {
+      "description": "a relationship to no column",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/toColumns",
+          "keyword": "minItems"
+        }
+      ]
+    },
+    {
+      "description": "a shared column named twice",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city",
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/sharedColumns",
+          "keyword": "uniqueItems"
+        }
+      ]
+    },
+    {
+      "description": "a list of shared columns that is empty",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/sharedColumns",
+          "keyword": "minItems"
+        }
+      ]
+    },
+    {
+      "description": "a point in time with no name",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": ""
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/relationships/0/asOf",
+          "keyword": "minLength"
+        }
+      ]
+    },
+    {
+      "description": "a validity window with an unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true,
+                      "isOpen": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/dimensions/0/typeParams/validityParams",
+          "keyword": "additionalProperties",
+          "detail": "isOpen"
+        }
+      ]
+    },
+    {
+      "description": "a validity window with a chain outside the list",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": true
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "gap"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/dimensions/1/typeParams/validityParams/chain",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "description": "the start of a validity window as a text",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "semantics": {
+              "name": "trips",
+              "entities": [
+                {
+                  "name": "trip",
+                  "type": "primary",
+                  "expr": "trip_id"
+                }
+              ],
+              "relationships": [
+                {
+                  "name": "trips_to_stations",
+                  "to": "stations",
+                  "fromColumns": [
+                    "station_id"
+                  ],
+                  "toColumns": [
+                    "station_id"
+                  ],
+                  "cardinality": "many_to_one",
+                  "joinType": "left",
+                  "sharedColumns": [
+                    "city"
+                  ],
+                  "asOf": "started_at"
+                }
+              ],
+              "dimensions": [
+                {
+                  "name": "valid_from",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isStart": "yes"
+                    }
+                  }
+                },
+                {
+                  "name": "valid_to",
+                  "type": "time",
+                  "typeParams": {
+                    "validityParams": {
+                      "isEnd": true,
+                      "openEnd": null,
+                      "chain": "nextStart"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/semantics/dimensions/0/typeParams/validityParams/isStart",
+          "keyword": "type"
+        }
+      ]
+    }
+  ]
+}

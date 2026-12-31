@@ -27,7 +27,8 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping, Optional, Tuple
 
-from .._schema_versions import names_a_patch, older_than
+from .. import _tool_parts
+from .._schema_versions import at_least, names_a_patch, older_than
 
 APPEND = "append"
 APPLY = "apply"
@@ -175,6 +176,8 @@ def build_change_errors(contract: Mapping[str, Any], build: Mapping[str, Any]) -
     changes = declared_changes(build)
     plan = _sink_plan(build)
     engine = str(build.get("engine") or "").strip().lower()
+    if at_least(contract.get("fluidVersion"), _tool_parts.SINCE):
+        return _not_yet(contract, build, plan if engine == "debezium" else None)
     if plan is None or engine != "debezium":
         return _unread_apply(bid, engine) if changes == APPLY else []
     if not plan.derives:
@@ -185,6 +188,20 @@ def build_change_errors(contract: Mapping[str, Any], build: Mapping[str, Any]) -
     if changes is None:
         return _undeclared_errors(bid, keys)
     return _apply_key_errors(bid, changes, keys) or _override_errors(bid, changes, plan)
+
+
+def _not_yet(contract: Mapping[str, Any], build: Mapping[str, Any], plan: Any) -> List[str]:
+    """0.8.0 cannot declare ``changes``. A sink that needs it is told so in the words a contract
+    that names it gets (:mod:`fluid_build._tool_parts`), which also reports that one."""
+    if declared_changes(build) is not None or plan is None or not plan.derives:
+        return []
+    bid = build.get("id", "?")
+    if not _undeclared_errors(bid, table_keys(contract, build, plan)):
+        return []
+    builds = contract.get("builds") or []
+    at = next((i for i, other in enumerate(builds) if other is build), 0)
+    path = ("builds", at, "properties", "sink", "changes")
+    return [_tool_parts.message(contract, path, "change handling of a sink")]
 
 
 def _sink_plan(build: Mapping[str, Any]) -> Any:

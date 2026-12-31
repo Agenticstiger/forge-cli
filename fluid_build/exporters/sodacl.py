@@ -68,6 +68,8 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Mapping, Sequence
 
+from ..util.dq_checks import Reading, reading_of, reads_as_0_8
+
 # Same identifier rule the native engine enforces before building SQL
 # (``providers/quality_engine._SAFE_IDENT``). SodaCL check expressions are
 # parsed by an ANTLR grammar, so an exotic identifier would surface as a
@@ -102,6 +104,8 @@ class UnmappedRule:
     rule_id: str
     rule_type: str
     reason: str
+    #: A rule of a 0.8.0 contract that is not checked: it stops no run.
+    not_checked: bool = False
 
     def describe(self) -> str:
         return f"{self.expose}.{self.rule_id} (type={self.rule_type or '?'}): {self.reason}"
@@ -192,7 +196,8 @@ def render_sodacl_document(contract: Mapping[str, Any]) -> SodaclRendering:
         expose_id = _expose_label(expose)
 
         checks: list[Any] = []
-        checks.extend(_dq_rules_to_checks(expose, expose_id, mapped, unmapped))
+        version = contract.get("fluidVersion")
+        checks.extend(_dq_rules_to_checks(expose, expose_id, mapped, unmapped, version))
         legacy = _legacy_quality_block_to_checks(expose)
         checks.extend(legacy)
 
@@ -292,6 +297,7 @@ def _dq_rules_to_checks(
     expose_id: str,
     mapped: list[str],
     unmapped: list[UnmappedRule],
+    fluid_version: Any = None,
 ) -> list[Any]:
     """Convert ``contract.dq.rules[]`` to SodaCL checks, accounting for each."""
     from fluid_build.providers.quality_engine import expose_columns
@@ -301,7 +307,7 @@ def _dq_rules_to_checks(
     for rule in _dq_rules(expose):
         rule_id = str(rule.get("id") or "unnamed")
         rule_type = str(rule.get("type") or "").strip().lower()
-        emitted, reason = _convert_dq_rule(rule, rule_type, columns)
+        emitted, reason = _convert_dq_rule(rule, rule_type, columns, fluid_version)
         if emitted:
             checks.extend(emitted)
             mapped.append(f"{expose_id}.{rule_id}")
@@ -312,21 +318,26 @@ def _dq_rules_to_checks(
                     rule_id=rule_id,
                     rule_type=rule_type,
                     reason=reason or "no SodaCL equivalent",
+                    not_checked=reads_as_0_8(fluid_version),
                 )
             )
     return checks
 
 
 def _convert_dq_rule(
-    rule: Mapping[str, Any], rule_type: str, columns: Any = None
+    rule: Mapping[str, Any], rule_type: str, columns: Any = None, fluid_version: Any = None
 ) -> tuple[list[Any], str]:
     """Map one ``$defs.dqRule`` to SodaCL checks, or explain why we can't.
 
     Returns ``(checks, reason)``. ``checks`` empty ⇒ unmapped, and ``reason``
     says why in terms the contract author can act on. ``columns`` is the
     expose's ``contract.schema``: a valid_values rule reads its column's
-    declarations from it, as the native engine does.
+    declarations from it, as the native engine does. From ``fluid_version`` 0.8.0 the rule
+    is read as that version defines it (:func:`_convert_read_rule`).
     """
+    reading = reading_of(rule, columns, fluid_version)
+    if reading is not None:
+        return _convert_read_rule(rule, rule_type, reading, columns, fluid_version)
     selector = rule.get("selector")
     selector = selector.strip() if isinstance(selector, str) else ""
     threshold = rule.get("threshold")
@@ -414,6 +425,53 @@ def _convert_dq_rule(
         "completeness, uniqueness, valid_values, accuracy, schema, "
         "anomaly_detection, drift_detection"
     )
+
+
+def _convert_read_rule(
+    rule: Mapping[str, Any],
+    rule_type: str,
+    reading: Reading,
+    columns: Any,
+    fluid_version: Any,
+) -> tuple[list[Any], str]:
+    """A rule of a 0.8.0 contract as SodaCL checks that measure what ``fluid test`` measures,
+    or why there is none."""
+    if reading.not_checked is not None:
+        return [], f"the rule {reading.not_checked[0]}. {reading.not_checked[1]}"
+    if rule_type == "freshness" and reading.operator not in ("<=", "<"):
+        return [], f"a SodaCL freshness check cannot ask for an age {reading.operator} the window"
+    selector = str(rule.get("selector") or "").strip()
+    if rule_type == "anomaly_detection" and selector == "*" and reading.limit is None:
+        return [], "it states no threshold, so there is nothing to compare the rows with"
+    if rule_type in _VALIDITY:
+        from fluid_build.providers.quality_engine import rule_columns
+
+        for column in rule_columns(selector):
+            # The reason for one column of a list, in the words of this version.
+            of_column = reading_of({**rule, "selector": column}, columns, fluid_version)
+            if of_column is not None and of_column.not_checked is not None:
+                reason, fix = of_column.not_checked
+                return [], f"column {column!r}: the rule {reason}. {fix}"
+    if rule_type not in _VALIDITY or reading.share is None:
+        checked = {**rule, "operator": reading.operator}
+        if rule_type in _VALIDITY:
+            checked.pop("threshold", None)
+        return _convert_dq_rule(checked, rule_type, columns)
+
+    from fluid_build.providers.quality_engine import rule_columns
+
+    operator, share = reading.share
+    if operator not in (">=", ">") or (operator == ">" and share >= 1.0):
+        return [], f"SodaCL has no check of a share of allowed values that is {operator} {share:g}"
+    checks: list[Any] = []
+    for column in rule_columns(selector):
+        every_value = {k: v for k, v in rule.items() if k not in ("threshold", "operator")}
+        emitted, reason = _convert_dq_rule({**every_value, "selector": column}, rule_type, columns)
+        if not emitted:
+            return [], reason
+        ((_, config),) = emitted[0].items()
+        checks.append({f"invalid_percent({column}) <= {_num(_invalid_bound(share))}": config})
+    return checks, ""
 
 
 _VALIDITY = ("validity", "valid_values")

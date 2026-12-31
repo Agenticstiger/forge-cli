@@ -124,7 +124,14 @@ def _sites(
                 continue
             where = f"exposes[{i}].contract.dq.rules[{k}]"
             yield f"{where}.selector", rule.get("selector")
-            for value in tm.valid_values(rule):
+            values = list(tm.valid_values(rule))
+            if not values and tm.rule_type(rule) == "valid_values":
+                # The values the rule takes from its columns are written too.
+                selector = str(rule.get("selector") or "")
+                for name in filter(None, (part.strip() for part in selector.split(","))):
+                    columns = schema if isinstance(schema, list) else []
+                    values += tm.allowed_values(rule, columns, name) or []
+            for value in values:
                 yield f"{where} valid values", str(value)
     properties = build.get("properties") if isinstance(build, Mapping) else None
     stages = properties.get("stages") if isinstance(properties, Mapping) else None

@@ -35,7 +35,7 @@ from typing import (
 
 import yaml
 
-from . import _schema_versions
+from . import _schema_versions, _spec_results, _tool_parts
 from ._linear_patterns import linear_equivalent
 from ._schema_versions import SCHEMA_FILE_PATTERN
 from ._validation_issues import json_pointer, message_pointer
@@ -800,6 +800,9 @@ class ValidationResult:
     #: Per note about parts of the contract: the parts, the ``parts`` of its ``issues[]``
     #: entry, each with its ``name``, ``place``, ``pointer`` and ``further_places``.
     note_parts: Dict[str, List[Dict[str, Any]]] = field(default_factory=dict)
+    #: Per message of FLUID 0.8 (``fluid_build._spec_results``): the rule of consistency an
+    #: error breaks, or the id of a note that is advice.
+    spec_ids: Dict[str, str] = field(default_factory=dict)
 
     def _tag(
         self, message: str, event: Optional[str], pointer: Optional[str], fix: Optional[str]
@@ -854,7 +857,9 @@ class ValidationResult:
             if self.warnings:
                 summary += f"\n⚠️  {len(self.warnings)} warning(s)"
         else:
-            summary = f"❌ Invalid {self.subject} ({len(self.errors)} error(s))"
+            only_rules = self.errors and all(error in self.spec_ids for error in self.errors)
+            what = "Not consistent" if only_rules else "Invalid"
+            summary = f"❌ {what} {self.subject} ({len(self.errors)} error(s))"
             if self.schema_version:
                 summary += f" (schema v{self.schema_version})"
 
@@ -913,6 +918,8 @@ class SchemaCache:
     ) -> Optional[Dict[str, Any]]:
         """Get a cached schema if it exists and is fresh enough."""
         version_key = str(version)
+        if _schema_versions.from_08_on(version_key):
+            return None
         if version_key not in self._cache_index:
             return None
 
@@ -939,6 +946,8 @@ class SchemaCache:
     def cache_schema(self, version: SchemaVersion, schema: Dict[str, Any]) -> None:
         """Cache a schema to disk."""
         version_key = str(version)
+        if _schema_versions.from_08_on(version_key):
+            return
         filename = f"contract_v{version.major}_{version.minor}_{version.patch}.schema.json"
         cached_file = self.cache_dir / filename
 
@@ -977,7 +986,7 @@ class SchemaCache:
 
     def list_cached_versions(self) -> List[str]:
         """List all cached schema versions."""
-        return list(self._cache_index.keys())
+        return [v for v in self._cache_index if not _schema_versions.from_08_on(v)]
 
 
 def _not_executed_reason(
@@ -1138,6 +1147,11 @@ class FluidSchemaManager:
             self.logger.debug(f"Using bundled schema for v{version}")
             return bundled
 
+        # Nothing from 0.8 on is read from the cache or downloaded: a version this package does
+        # not bundle is one it does not know.
+        if _schema_versions.from_08_on(str(version)):
+            return None
+
         # Not bundled: a fresh cached download (unless force refresh)
         if not force_refresh:
             cached = self.cache.get_cached_schema(version)
@@ -1287,11 +1301,17 @@ class FluidSchemaManager:
 
         result.schema_version = schema_version
 
+        # An earlier preview has no schema here: the shared checks say which one is read.
+        if _schema_versions.newer_preview(contract.get("fluidVersion")):
+            self.check_whole_contract(contract, result, schema_valid=False)
+            result.is_valid = False
+            return result
+
         # Get appropriate schema
         schema = self.get_schema(schema_version, offline_only=offline_only)
         if schema is None:
             result.add_error(
-                f"Schema not available for version {schema_version}",
+                _schema_versions.why_no_schema(schema_version),
                 event="schema_not_available",
                 pointer="/fluidVersion",
             )
@@ -1355,11 +1375,20 @@ class FluidSchemaManager:
         try:
             if served_only:
                 return self._validate_unique_expose_ids(contract, result)
+            # The contract stops here: nothing below may act on what it asks for.
+            if self._refuse_earlier_preview_or_tool_parts(contract, result):
+                return False
+            # What is left of them has no meaning in 0.8.0: the checks below judge the rest.
+            contract = _tool_parts.without_tool_parts(contract)
             valid = self._validate_managed_streaming(contract, result) if schema_valid else True
-            # Read apart from the schema's verdict: it looks at the ids only and skips every
-            # other shape, so a contract with this and another problem reports both in one run.
-            valid = self._validate_unique_build_ids(contract, result) and valid
-            valid = self._validate_unique_expose_ids(contract, result) and valid
+            # From 0.8 on, FLUID has five rules of consistency, the two id rules among them.
+            if schema_valid and _spec_results.has_rules(contract):
+                valid = _spec_results.add_consistency(result, contract) and valid
+            else:
+                # Read apart from the schema's verdict: it looks at the ids only and skips
+                # every other shape, so a contract with this and another problem reports both.
+                valid = self._validate_unique_build_ids(contract, result) and valid
+                valid = self._validate_unique_expose_ids(contract, result) and valid
             valid = self._validate_connector_names(contract, result) and valid
             # Read apart from the schema's verdict, like the repeated ids above: it looks at
             # the markers it can read and skips every other shape.
@@ -1376,6 +1405,30 @@ class FluidSchemaManager:
             )
             return False
         return valid
+
+    def _refuse_earlier_preview_or_tool_parts(
+        self, contract: Dict[str, Any], result: ValidationResult
+    ) -> bool:
+        """An error for an earlier preview, or one for each tool part a contract of 0.8.0 writes
+        at its old place (:mod:`fluid_build._tool_parts`). ``True`` when there was one."""
+        replaced = _schema_versions.why_preview_replaced(contract.get("fluidVersion"))
+        if replaced is not None:
+            result.add_error(replaced, event="contract_preview_replaced", pointer="/fluidVersion")
+            return True
+        # A part the schema of 0.8.0 lets through has no meaning there: the check of a contract
+        # accepts it; ``fluid validate`` and every command that acts refuse it.
+        parts = [
+            (path, name)
+            for path, name in _tool_parts.tool_parts(contract)
+            if not _tool_parts.advised(path)
+        ]
+        for path, name in parts:
+            result.add_error(
+                _tool_parts.message(contract, path, name),
+                event="contract_tool_part_not_read",
+                pointer=_tool_parts.pointer(path),
+            )
+        return bool(parts)
 
     def _validate_pre_land_hooks(self, contract: Dict[str, Any], result: ValidationResult) -> bool:
         """A build whose runner runs no pre-land hook names none in ``properties.preLand``.
@@ -1456,8 +1509,13 @@ class FluidSchemaManager:
             validation_notes,
             validation_warnings,
         )
-        from fluid_build.streaming.types import parse_type
+        from fluid_build.streaming.types import (
+            UnknownTypeName,
+            parse_type,
+            with_required_map_keys,
+        )
 
+        open_names = _schema_versions.at_least(contract.get("fluidVersion"), _tool_parts.SINCE)
         before = len(result.errors)
         for position, expose in enumerate(contract.get("exposes") or []):
             columns = (expose.get("contract") or {}).get("schema") or []
@@ -1467,9 +1525,13 @@ class FluidSchemaManager:
                         # The path the compiler labels the same column with, so the
                         # one error is reported once, below.
                         parse_type(
-                            column, path=f"exposes[{position}].contract.schema.{column['name']}"
+                            with_required_map_keys(column) if open_names else column,
+                            path=f"exposes[{position}].contract.schema.{column['name']}",
                         )
                     except ValueError as exc:
+                        # 0.8.0 takes any type name: the platform that lacks it says so.
+                        if open_names and isinstance(exc, UnknownTypeName):
+                            continue
                         result.add_error(
                             str(exc),
                             event="contract_streaming_types",
@@ -1814,6 +1876,9 @@ class FluidSchemaManager:
         # and the engine's own deferred build_runners edge would put one behind that leaf.
         engine = importlib.import_module("fluid_build.providers.quality_engine")
         expose_columns = engine.expose_columns
+        version = contract.get("fluidVersion")
+        # From 0.8.0 a rule that cannot be checked stops no run: a note, never a warning.
+        of_0_8 = engine.reads_as_0_8(version)
 
         for i, expose in enumerate(exposes):
             spec = expose.get("contract") if isinstance(expose, dict) else None
@@ -1823,9 +1888,14 @@ class FluidSchemaManager:
                 continue
             columns = expose_columns(expose)
             for j, rule in enumerate(rules):
-                found = _not_executed_reason(engine, expose, rule, columns)
+                found = None
+                judged = rule
+                if not of_0_8:
+                    found = _not_executed_reason(engine, expose, rule, columns)
+                elif _monitored_window(engine, expose, rule):
+                    judged = {k: v for k, v in rule.items() if k not in ("window", "freshness")}
                 if found is None:
-                    skipped = engine.rule_not_checked(rule, columns)
+                    skipped = engine.rule_not_checked(judged, columns, version)
                     if skipped is not None:
                         # A note whatever the severity: the rule stops no run.
                         result.add_note(
@@ -1853,8 +1923,13 @@ class FluidSchemaManager:
         schema: Dict[str, Any],
         result: ValidationResult,
         locate: Optional[Callable[..., Optional[str]]] = None,
+        *,
+        as_written: bool = False,
     ) -> bool:
-        """Validate using JSON Schema library."""
+        """Validate using JSON Schema library.
+
+        The errors of a tool part at its old place are left to
+        :meth:`check_whole_contract`, unless ``as_written``: the schema's own verdict."""
         try:
             # Create validator
             # Honour the schema's declared $schema. The FLUID schemas say
@@ -1864,7 +1939,12 @@ class FluidSchemaManager:
             validator = schema_validator(schema)
 
             # Validate and collect errors
-            errors = sorted(validator.iter_errors(contract), key=lambda e: e.path)
+            found = (
+                validator.iter_errors(contract)
+                if as_written
+                else _tool_parts.schema_errors(validator, contract)
+            )
+            errors = sorted(found, key=lambda e: e.path)
 
             for error in errors:
                 result.add_error(

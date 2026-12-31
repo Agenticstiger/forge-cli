@@ -26,7 +26,7 @@ import os
 import stat
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -34,6 +34,7 @@ from fluid_build.cli import _existing_files
 from fluid_build.cli._errors import FluidUserError, SchemaValidationError
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.cli.import_workflow import coerce_report, get_importer, importer_names
+from fluid_build.cli.import_workflow._held_version import OPTION, held_version, kept_line
 from fluid_build.cli.import_workflow._pysource import clean_chars
 from fluid_build.cli.import_workflow.airbyte import SERVER_URL_ENV as AIRBYTE_SERVER_URL_ENV
 from fluid_build.util.atomic_write import atomic_write_bytes
@@ -167,6 +168,12 @@ def _importer_for(tool: str):
     )
 
 
+def _held_at(out_arg: Optional[str]):
+    """The version of the contract that is where this import writes, by a contract's id and the
+    number of contracts."""
+    return lambda contract_id, count: held_version(_path_of(contract_id, count, out_arg))
+
+
 def _importer_options(args, tool: str) -> dict:
     """What the importer is given: the boundary, the conventions and DAGs directory when the
     user named them, the Airbyte endpoint, and the registry flags for the tools that read one."""
@@ -174,6 +181,10 @@ def _importer_options(args, tool: str) -> dict:
     # per output); every other tool keeps `project`, the default it always had.
     chosen_split = getattr(args, "split_by", None)
     options = {"split_by": chosen_split if tool in PROPOSING_TOOLS else chosen_split or "project"}
+    from fluid_build.cli.import_workflow import BUILTIN_IMPORTERS
+
+    if tool in BUILTIN_IMPORTERS:  # a plugin is given strings only
+        options[OPTION] = _held_at(getattr(args, "out_path", None))
     for dest in ("conventions", "dags"):
         if getattr(args, dest, None) is not None:
             options[dest] = getattr(args, dest)
@@ -242,6 +253,18 @@ def _write_planned(planned: List[_existing_files.Planned]) -> list[Path]:
     return _existing_files.write(planned, lambda f: _write_file(f.path, f.text, f.state), say)
 
 
+def _replaced_in_its_version(
+    planned: List[_existing_files.Planned], contracts: list
+) -> List[Tuple[Path, str]]:
+    """The files that ``--force`` replaces by a contract of the version they already name."""
+    return [
+        (file.path, str(contract.get("fluidVersion")))
+        for file, contract in zip(planned, contracts, strict=True)
+        if file.state in _existing_files.REPLACEABLE
+        and held_version(file.path) == contract.get("fluidVersion")
+    ]
+
+
 def run_import_from_tool(args, logger: logging.Logger, *, tool: str, source: Optional[str]) -> int:
     source = _require_source(tool, source)
     importer = _importer_for(tool)
@@ -251,6 +274,7 @@ def run_import_from_tool(args, logger: logging.Logger, *, tool: str, source: Opt
 
     force = bool(getattr(args, "force", False))
     planned = _plan_writes(contracts, getattr(args, "out_path", None))
+    kept = _replaced_in_its_version(planned, contracts) if OPTION in options else []
     if getattr(args, "dry_run", False):
         _print_proposal(contracts, planned, force=force)
         _print_report(report)
@@ -264,6 +288,8 @@ def run_import_from_tool(args, logger: logging.Logger, *, tool: str, source: Opt
     _existing_files.refuse(planned, force=force, also=also, named=named)
 
     written = _write_planned(planned)
+    for path, version in kept:
+        _line(kept_line(path, version))
     _print_report(report)
     if written:
         cprint("")
@@ -434,15 +460,10 @@ def _drift_report(args: Any, tool: str, source: str, paths: List[Path]) -> "Drif
 
 
 def _planned_paths(contracts: List[Dict[str, Any]], out_arg: Optional[str]) -> List[Path]:
-    """Where each contract goes: with one contract ``--out`` names the file, with several it names
-    the directory. What ``--check`` reads, too: the files the import writes, never a glob.
-    An ``--out`` that is a directory is the directory of one contract as well."""
-    if not contracts:
-        return []
-    if len(contracts) == 1 and not (out_arg and os.path.isdir(out_arg)):
-        return [Path(out_arg or _default_out_path(contracts[0]))]
-    out_dir = Path(out_arg) if out_arg else Path(".")
-    if out_arg and os.path.lexists(out_dir) and not out_dir.is_dir():
+    """Where each contract goes (:func:`_path_of`). What ``--check`` reads, too: the files the
+    import writes, never a glob."""
+    several = len(contracts) > 1
+    if several and out_arg and os.path.lexists(out_arg) and not Path(out_arg).is_dir():
         raise _flag_refusal(
             f"--out names a file, but this import writes {len(contracts)} files",
             f"With several products --out is the directory they are written to, and "
@@ -450,7 +471,17 @@ def _planned_paths(contracts: List[Dict[str, Any]], out_arg: Optional[str]) -> L
             "Pass a directory as --out (it is created when it is missing).",
             out=clean_chars(out_arg),
         )
-    return [out_dir / _default_out_path(contract) for contract in contracts]
+    return [_path_of(contract.get("id"), len(contracts), out_arg) for contract in contracts]
+
+
+def _path_of(contract_id: Optional[str], count: int, out_arg: Optional[str]) -> Path:
+    """Where one of ``count`` contracts goes: with one contract ``--out`` names the file, with
+    several it names the directory. An ``--out`` that is a directory is the directory of one
+    contract as well."""
+    name = _default_out_path({"id": contract_id})
+    if count == 1 and not (out_arg and os.path.isdir(out_arg)):
+        return Path(out_arg or name)
+    return (Path(out_arg) if out_arg else Path(".")) / name
 
 
 def _plan_writes(contracts: list, out_arg: Optional[str]) -> List[_existing_files.Planned]:

@@ -321,7 +321,11 @@ def generate_schema_yml(
         dq_rules = dq.get("rules", []) if isinstance(dq, dict) else []
 
         columns, model_tests = _build_column_tests(
-            schema_cols, dq_rules, tests_key=resolved_tests_key, capabilities=capabilities
+            schema_cols,
+            dq_rules,
+            tests_key=resolved_tests_key,
+            capabilities=capabilities,
+            fluid_version=contract.get("fluidVersion"),
         )
         _drop_tests_on(elsewhere, columns, expose_id, resolved_tests_key)
 
@@ -1134,6 +1138,7 @@ def _build_column_tests(
     *,
     tests_key: str = TESTS_KEY_LEGACY,
     capabilities: Optional["DbtCapabilities"] = None,
+    fluid_version: Any = None,
 ) -> tuple[List[Dict[str, Any]], List[Any]]:
     """Build dbt column + model test definitions from schema + DQ rules.
 
@@ -1143,7 +1148,9 @@ def _build_column_tests(
     both surfaces. Before, this path treated ``"*"`` as an ordinary column
     name and emitted ``- name: '*'``.
     """
-    rules_by_col, model_tests = _tm.partition_rules(dq_rules, schema_cols=schema_cols)
+    rules_by_col, model_tests = _tm.partition_rules(
+        dq_rules, schema_cols=schema_cols, fluid_version=fluid_version
+    )
     key = _tm.primary_key_columns(schema_cols)
     model_tests.extend(_tm.primary_key_tests(key, model_tests))
 

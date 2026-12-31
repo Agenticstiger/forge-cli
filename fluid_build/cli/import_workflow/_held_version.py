@@ -1,0 +1,118 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The FLUID version of the contract that is already where an import writes.
+
+A new contract declares the default version. Where a contract stands at the path an import writes,
+and names a version this package knows, the proposal is made for that version instead: its ids,
+how it holds a password, everything. So an upgrade of the package changes nothing in a contract
+nobody changed: the same import run again says what it said, ``--check`` compares like with like,
+and ``--force`` keeps the version a person chose.
+
+A version whose schema does not take what the import has to say is not kept, and neither is one of
+0.8 or later, where names and quality rules mean something else than the importers write.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, Mapping, Optional
+
+import yaml
+
+from fluid_build._schema_versions import from_08_on, is_known
+from fluid_build.util.safe_yaml import MAX_YAML_BYTES, load_yaml_safe, read_bounded_file
+
+from .registry import ImportReport
+
+#: The name the lookup travels under in an importer's ``options``: called with a contract's id and
+#: the number of contracts of the run, which together say where the contract is written.
+OPTION = "held_version"
+
+_SCHEMAS = Path(__file__).resolve().parents[2] / "schemas"
+
+
+def held_version(path: Path) -> Optional[str]:
+    """The ``fluidVersion`` of the contract at ``path``, when a proposal can be made for it.
+
+    ``None`` when nothing is there, when it is no regular file (a link is not followed) or cannot
+    be read as a contract, and for a version this package does not bundle or 0.8 and later."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        data = read_bounded_file(path, MAX_YAML_BYTES)
+        document = None if data is None else load_yaml_safe(data)
+    except (OSError, ValueError, yaml.YAMLError):  # what is there is judged where it is written
+        return None
+    version = document.get("fluidVersion") if isinstance(document, Mapping) else None
+    if not isinstance(version, str) or not is_known(version) or from_08_on(version):
+        return None
+    return version.strip()
+
+
+def version_for(
+    options: Optional[Mapping[str, Any]], contract_id: object, count: int
+) -> Optional[str]:
+    """The version held where the contract ``contract_id``, one of ``count``, is written."""
+    look: Optional[Callable[[str, int], Optional[str]]] = (options or {}).get(OPTION)
+    return look(str(contract_id), count) if look is not None else None
+
+
+@lru_cache(maxsize=8)
+def _validator(version: str) -> Any:
+    from fluid_build.schema_manager import schema_validator
+
+    text = (_SCHEMAS / f"fluid-schema-{version}.json").read_text(encoding="utf-8")
+    return schema_validator(json.loads(text))
+
+
+def schema_takes(contract: Mapping[str, Any]) -> bool:
+    """Whether the schema of the version ``contract`` names accepts it."""
+    return bool(_validator(str(contract["fluidVersion"])).is_valid(contract))
+
+
+def keep_versions(
+    contracts: Iterable[Dict[str, Any]], options: Optional[Mapping[str, Any]]
+) -> None:
+    """Give each contract the version held where it is written, when its schema takes it. For
+    an importer whose contract says the same in every version."""
+    contracts = list(contracts)
+    for contract in contracts:
+        held = version_for(options, contract.get("id"), len(contracts))
+        if held is not None and held != contract.get("fluidVersion"):
+            if schema_takes({**contract, "fluidVersion": held}):
+                contract["fluidVersion"] = held
+
+
+def built_for_held_version(
+    options: Optional[Mapping[str, Any]],
+    contract_id: str,
+    default: str,
+    build: Callable[[str, ImportReport], Dict[str, Any]],
+    report: ImportReport,
+) -> Dict[str, Any]:
+    """``build(version, report)`` for the version held where the one contract is written, else for
+    ``default``. For an importer whose contract depends on the version."""
+    held = version_for(options, contract_id, 1)
+    if held is not None and held != default:
+        trial = ImportReport()
+        contract = build(held, trial)
+        if schema_takes(contract):
+            report.mapped_one_to_one.extend(trial.mapped_one_to_one)
+            report.required_defaults.extend(trial.required_defaults)
+            report.unsupported.extend(trial.unsupported)
+            report.notes.extend(trial.notes)
+            return contract
+    return build(default, report)
+
+
+def kept_line(path: object, version: str) -> str:
+    """What is said when ``--force`` replaced a contract and kept its version."""
+    return (
+        f"Kept fluidVersion {version} of {path}. To change it, write that version in the "
+        "contract and run the import again with --force."
+    )

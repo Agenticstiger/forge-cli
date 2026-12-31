@@ -71,9 +71,11 @@ from fluid_build.util.contract import (
     get_primary_build,
     is_databricks_job_build,
     is_externally_run_build,
+    is_multi_stage_build,
     is_spark_job_build,
     runtime_platform,
 )
+from fluid_build.util.contract import declares_sql as _declares_sql
 from fluid_build.util.location_scheme import has_scheme, url_scheme
 
 
@@ -129,18 +131,6 @@ class Stage:
     sql: str
     tables: Tuple[str, ...]
     depends_on: Tuple[str, ...]
-
-
-def is_multi_stage_build(build: Mapping[str, Any]) -> bool:
-    """``pattern: multi-stage`` with a non-empty ``properties.stages``."""
-    props = build.get("properties")
-    return (
-        str(build.get("pattern") or "").strip().lower() == "multi-stage"
-        # a build of another engine (dbt, glue, databricks ...) is that engine's to run
-        and str(build.get("engine") or "").strip().lower() in ("", "sql")
-        and isinstance(props, Mapping)
-        and bool(props.get("stages"))
-    )
 
 
 def _stage_error(code: str, build_id: str, what: str, why: str, fix: str, **extras: Any):
@@ -1280,27 +1270,6 @@ def _landed_by_runner(expose_id: Any, builds: List[Dict[str, Any]]) -> List[str]
         for i, b in enumerate(builds)
         if any(b is p for p in producers)
     ]
-
-
-def _declares_sql(build: Mapping[str, Any]) -> bool:
-    """Whether a build names SQL for this planner to run, in the three places
-    :func:`_extract_sql` looks: ``properties.sql``, the legacy
-    ``transformation.properties.model`` path and ``build.sql``.
-
-    It opens no file and trusts no shape: :func:`local_iceberg_exposes` also runs
-    at validate, on a contract that may be invalid, and a model path is contract
-    text a gate must not open. A build that names a model has SQL to run, found
-    or not.
-    """
-    props = build.get("properties")
-    transformation = build.get("transformation")
-    trans_props = transformation.get("properties") if isinstance(transformation, Mapping) else None
-    named = (
-        props.get("sql") if isinstance(props, Mapping) else None,
-        trans_props.get("model") if isinstance(trans_props, Mapping) else None,
-        build.get("sql"),
-    )
-    return any(isinstance(value, str) and value.strip() for value in named)
 
 
 def local_iceberg_exposes(contract: Mapping[str, Any]) -> List[Tuple[int, Mapping[str, Any]]]:

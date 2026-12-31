@@ -13,12 +13,15 @@ import re
 from pathlib import Path
 from typing import Any, Collection, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
-SCHEMA_FILE_PATTERN = re.compile(r"^fluid-schema-(\d+\.\d+(?:\.\d+)?)\.json$")
+#: A number with ``-preview.N`` is a preview: the hyphen says so, no list.
+SCHEMA_FILE_PATTERN = re.compile(r"^fluid-schema-(\d+\.\d+(?:\.\d+)?(?:-preview\.\d+)?)\.json$")
 
 
 def _in_order(version: str) -> Tuple[int, ...]:
-    numbers = [int(part) for part in version.split(".")]
-    return (*numbers, *[0] * (3 - len(numbers)))
+    number, _, preview = version.partition("-preview.")
+    numbers = [int(part) for part in number.split(".")]
+    finished = (0, int(preview)) if preview else (1, 0)
+    return (*numbers, *[0] * (3 - len(numbers)), *finished)
 
 
 def bundled_versions() -> List[str]:
@@ -122,19 +125,68 @@ def is_known(version: object) -> bool:
     return str(version).strip() in BUNDLED_VERSIONS
 
 
+def newer_preview(version: object) -> Optional[str]:
+    """The bundled preview that took the place of ``version``, an earlier preview of the same
+    number, or ``None``. Only the newest preview of a number is read."""
+    key = order_key(version)
+    if key is None or key[3] or key[4][0] != (1, 0, "preview"):
+        return None
+    for known in BUNDLED_VERSIONS:
+        found = order_key(known)
+        if found is not None and not found[3] and found[:3] == key[:3] and key < found:
+            return known
+    return None
+
+
+def why_preview_replaced(version: object) -> Optional[str]:
+    """Why ``version`` is not read, when a newer preview of its number is bundled."""
+    newest = newer_preview(version)
+    if newest is None:
+        return None
+    return (
+        f"The contract says fluidVersion {_shown(version)}, an earlier preview. This "
+        f"data-product-forge reads only the newest one: set fluidVersion to '{newest}' and "
+        "check the contract with fluid validate."
+    )
+
+
+def from_08_on(version: object) -> bool:
+    """Whether ``version`` is 0.8 or later, a preview of it included. Such a contract writes
+    each name as it is meant, and its quality rules mean what FLUID 0.8.0 says. Of such a
+    version no schema is downloaded, written to the download cache or read from it: a release
+    from before this one would read the file there and act on a contract it does not know."""
+    key = order_key(version)
+    return key is not None and key[:2] >= (0, 8)
+
+
+def why_no_schema(version: object) -> str:
+    """What to say when there is no schema of ``version`` to check a contract against."""
+    said = f"Schema not available for version {version}"
+    if not from_08_on(version):
+        return said
+    return (
+        f"{said}: this data-product-forge does not know it. It knows "
+        f"{', '.join(BUNDLED_VERSIONS)}. Upgrade data-product-forge."
+    )
+
+
 def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
     """Why no command may act on ``contract``: ``(the error's event, the reason)``, or ``None``.
 
     A version this package bundles no schema for, and any ``requiredExtensions`` entry, mean a
     part of the contract would be ignored without anybody knowing what it says. A contract
     without a ``fluidVersion``, or of a line before 0.7, is left to the checks that have
-    always judged it.
+    always judged it. So do an earlier preview, and a tool part at its old place in a contract
+    of 0.8.0 (:mod:`fluid_build._tool_parts`).
     """
     if not isinstance(contract, Mapping):
         return None
     version = contract.get("fluidVersion")
     key = order_key(version)
     before_07 = of_a_removed_line(version) or (key is not None and key[:2] < (0, 7))
+    replaced = why_preview_replaced(version)
+    if replaced is not None:
+        return "contract_preview_replaced", replaced
     if version not in (None, "") and not before_07 and not is_known(version):
         return (
             "contract_version_unknown",
@@ -150,7 +202,11 @@ def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
             "this data-product-forge does not know any required extension. It knows FLUID "
             f"{', '.join(BUNDLED_VERSIONS)}.",
         )
-    return None
+    from ._column_type_gate import why_not_act as why_type  # it asks this module too
+    from ._tool_parts import refusal  # it asks this module for the version
+
+    reason = refusal(contract)
+    return ("contract_tool_part_not_read", reason) if reason else why_type(contract)
 
 
 def _shown(value: object) -> str:

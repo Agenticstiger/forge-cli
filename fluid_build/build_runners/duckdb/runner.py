@@ -32,10 +32,12 @@ import hashlib
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import tempfile
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -3129,7 +3131,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     # without quality gates pay zero overhead. Quality config comes
     # from ``properties.quality`` on the build (read once via the
     # acquisition-common props extractor).
-    from .._dlq import DLQConfig, DLQWriter
+    from .._dlq import DLQConfig, DLQOverflowError, DLQWriter
 
     quality_config = build_props.get("quality") or {}
     quality_gates = quality_config.get("gates") or []
@@ -3166,8 +3168,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     def dead_letter_writer() -> "DLQWriter":
         nonlocal dlq_writer
         if dlq_writer is None:
+            # The schema gives a DuckDB build no place to raise the cap.
             dlq_writer = DLQWriter(
-                config=DLQConfig.from_dict(quality_config.get("dlq")),
+                config=dataclasses.replace(
+                    DLQConfig.from_dict(quality_config.get("dlq")), cap_setting=""
+                ),
                 run_id=ctx.run_id,
                 default_root=Path(ctx.workdir) / ".fluid",
                 product_id=ctx.product_id,
@@ -3175,6 +3180,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
             )
         return dlq_writer
 
+    unnameable = _stream_files_refusal(ctx, streams_to_run, out_dir)
+    if unnameable:
+        return _refused_run(ctx, streams_to_run, started_at, t_start, unnameable)
     try:
         con = secure_duckdb_connect(
             ":memory:",
@@ -3408,7 +3416,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     type(exc).__name__,
                 )
                 failures += 1
-                if masker is not None and masker.has_distortion:
+                if isinstance(exc, DLQOverflowError):
+                    # Its own text is two words: the reason and the folder are in these.
+                    shown = f"{exc.what}: {exc.why} {exc.fix}"
+                elif masker is not None and masker.has_distortion:
                     # The engine repeats the operands of a failing statement, and with a
                     # distortion those are distorted values: keep the column and the reason.
                     from fluid_build.distortion._apply import safe_message
@@ -3696,7 +3707,46 @@ def _resolve_destination_path(
         if path and len(ctx.source.streams) <= 1:
             return _binding_landing(ctx, binding, loc, stream, sink_format)
     ext = {"parquet": "parquet", "csv": "csv", "json": "ndjson"}.get(sink_format, sink_format)
-    return str(default_dir / f"{stream}.{ext}")
+    target = default_dir / f"{stream}.{ext}"
+    # A stream that is a relative path keeps its folders, inside ``default_dir``. An absolute
+    # one names its file by itself, and a '..' is refused before the run writes
+    # (:func:`_stream_files_refusal`): neither gets a folder here.
+    path = Path(stream)
+    plain = not (path.anchor or ".." in path.parts or url_scheme(stream))
+    if target.parent != default_dir and plain:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    return str(target)
+
+
+def _stream_files_refusal(ctx: RunContext, streams: List[str], out_dir: Path) -> Optional[str]:
+    """Why the streams cannot each have a file of its own in ``out_dir``, else ``None``. Only
+    for a run that names its files after its streams."""
+    if _bigquery_target(ctx) is not None or _is_databricks_binding(ctx):
+        return None
+    binding, loc = _binding_and_location(ctx)
+    if binding and loc.get("path") and len(ctx.source.streams) <= 1:
+        return None
+    for stream in streams:
+        if ".." in Path(stream).parts and not url_scheme(stream):
+            return (
+                f"stream {stream!r} cannot name a file in {out_dir.name}/: the rows of a stream "
+                f"go to {out_dir.name}/<stream>, so it may not hold '..'. Name the file without "
+                "it, or name it in source.connection.uri and give the stream a plain name."
+            )
+    # macOS and Windows take "People" and "people" for one file.
+    one_case = (out_dir.parent / out_dir.name.upper()).exists()
+    taken: Dict[str, str] = {}
+    for stream in streams:
+        name = os.path.abspath(os.path.join(out_dir, stream))
+        if one_case:
+            name = unicodedata.normalize("NFD", name).casefold()
+        other = taken.setdefault(name, stream)
+        if other != stream:
+            return (
+                f"streams {other!r} and {stream!r} would write one file in {out_dir.name}/, "
+                "and one would replace the other. Give each stream a file of its own."
+            )
+    return None
 
 
 def _binding_landing(
@@ -4541,9 +4591,15 @@ def execute_duckdb_build(
     if result.state is RunState.PARTIAL:
         from fluid_build._errors import PartialFailureError
 
+        from .._dlq import state_root_flag
+
         succeeded = [s.name for s in result.streams if s.state is RunState.SUCCEEDED]
         failed = [s.name for s in result.streams if s.state is not RunState.SUCCEEDED]
-        raise PartialFailureError.for_streams(succeeded=succeeded, failed=failed)
+        status = ["fluid", "runs", "status", ctx.product_id, "--build", ctx.build_id]
+        status += state_root_flag(store.root)
+        raise PartialFailureError.for_streams(
+            succeeded=succeeded, failed=failed, status_command=shlex.join(status)
+        )
 
     # PARTIAL was already raised above as PartialFailureError, so
     # finalize only sees SUCCEEDED or hard failures. The success-set

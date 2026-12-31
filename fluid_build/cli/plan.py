@@ -25,7 +25,7 @@ from fluid_build.cli.console import cprint, cprint_literal, warning
 
 from .._contract_loader import refuse_unknown_contract
 from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
-from .._schema_versions import at_least
+from .._schema_versions import at_least, from_08_on
 
 # 11-stage pipeline: stage-6 → stage-7 plan-binding. ``plan.json`` carries
 # ``bundleDigest`` (pins input bundle) + ``planDigest`` (catches an accidental
@@ -1360,6 +1360,12 @@ def _gate_contract_for_plan_or_apply(
             if command == "plan"
             else f"{command.replace(' ', '_')}_contract_invalid"
         )
+        # From 0.8 on a contract can be refused without being invalid: it is not consistent.
+        refused = (
+            "a contract that ``fluid validate`` reports errors in. Run it for the full report."
+            if from_08_on(contract.get("fluidVersion"))
+            else "a schema-invalid contract. Run ``fluid validate`` for the full report."
+        )
         raise CLIError(
             1,
             event,
@@ -1369,8 +1375,7 @@ def _gate_contract_for_plan_or_apply(
                 "errors": errors,
                 "message": (
                     f"Contract validation failed with {len(errors)} error(s); "
-                    f"``fluid {command}`` will not proceed on a schema-invalid "
-                    f"contract. Run ``fluid validate`` for the full report."
+                    f"``fluid {command}`` will not proceed on {refused}"
                 ),
             },
         )
@@ -1385,6 +1390,9 @@ def _gate_contract_for_plan_or_apply(
 
     # A bucket written as an address: every reader would put its own scheme in front of it.
     refuse_bucket_addresses(contract)
+
+    # A location field of a 0.8 contract that nothing reads would be ignored without a word.
+    refuse_unread_location_fields(contract)
 
     # Gate 5 - a change-data-capture sink whose sink.changes is missing where it must be
     # declared, or names an ``apply`` nothing would read (``build_runners/_sink_changes``,
@@ -1403,6 +1411,20 @@ def _gate_contract_for_plan_or_apply(
         if local_masking:
             _refuse_local_masking(contract)
             _refuse_code_beside_sql(contract)
+
+
+def refuse_unread_location_fields(contract: Dict[str, Any]) -> None:
+    """Refuse a location field of a FLUID 0.8 contract that no code reads for its platform and
+    format (``_location_fields``). ``fluid validate`` names the same fields."""
+    from fluid_build._location_fields import unread
+
+    found = [message for _pointer, message in unread(contract)]
+    if found:
+        raise CLIError(
+            1,
+            "contract_location_field_not_read",
+            {"message": " ".join(found), "errors": found},
+        )
 
 
 def _refuse_shared_addresses(contract: Dict[str, Any]) -> None:

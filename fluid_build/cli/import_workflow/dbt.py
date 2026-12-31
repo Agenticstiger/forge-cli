@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from fluid_build.util.quality_rule_readers import valid_values_share
 from fluid_build.util.source_names import holds_placeholder, usable_table, without_env_reference
 
+from ._held_version import keep_versions
 from .registry import Importer, ImportReport
 
 # Manifest schema v9 (dbt 1.5, May 2023) is where column constraints
@@ -167,6 +168,8 @@ class DbtManifestImporter(Importer):
         catalog = _load_catalog(manifest_path, options, report)
         manifest = _with_usable_names(manifest, catalog, report)
         contracts = _build_contracts(manifest, manifest_path, version, catalog, report, split_by)
+        # After the move to the version that holds relationships: an older one is not taken
+        keep_versions(contracts, options)
         return contracts, report
 
 

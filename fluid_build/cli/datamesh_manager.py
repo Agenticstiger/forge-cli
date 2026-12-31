@@ -25,6 +25,7 @@ import json
 import logging
 import sys
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal, success
 from fluid_build.cli.console import error as console_error
 
@@ -554,6 +555,7 @@ def _cmd_publish(args, logger=None):
             )
         if rc != 0:
             return rc
+        contract = leave_out_extensions(contract, "The Data Mesh Manager publish")
 
         provider = _make_provider(args)
 

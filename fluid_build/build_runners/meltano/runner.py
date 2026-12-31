@@ -838,7 +838,8 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
                 )
                 result["records"][stream] = cleaned
             except DLQOverflowError as exc:
-                return _failed(ctx, started_at, t_start, f"DLQ overflow on stream {stream}: {exc}")
+                said = f"DLQ overflow on stream {stream}: {exc.why} {exc.fix}"
+                return _failed(ctx, started_at, t_start, said)
     except Exception as exc:  # noqa: BLE001 — hook chain is best-effort
         LOG.warning("meltano hook chain failed: %s", exc)
 

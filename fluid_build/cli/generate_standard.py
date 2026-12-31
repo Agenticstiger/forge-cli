@@ -31,6 +31,7 @@ import logging
 import os
 import sys
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli.console import cprint
 from fluid_build.cli.console import error as console_error
 
@@ -224,7 +225,12 @@ def _write_odps_document(
     bare ODPS document (``{schema, version, product}``) per the upstream spec, not
     the FLUID-internal wrapper.
     """
-    c = resolve_for_export(load_contract_with_overlay(contract_path, env, logger))
+    c = resolve_for_export(
+        leave_out_extensions(
+            load_contract_with_overlay(contract_path, env, logger, names=False),
+            "The export",
+        )
+    )
     spec_name = f"Open Data Product Specification v{provider.opds_version}"
     rendered = provider.render(c)
 
@@ -349,7 +355,12 @@ def _export_odcs(
     # ``--env`` is accepted by this command, so it has to be applied here too.
     # Loading without the overlay exported the base contract and said nothing,
     # so `--env prod` silently produced the dev topic / database.
-    c = resolve_for_export(load_contract_with_overlay(contract_path, env, logger))
+    c = resolve_for_export(
+        leave_out_extensions(
+            load_contract_with_overlay(contract_path, env, logger, names=False),
+            "The export",
+        )
+    )
     provider = OdcsProvider(version=odcs_version)
     results = provider.render_all_ports(c)  # [(expose_id, odcs_doc), ...]
 
@@ -413,7 +424,12 @@ def _export_odps_bitol(contract_path: str, env, out: str, logger: logging.Logger
 
         # Same as ODCS above: ``--env`` has to reach the loader or the overlay
         # is accepted and ignored.
-        c = resolve_for_export(load_contract_with_overlay(contract_path, env, logger))
+        c = resolve_for_export(
+            leave_out_extensions(
+                load_contract_with_overlay(contract_path, env, logger, names=False),
+                "The export",
+            )
+        )
         provider = BitolOdpsProvider()
         provider.strict_validation = False  # bare-product flow shouldn't enforce sibling validation
         bundle = provider.render(c)
@@ -429,7 +445,12 @@ def _export_odps_bitol(contract_path: str, env, out: str, logger: logging.Logger
         return 0
     except ImportError:
         # Fallback
-        c = resolve_for_export(load_contract_with_overlay(contract_path, env, logger))
+        c = resolve_for_export(
+            leave_out_extensions(
+                load_contract_with_overlay(contract_path, env, logger, names=False),
+                "The export",
+            )
+        )
         import yaml as _yaml
 
         odps_bitol = {

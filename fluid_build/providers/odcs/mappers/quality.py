@@ -65,6 +65,7 @@ from collections.abc import Mapping, MutableMapping
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fluid_build.util.column_type import read_enum_list, write_enum_list
+from fluid_build.util.dq_checks import Reading, reading_of
 from fluid_build.util.dq_rule_kind import is_condition
 from fluid_build.util.quality_rule_readers import valid_values_share
 
@@ -312,6 +313,7 @@ def _attach_declared_quality(
     }
 
     placed: Set[str] = set()  # ids this export placed, as against ones it arrived with
+    fluid_version = (getattr(ctx, "fluid", None) or {}).get("fluidVersion")
     dq = contract.get("dq")
     rules = dq.get("rules") if isinstance(dq, Mapping) else None
     for rule in rules or []:
@@ -319,11 +321,18 @@ def _attach_declared_quality(
             continue
         if is_condition(rule):
             continue  # a declared rule about valid data: data_rules.export writes its sql rule
-        check, reason = _dq_rule_to_quality(rule)
+        schema = contract.get("schema")
+        reading = reading_of(rule, schema, fluid_version)
+        check, reason = _dq_rule_to_quality(rule, reading)
         columns: List[str] = []
         if check is not None and rule.get("type") in _DQ_LIBRARY_METRICS:
             columns, reason = _dq_rule_columns(rule, properties)
             if not columns:
+                check = None
+        arguments: Dict[str, Any] = {}
+        if check is not None and reading is not None and rule.get("type") == "valid_values":
+            arguments, reason = _allowed_arguments(rule, schema, columns)
+            if reason:
                 check = None
         if check is None:
             ctx.logger.warning(
@@ -374,7 +383,7 @@ def _attach_declared_quality(
                 rule_id = _claim(rule_id, taken)
             taken.add(rule_id)
             placed.add(rule_id)
-            _append_quality(target, {"id": rule_id, **check})
+            _append_quality(target, {"id": rule_id, **check, **arguments.get(column, {})})
 
     for expr in contract.get("quality") or []:
         if not isinstance(expr, Mapping) or not expr.get("expression"):
@@ -384,6 +393,24 @@ def _attach_declared_quality(
             continue
         taken.add(rule_id)
         _append_quality(obj, {"id": rule_id, **_expression_to_quality(expr)})
+
+
+def _allowed_arguments(
+    rule: Mapping[str, Any], schema: Any, columns: List[str]
+) -> Tuple[Dict[str, Any], str]:
+    """For a 0.8.0 ``valid_values`` rule, the ``validValues`` each of ``columns`` is checked
+    against, read as ``fluid test`` reads them; ``({}, reason)`` when a column allows values no
+    list says, because an ``invalidValues`` check without the list compares with nothing."""
+    from fluid_build.providers.quality_engine import value_domain
+
+    declared = [dict(c) for c in schema or [] if isinstance(c, Mapping)]
+    found: Dict[str, Any] = {}
+    for column in columns:
+        domain = value_domain(dict(rule), declared, column)
+        if not domain.values or domain.pattern or domain.bounds or domain.reference is not None:
+            return {}, f"no list of values says what column {column} allows"
+        found[column] = {"arguments": {"validValues": list(domain.values)}}
+    return found, ""
 
 
 def _composite_uniqueness(
@@ -474,8 +501,13 @@ def _append_quality(target: Dict[str, Any], check: Dict[str, Any]) -> None:
     target["quality"] = list(target.get("quality") or []) + [check]
 
 
-def _dq_rule_to_quality(rule: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
-    """One FLUID ``dqRule`` as an ODCS quality rule, or ``(None, reason)``."""
+def _dq_rule_to_quality(
+    rule: Mapping[str, Any], reading: Optional[Reading] = None
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """One FLUID ``dqRule`` as an ODCS quality rule, or ``(None, reason)``. ``reading`` is the
+    rule of a 0.8.0 contract as that version defines it (``util/dq_checks.py::reading_of``)."""
+    if reading is not None and reading.not_checked is not None:
+        return None, f"it {reading.not_checked[0]}. {reading.not_checked[1]}"
     rule_type = rule.get("type")
     description = rule.get("description")
     selector = rule.get("selector")
@@ -483,6 +515,11 @@ def _dq_rule_to_quality(rule: Mapping[str, Any]) -> Tuple[Optional[Dict[str, Any
     library = _DQ_LIBRARY_METRICS.get(rule_type)
     if library:
         metric, dimension = library
+        if reading is not None and rule_type == "valid_values" and reading.share is not None:
+            return None, (
+                "it asks for a share of the rows with a value, and ODCS invalidValues counts "
+                "over all rows"
+            )
         comparison, reason = _dq_threshold(rule)
         if comparison is None:
             return None, reason
@@ -879,9 +916,9 @@ def _enum_rule(
     """An enum ``validationRules`` entry as an ``invalidValues`` rule whose ``validValues`` also
     hold the column's placeholder values (``RFC-data-rules.md`` 4); with placeholder prefixes,
     a ``sql`` rule (:func:`_enum_with_prefixes`)."""
-    # The constraint is one string: values separated by commas, each a
-    # quoted string as SQL writes one or plain text (RFC-data-rules.md 2.3).
-    values = read_enum_list(constraint)
+    # The constraint is one string: values separated by commas or ``|``, as ``fluid test``
+    # reads it, each a quoted string as SQL writes one or plain text (RFC-data-rules.md 2.3).
+    values = read_enum_list(constraint, "|,")
     exempt_values, exempt_prefixes = placeholders
     if exempt_prefixes:
         return _enum_with_prefixes(name, values + exempt_values, exempt_prefixes, message, dialect)

@@ -27,6 +27,7 @@ from typing import Any, Dict, Iterator, Tuple
 import pytest
 import yaml
 
+from fluid_build._schema_versions import order_key
 from fluid_build.providers._export_safety import carried_builds
 from fluid_build.providers.odcs import OdcsProvider
 from fluid_build.providers.odcs.mappers.normalize import (
@@ -40,8 +41,8 @@ pytestmark = pytest.mark.unit
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _version_key(version: str) -> Tuple[int, ...]:
-    return tuple(int(part) for part in str(version).split("."))
+def _version_key(version: str) -> Tuple[Any, ...]:
+    return order_key(version) or ()
 
 
 SNOWFLAKE_CONTRACT: Dict[str, Any] = {

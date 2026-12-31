@@ -39,6 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli import _odps_draft_export
 from fluid_build.cli._common import CLIError, print_cli_error_to_stderr, write_report
 from fluid_build.cli.console import cprint, cprint_json
@@ -182,7 +183,12 @@ def cmd_opds_export(args: argparse.Namespace, logger: logging.Logger) -> int:
         from fluid_build.cli._export_env import resolve_for_export
 
         contract = resolve_for_export(
-            load_contract_with_overlay(args.contract, getattr(args, "env", None), logger)
+            leave_out_extensions(
+                load_contract_with_overlay(
+                    args.contract, getattr(args, "env", None), logger, names=False
+                ),
+                "The ODPS export",
+            )
         )
     except Exception as e:
         logger.error("contract_load_failed", extra={"error": str(e)})

@@ -25,7 +25,16 @@ from typing import (
     Tuple,
 )
 
-from fluid_build._schema_versions import at_least, of_a_removed_line, older_than, why_not_act
+from fluid_build import _column_type_gate, _tool_parts
+from fluid_build._open_names import builds_that_run_nothing, findings
+from fluid_build._schema_versions import (
+    at_least,
+    from_08_on,
+    is_preview,
+    of_a_removed_line,
+    older_than,
+    why_not_act,
+)
 from fluid_build.cli.console import cprint, cprint_json, cprint_literal
 from fluid_build.cli.console import error as console_error
 from fluid_build.observability.tracing import traced_stage as _traced_stage
@@ -578,8 +587,9 @@ def _spec_only_result(
     logger: logging.Logger,
     locate: Optional[Callable[..., Optional[str]]] = None,
 ) -> ValidationResult:
-    """``--spec-only``: ``contract`` against the schema of the version it names, and nothing
-    else. No check of the whole contract, lint, plugin, file beside it or variable."""
+    """``--spec-only``: ``contract`` against the schema of the version it names, for 0.8 with
+    its rules of consistency and its advice, and nothing else. No check of forge-cli's own,
+    lint, plugin, file beside it or variable."""
     from fluid_build.schema_manager import SchemaVersion, ValidationResult
 
     start = time.time()
@@ -600,7 +610,12 @@ def _spec_only_result(
     except CLIError as exc:  # this run ends with 0 or 1
         raise CLIError(1, exc.event, exc.context)
     schema = schema_manager.get_schema(result.schema_version, offline_only=True)
-    schema_manager._validate_with_jsonschema(contract, schema, result, locate)
+    schema_manager._validate_with_jsonschema(contract, schema, result, locate, as_written=True)
+    if not result.errors:  # for 0.8 the rules of consistency and the advice are FLUID's too
+        from fluid_build._spec_results import add_advice, add_consistency
+
+        add_consistency(result, contract)
+        add_advice(result, contract)
     result.validation_time = time.time() - start
     return result
 
@@ -1080,7 +1095,7 @@ def _drop_preview_versions(versions: list[SchemaVersion]) -> list[SchemaVersion]
     import fluid_build.cli.validate as _self
 
     preview = _self.FluidSchemaManager.PREVIEW_VERSIONS
-    return [v for v in versions if str(v) not in preview]
+    return [v for v in versions if not is_preview(str(v), preview)]
 
 
 def _find_latest_compatible_version(args, schema_manager: FluidSchemaManager) -> SchemaVersion:
@@ -1363,6 +1378,17 @@ def _run_contract_rules(
     import fluid_build.cli.validate as _self
 
     _note_that_no_command_acts(validation_result, contract)
+    _refuse_advised_tool_part(validation_result, contract)
+    _column_type_gate.report(validation_result, contract)
+    for unknown in findings(contract):
+        validation_result.add_error(
+            str(unknown), event="contract_name_unknown", pointer=unknown.pointer
+        )
+    for idle in builds_that_run_nothing(contract):
+        validation_result.add_note(
+            idle.note, event="contract_build_runs_nothing", pointer=idle.pointer
+        )
+    contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
 
     # FLUID 0.7.1+ governance validation
     if target_version and target_version >= _self.SchemaVersion.parse("0.7.1"):
@@ -2097,6 +2123,26 @@ def _run_contract_rules(
         _reference_check(validation_result, contract, args, logger)
         _authoring_lint_check(validation_result, contract, locate)
 
+    _add_specification_results(validation_result, contract)
+
+
+def _add_specification_results(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """For a valid contract of FLUID 0.8, its advice, and each location field that nothing in
+    forge-cli reads (``fluid plan`` and ``fluid apply`` refuse those). Its rules of consistency
+    are among the checks of the whole contract (``check_whole_contract``)."""
+    if _has_schema_errors(validation_result):
+        return
+    from fluid_build._location_fields import unread
+    from fluid_build._spec_results import add_advice
+
+    add_advice(validation_result, contract)
+    for where, message in unread(contract):
+        validation_result.add_error(
+            message, event="contract_location_field_not_read", pointer=where
+        )
+
 
 def _privacy_check(
     validation_result: ValidationResult, contract: Dict[str, Any], args: Any, logger: Any
@@ -2482,7 +2528,8 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
     that accepts one condition over the expose's columns with built-in functions only. On any
     other platform it reports the rule as not executed at its severity, so a rule that can never
     run there is a warning when its severity is error and a note otherwise, as for every rule that
-    cannot run. A warning fails only under --strict.
+    cannot run. A warning fails only under --strict. A rule of a contract of 0.8.0 is reported as
+    not checked there, and is a note.
     """
     from fluid_build._validation_issues import json_pointer
 
@@ -2495,6 +2542,8 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
         binding = expose.get("binding")
         platform = str(binding.get("platform") or "") if isinstance(binding, Mapping) else ""
         runs_on = _QUALITY_RUNS_ON.get(platform)
+        # From 0.8.0 a rule that cannot be checked stops no run: a note, whatever its severity.
+        of_0_8 = from_08_on(contract.get("fluidVersion"))
         for j, entry in enumerate(entries):
             entry = entry if isinstance(entry, Mapping) else {}
             rule = entry.get("rule") if isinstance(entry.get("rule"), str) else f"quality[{j}]"
@@ -2511,12 +2560,13 @@ def _quality_run_check(validation_result: ValidationResult, contract: Mapping[st
             where = platform or "a platform with no live check"
             add = (
                 validation_result.add_warning
-                if entry.get("severity") == "error"
+                if entry.get("severity") == "error" and not of_0_8
                 else validation_result.add_note
             )
+            said = "not checked" if of_0_8 else "not executed at its severity"
             add(
                 f"exposes[{i}].contract.quality[{j}] ({rule}): `fluid test` never runs this "
-                f"expression on {where}; it reports the rule as not executed at its severity.",
+                f"expression on {where}; it reports the rule as {said}.",
                 event="contract_quality_expression",
                 pointer=pointer,
                 fix="Run the contract on local DuckDB, BigQuery or Databricks, or state the "
@@ -2678,15 +2728,47 @@ def _note_that_no_command_acts(
     validation_result: ValidationResult, contract: Mapping[str, Any]
 ) -> None:
     """A note, never a warning, for a contract this report reads and no command acts on: one of
-    a version whose schema was downloaded, say."""
+    a version whose schema was downloaded, say. From 0.8 on a required extension is an error of
+    the report, one at each entry, as a name nobody knows is."""
     unknown = why_not_act(contract)
-    if unknown is not None:
+    # These are errors of this report already.
+    said = ("contract_preview_replaced", "contract_tool_part_not_read", _column_type_gate.EVENT)
+    if unknown is None or unknown[0] in said:
+        return
+    event, reason = unknown
+    if not from_08_on(contract.get("fluidVersion")):
         validation_result.add_note(
-            f"{unknown[1]} This is a report on it: no command of this data-product-forge will "
+            f"{reason} This is a report on it: no command of this data-product-forge will "
             "act on it.",
             event="contract_not_acted_on",
             pointer="/fluidVersion",
         )
+    # A version nobody knows is the schema's error: from 0.8 on no schema is downloaded.
+    elif event == "contract_required_extension_unknown":
+        required = contract.get("requiredExtensions")
+        several = isinstance(required, list)
+        for pointer in (
+            [f"/requiredExtensions/{n}" for n in range(len(required))]
+            if several
+            else ["/requiredExtensions"]
+        ):
+            validation_result.add_error(
+                f"{reason} Upgrade data-product-forge.", event=event, pointer=pointer
+            )
+
+
+def _refuse_advised_tool_part(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """The tool parts the check of a contract accepts (``_tool_parts.advised``): this report
+    refuses each, as every command that acts does."""
+    for path, name in _tool_parts.tool_parts(contract):
+        if _tool_parts.advised(path):
+            validation_result.add_error(
+                _tool_parts.message(contract, path, name),
+                event="contract_tool_part_not_read",
+                pointer=_tool_parts.pointer(path),
+            )
 
 
 def _old_form_check(
@@ -4583,9 +4665,12 @@ def _json_document(result: ValidationResult, args: Any, report: Any = None) -> D
     if result.notes:
         # Only when there is one: a contract without notes keeps the document it always had.
         output["notes"] = result.notes
+    from fluid_build._spec_results import listed
     from fluid_build._validation_issues import build_issues
     from fluid_build.util.masked_values import mask_printed
 
+    # FLUID 0.8 alone: the errors that are "not consistent", and the advice with its ids.
+    output.update(mask_printed(listed(result)))
     issues = build_issues(result)
     if issues:
         # Each finding again, with its code, pointer, fix and example: only when there
@@ -4665,12 +4750,17 @@ def _output_text_results(result: ValidationResult, args, logger: logging.Logger)
         cprint(result.get_summary())
         cprint()
 
-    # Errors
-    if result.errors:
+    # Errors. FLUID 0.8 has its own list of those that are not consistent.
+    from fluid_build._spec_results import ADVICE, INCONSISTENT, of_event
+
+    inconsistent = of_event(result, INCONSISTENT, result.errors)
+    advice = of_event(result, ADVICE, result.notes)
+    errors = [e for e in result.errors if args.quiet or e not in inconsistent]
+    if errors:
         if not args.quiet:
             cprint("Validation Errors:")
             cprint("==================")
-        for i, error in enumerate(result.errors, 1):
+        for i, error in enumerate(errors, 1):
             if args.quiet:
                 _cprint_literal(f"ERROR: {error}")
             else:
@@ -4681,10 +4771,15 @@ def _output_text_results(result: ValidationResult, args, logger: logging.Logger)
 
     # Warnings, then notes: a note asks nothing of the author, so --strict never counts one.
     if not args.quiet:
+        if inconsistent:
+            _print_numbered("Not Consistent:", inconsistent)
         if result.warnings:
             _print_numbered("Validation Warnings:", result.warnings)
-        if result.notes:
-            _print_numbered("Validation Notes:", result.notes)
+        notes = [n for n in result.notes if n not in advice]
+        if notes:
+            _print_numbered("Validation Notes:", notes)
+        if advice:
+            _print_numbered("Advice:", advice)
         if args.verbose:
             _print_note_places(result)
 

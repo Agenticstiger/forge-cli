@@ -39,6 +39,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.util.contract import description_text, without_masked_text
 
 LOG = logging.getLogger(__name__)
@@ -193,7 +194,7 @@ class CatalogPublicationPayload:
         """
         classifications = classifications or {}
         versions = versions or StandardVersions()
-        contract = _without_masked_text(contract)
+        contract = leave_out_extensions(_without_masked_text(contract), "The catalog entry")
         product = _build_product(contract)
         assets = tuple(
             _build_asset(contract, expose, odcs_version=versions.odcs)

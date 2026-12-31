@@ -51,6 +51,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, Union
 
+from .._schema_versions import at_least
+from .._tool_parts import SINCE
+
 __all__ = [
     "ContractLoadError",
     "ContractOrigin",
@@ -74,6 +77,7 @@ PathLike = Union[str, "os.PathLike[str]"]
 _ENGINE_REWRITES: Tuple[str, ...] = (
     "_normalize_contract_aliases",
     "_normalize_singular_build_key",
+    "_normalize_map_keys",
 )
 
 
@@ -151,6 +155,9 @@ class LoadedContract:
     unresolved_refs: Tuple[str, ...] = field(default_factory=tuple)
     #: Where each part of ``contract`` was written (see :meth:`origin_of`).
     _origins: Any = field(default=None, repr=False, compare=False)
+    #: A contract of 0.8.0 as written, before the engine's rewrites: :attr:`digest` is taken
+    #: from it. ``None`` for an older one, whose digest is taken from ``contract``.
+    _written: Any = field(default=None, repr=False, compare=False)
 
     def origin_of(self, path: Sequence[Union[str, int]]) -> Optional[Tuple[Path, Optional[int]]]:
         """The file, and the 1-based line in it, the value at ``path`` was written in.
@@ -182,6 +189,10 @@ class LoadedContract:
         overlay, so they differ whenever the file uses an alias, a legacy
         ``build:`` or an overlay.
 
+        A contract of 0.8.0 is digested as written instead: composed and overlaid as
+        above, with no alias or legacy ``build:`` rewritten, so a value written in
+        ``contract`` after the load does not change it.
+
         Raises:
             ContractLoadError: ``contract_not_serialisable`` when JSON cannot
                 represent ``contract`` (``fluid plan`` fails on it too).
@@ -189,7 +200,9 @@ class LoadedContract:
         from fluid_build.forge.core.plan_digest import compute_contract_digest
 
         try:
-            return compute_contract_digest(self.contract)
+            return compute_contract_digest(
+                self.contract if self._written is None else self._written
+            )
         except (TypeError, ValueError, RecursionError) as exc:
             raise ContractLoadError(
                 "contract_not_serialisable",
@@ -251,6 +264,9 @@ def load_contract(
             raise _as_load_error(exc, resolved) from exc
         if not isinstance(contract, dict):
             raise _not_a_mapping(contract, resolved)
+        written = _as_written(contract)
+        if written is not None:  # the bundle holds it as authored: read it once more
+            written = _contract_loader._read_bundle_contract(str(resolved), log)[0]
         return LoadedContract(
             contract=contract,
             origin="bundle",
@@ -258,12 +274,14 @@ def load_contract(
             env=env,
             files=(resolved,),
             unresolved_refs=frozen,
+            _written=written,
         )
 
     # The engine loader's composition, then its rewrites in its order: the
     # document ``fluid plan`` plans, with the files it was composed from.
     try:
         composed = loader.compose_contract(resolved, env)
+        written = _as_written(composed.document)
         contract = _replay_engine_rewrites(composed.document)
     except Exception as exc:  # noqa: BLE001 - every failure is mapped to one typed error
         raise _as_load_error(exc, resolved) from exc
@@ -278,6 +296,7 @@ def load_contract(
         # payload's literal key, written ``$$ref``.
         unresolved_refs=(),
         _origins=composed.origins,
+        _written=written,
     )
 
 
@@ -391,12 +410,14 @@ def load_contract_from_dict(
     # payload's literal key, written ``$$ref``. One that names files and has
     # no ``base_dir`` is not composed, its escapes included.
     unresolved = () if composed_refs else _ref_values(contract)
+    written = _as_written(contract)
     return LoadedContract(
         contract=_replay_engine_rewrites(contract),
         origin="memory",
         files=files,
         unresolved_refs=unresolved,
         _origins=origins,
+        _written=written,
     )
 
 
@@ -437,6 +458,13 @@ def _compose_without_files(
         raise ContractLoadError("contract_load_failed", f"overlay: {exc}") from exc
     except Exception as exc:  # noqa: BLE001 - mapped to one typed error
         raise _as_load_error(exc, None) from exc
+
+
+def _as_written(contract: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A copy of a contract of 0.8.0 before the engine's rewrites, or ``None`` for an older one."""
+    if not at_least(contract.get("fluidVersion"), SINCE):
+        return None
+    return copy.deepcopy(contract)
 
 
 def _replay_engine_rewrites(contract: Dict[str, Any]) -> Dict[str, Any]:

@@ -372,7 +372,8 @@ def test_a_gcp_only_contract_is_not_checked_for_lake_formation_tags():
 
 
 def _lake_formation_descriptions():
-    for path in sorted(SCHEMAS.glob("fluid-schema-*.json")):
+    # The texts of the 0.7 schemas are forge's own; 0.8.0 is the specification's file.
+    for path in sorted(SCHEMAS.glob("fluid-schema-0.7.*.json")):
         defs = json.loads(path.read_text(encoding="utf-8")).get("$defs") or {}
         top = ((defs.get("governance") or {}).get("properties") or {}).get("lakeFormation")
         per_binding = ((defs.get("bindingGovernance") or {}).get("properties") or {}).get(

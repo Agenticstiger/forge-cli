@@ -366,6 +366,7 @@ class DatabricksValidationProvider(ValidationProvider):
                 product, column, prefer_catalog=parts[0]
             ),
             expression_execute_fn=self._run_expression,
+            fluid_version=self.fluid_version,
         )
 
     def _reference_table(

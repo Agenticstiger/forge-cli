@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Mapping, Tuple
 
 import yaml
 
+from fluid_build._extension_content import leave_out_extensions
 from fluid_build.util.env_templates import as_written, placeholder_names
 from fluid_build.util.masked_values import REDACTED, mask_published
 
@@ -25,8 +26,10 @@ def contract_record_yaml(contract: Mapping[str, Any], *, sort_keys: bool) -> str
 
     The top-level ``id`` is written as the apply has it: the owner of a table is read from it. A
     contract with no variable filled in and nothing to mask gives the YAML of the contract itself.
+    The content of extensions is not written (``_extension_content.py``).
     """
-    given: Dict[Any, Any] = dict(contract)
+    kept = leave_out_extensions(contract, "The contract beside the table", once=True)
+    given: Dict[Any, Any] = dict(kept)
     record = mask_published(as_written(given))
     if "id" in given:
         record = {**record, "id": given["id"]}

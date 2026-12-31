@@ -24,6 +24,7 @@ from typing import Any, Dict, Optional
 
 from fluid_build.util.source_names import usable_columns
 
+from ._held_version import keep_versions
 from .registry import Importer, ImportReport
 
 TOOL = "schema-registry"
@@ -402,6 +403,7 @@ class SchemaRegistryImporter(Importer):
         columns = [column for column in stream["schema"] if column["name"] in kept]
         stream["schema"] = columns
         contract = _build_contract(stream["topic"], stream, kind, source, contract_version())
+        keep_versions([contract], opts)  # not a version older than the registry block
         _check_importable(contract, stream, source, read.version)
         report.mapped_one_to_one += [
             f"topic {stream['topic']}",

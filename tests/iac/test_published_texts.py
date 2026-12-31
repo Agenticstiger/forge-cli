@@ -18,6 +18,7 @@ from typing import Any, Dict, Iterator, List, Tuple
 import pytest
 import yaml
 
+from fluid_build._schema_versions import order_key
 from fluid_build.cli import build_parser
 from fluid_build.cli._common import CLIError, resolve_env_templates_in_contract
 from fluid_build.cli.generate_iac import native_actions
@@ -154,7 +155,7 @@ def _schema_text_fields() -> List[Tuple[str, ...]]:
     and what names a place (``binding``)."""
     newest = max(
         (ROOT / "fluid_build" / "schemas").glob("fluid-schema-0.*.json"),
-        key=lambda p: [int(n) for n in p.stem.rsplit("-", 1)[1].split(".")],
+        key=lambda p: order_key(p.stem.removeprefix("fluid-schema-")) or (),
     )
     schema = json.loads(newest.read_text("utf-8"))
     found = set()

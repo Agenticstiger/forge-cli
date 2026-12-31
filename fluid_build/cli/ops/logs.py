@@ -50,7 +50,8 @@ def fetch_logs(
     follow: bool = False,
     limit: int = 1000,
 ) -> List[LogLine]:
-    """Read logs for a product from the local state-root layout.
+    """Read logs for a product from the local state-root layout. Without a ``run_id`` the
+    dead letters are those of the product's newest run that has any.
 
     Layout::
 
@@ -65,6 +66,7 @@ def fetch_logs(
     """
     lines: List[LogLine] = []
     if component is LogComponent.DLQ:
+        run_id = run_id or _newest_queue(state_root, product_id)
         if run_id is None:
             return []
         dlq_dir = state_root / "dlq" / run_id
@@ -93,6 +95,18 @@ def fetch_logs(
 
 
 # ── Helpers ────────────────────────────────────────────────────────────
+
+
+def _newest_queue(state_root: Path, product_id: str) -> Optional[str]:
+    """The run id of the newest dead-letter folder that says it is ``product_id``'s."""
+    from fluid_build.build_runners._retention import read_owner_marker
+
+    queues = [
+        folder
+        for folder in (state_root / "dlq").glob("*")
+        if read_owner_marker(folder) == ("owner", product_id) and any(folder.glob("*.ndjson"))
+    ]
+    return max(queues, key=lambda f: (f.stat().st_mtime, f.name)).name if queues else None
 
 
 def _tail(path: Path, *, limit: int) -> Iterator[str]:

@@ -1,0 +1,1476 @@
+{
+  "$comment": "The names that are known, and what each of them is. A name that is missing here is valid too.",
+  "edition": 1,
+  "kinds": {
+    "channel": "Where a message goes",
+    "columnType": "The first word of a column type",
+    "container": "A part of the platform that several products can share",
+    "dataCatalog": "A catalog where people find data products",
+    "deploymentTarget": "What the setup is written for when a tool runs it",
+    "encoding": "How the key or the value of a message is written",
+    "engine": "What runs a build",
+    "extension": "An extension without a domain name in its name",
+    "format": "The form of the stored data, such as a kind of table or file",
+    "language": "The language of the logic in a build",
+    "law": "A law that applies to the data",
+    "machineLearningFramework": "A framework for machine learning",
+    "materialization": "How a model of a build becomes data on the platform",
+    "orchestrator": "What starts builds and puts them in order",
+    "platform": "Where data is kept or a build runs",
+    "tableCatalog": "A catalog of tables for query engines",
+    "transferMechanism": "A legal ground for moving personal data to another country"
+  },
+  "names": {
+    "Adequacy": {
+      "kinds": [
+        "transferMechanism"
+      ],
+      "title": "Transfer to a country whose protection is found adequate, such as by a decision of the European Commission",
+      "link": "https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/adequacy-decisions_en"
+    },
+    "airbyte": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Airbyte",
+      "link": "https://docs.airbyte.com/"
+    },
+    "airflow": {
+      "kinds": [
+        "orchestrator"
+      ],
+      "title": "Apache Airflow",
+      "link": "https://airflow.apache.org/docs/"
+    },
+    "APPI": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Act on the Protection of Personal Information of Japan",
+      "link": "https://www.ppc.go.jp/en/legal/"
+    },
+    "array": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "An ordered list of values",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "athena": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Amazon Athena",
+      "link": "https://docs.aws.amazon.com/athena/"
+    },
+    "athena_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A table that is queried with Amazon Athena",
+      "link": "https://docs.aws.amazon.com/athena/latest/ug/creating-tables.html"
+    },
+    "athenaWorkgroup": {
+      "kinds": [
+        "container"
+      ],
+      "title": "An Amazon Athena workgroup, which separates queries and their costs",
+      "link": "https://docs.aws.amazon.com/athena/latest/ug/workgroups-manage-queries-control-costs.html"
+    },
+    "avro": {
+      "kinds": [
+        "encoding",
+        "format"
+      ],
+      "title": "Apache Avro",
+      "link": "https://avro.apache.org/docs/"
+    },
+    "avro-confluent": {
+      "kinds": [
+        "encoding"
+      ],
+      "title": "Apache Avro with Confluent Schema Registry",
+      "link": "https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/serdes-avro.html"
+    },
+    "aws": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Amazon Web Services",
+      "link": "https://docs.aws.amazon.com/"
+    },
+    "azure": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Microsoft Azure",
+      "link": "https://learn.microsoft.com/en-us/azure/"
+    },
+    "BCRs": {
+      "kinds": [
+        "transferMechanism"
+      ],
+      "title": "Binding corporate rules, for transfers inside a group of companies",
+      "link": "https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/binding-corporate-rules-bcr_en"
+    },
+    "bigint": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 64 bits",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "bignumeric": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Exact decimal number with very high precision, in BigQuery",
+      "link": "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types"
+    },
+    "bigquery_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A BigQuery table",
+      "link": "https://docs.cloud.google.com/bigquery/docs/tables-intro"
+    },
+    "bigserial": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 64 bits that the database counts up, in PostgreSQL",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "binary": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Binary data. The length is fixed on some platforms and variable on others",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "bit": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A bit or a string of bits. In SQL Server, 0 or 1",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "blob": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Large binary object",
+      "link": "https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Types.html"
+    },
+    "bool": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "True or false",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "boolean": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "True or false",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "bucket": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A bucket of object storage, such as in Google Cloud Storage or Amazon S3",
+      "link": "https://docs.cloud.google.com/storage/docs/buckets"
+    },
+    "bytea": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Binary data of variable length, in PostgreSQL",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "bytes": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Binary data of variable length, in BigQuery",
+      "link": "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types"
+    },
+    "CCPA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "California Consumer Privacy Act",
+      "link": "https://cppa.ca.gov/regulations/"
+    },
+    "char": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Text of fixed length",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "character": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Text of fixed length",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "clob": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Large text object",
+      "link": "https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Types.html"
+    },
+    "cluster": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A Kafka cluster with its environment, such as in Confluent Cloud",
+      "link": "https://docs.confluent.io/cloud/current/clusters/cluster-types.html"
+    },
+    "composer": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Cloud Composer, Google Cloud's managed Apache Airflow, renamed Managed Service for Apache Airflow",
+      "link": "https://docs.cloud.google.com/composer/docs"
+    },
+    "confluent": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Confluent, data streaming built on Apache Kafka",
+      "link": "https://docs.confluent.io/"
+    },
+    "Consent": {
+      "kinds": [
+        "transferMechanism"
+      ],
+      "title": "Explicit consent of the person to the transfer",
+      "link": "https://eur-lex.europa.eu/eli/reg/2016/679/oj"
+    },
+    "CPRA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "California Privacy Rights Act, which amends the California Consumer Privacy Act",
+      "link": "https://cppa.ca.gov/regulations/pdf/prop24_text.pdf"
+    },
+    "csv": {
+      "kinds": [
+        "format"
+      ],
+      "title": "CSV, comma-separated values",
+      "link": "https://www.rfc-editor.org/rfc/rfc4180"
+    },
+    "customScaffold": {
+      "kinds": [
+        "extension"
+      ],
+      "title": "Settings of a plugin that creates project files from templates, used by the reference implementation",
+      "link": "https://agenticstiger.github.io/forge_docs/sdk-and-plugins/journeys/your-own-scaffolding.html"
+    },
+    "dagster": {
+      "kinds": [
+        "orchestrator"
+      ],
+      "title": "Dagster",
+      "link": "https://dagster.io/docs"
+    },
+    "database": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A database, such as in Snowflake or the AWS Glue Data Catalog",
+      "link": "https://docs.snowflake.com/en/sql-reference/ddl-database"
+    },
+    "databricks": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Databricks",
+      "link": "https://docs.databricks.com/"
+    },
+    "datahub": {
+      "kinds": [
+        "dataCatalog"
+      ],
+      "title": "DataHub",
+      "link": "https://docs.datahub.com/docs/"
+    },
+    "datamesh_manager": {
+      "kinds": [
+        "dataCatalog"
+      ],
+      "title": "Data Mesh Manager, renamed Entropy Data",
+      "link": "https://docs.entropy-data.com/"
+    },
+    "dataset": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A BigQuery dataset",
+      "link": "https://docs.cloud.google.com/bigquery/docs/datasets-intro"
+    },
+    "date": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Calendar date without a time of day",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "datetime": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "datetime2": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day with more precision, in SQL Server",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "dbt": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "dbt. With an adapter, the name begins with dbt-, such as dbt-glue",
+      "link": "https://docs.getdbt.com/"
+    },
+    "debezium": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Debezium, change data capture from databases",
+      "link": "https://debezium.io/documentation/"
+    },
+    "dec": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Exact decimal number",
+      "link": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html"
+    },
+    "decimal": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Exact decimal number",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "delta": {
+      "kinds": [
+        "format"
+      ],
+      "title": "Delta Lake",
+      "link": "https://docs.delta.io/"
+    },
+    "delta_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A Delta Lake table",
+      "link": "https://docs.delta.io/delta-batch/"
+    },
+    "Derogation": {
+      "kinds": [
+        "transferMechanism"
+      ],
+      "title": "An exception for a specific situation, such as in Article 49 of the GDPR. For explicit consent there is also Consent",
+      "link": "https://eur-lex.europa.eu/eli/reg/2016/679/oj"
+    },
+    "dlt": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "dlt, a Python library for loading data. Not Delta Live Tables of Databricks",
+      "link": "https://dlthub.com/docs"
+    },
+    "docker": {
+      "kinds": [
+        "deploymentTarget"
+      ],
+      "title": "Docker",
+      "link": "https://docs.docker.com/"
+    },
+    "double": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number of double precision",
+      "link": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html"
+    },
+    "DPA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Data Protection Act, a name used in several countries, such as the United Kingdom",
+      "link": "https://www.legislation.gov.uk/ukpga/2018/12/contents"
+    },
+    "DPF": {
+      "kinds": [
+        "transferMechanism"
+      ],
+      "title": "EU-US Data Privacy Framework",
+      "link": "https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/eu-us-data-transfers_en"
+    },
+    "duckdb": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "DuckDB",
+      "link": "https://duckdb.org/docs/"
+    },
+    "duckdb_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A DuckDB table",
+      "link": "https://duckdb.org/docs/current/sql/statements/create_table"
+    },
+    "emrApplication": {
+      "kinds": [
+        "container"
+      ],
+      "title": "An Amazon EMR Serverless application, which runs jobs such as Spark",
+      "link": "https://docs.aws.amazon.com/emr/latest/EMR-Serverless-UserGuide/emr-serverless.html"
+    },
+    "enum": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "One value from a fixed list",
+      "link": "https://www.postgresql.org/docs/current/datatype-enum.html"
+    },
+    "ephemeral": {
+      "kinds": [
+        "materialization"
+      ],
+      "title": "A model that is not built, and is put into the queries that use it",
+      "link": "https://docs.getdbt.com/docs/build/materializations"
+    },
+    "fabric": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Microsoft Fabric",
+      "link": "https://learn.microsoft.com/en-us/fabric/"
+    },
+    "flink": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Apache Flink",
+      "link": "https://nightlies.apache.org/flink/flink-docs-stable/"
+    },
+    "flink_sql": {
+      "kinds": [
+        "language"
+      ],
+      "title": "Flink SQL, the SQL of Apache Flink",
+      "link": "https://nightlies.apache.org/flink/flink-docs-stable/docs/sql/reference/overview/"
+    },
+    "float": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "float32": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number of 32 bits",
+      "link": "https://arrow.apache.org/docs/python/api/datatypes.html"
+    },
+    "float4": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number, of 32 bits in PostgreSQL and 64 bits in Snowflake",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "float64": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number of 64 bits",
+      "link": "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types"
+    },
+    "float8": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number of double precision",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "gcp": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Google Cloud",
+      "link": "https://docs.cloud.google.com/docs"
+    },
+    "gcs_file": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A file in Google Cloud Storage",
+      "link": "https://docs.cloud.google.com/storage/docs/objects"
+    },
+    "GDPR": {
+      "kinds": [
+        "law"
+      ],
+      "title": "General Data Protection Regulation of the European Union",
+      "link": "https://eur-lex.europa.eu/eli/reg/2016/679/oj"
+    },
+    "geography": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Shapes and places on the surface of the earth",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "geom": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Geometric shapes, a short form of geometry",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "geometry": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Geometric shapes in a flat coordinate system",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "glue": {
+      "kinds": [
+        "dataCatalog",
+        "engine",
+        "platform",
+        "tableCatalog"
+      ],
+      "title": "AWS Glue, with data integration jobs and the Glue Data Catalog",
+      "link": "https://docs.aws.amazon.com/glue/"
+    },
+    "glue_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A table in the AWS Glue Data Catalog",
+      "link": "https://docs.aws.amazon.com/glue/latest/dg/tables-described.html"
+    },
+    "grpc_api": {
+      "kinds": [
+        "format"
+      ],
+      "title": "An API that uses gRPC",
+      "link": "https://grpc.io/docs/"
+    },
+    "guid": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Globally unique identifier of 16 bytes",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/uniqueidentifier-transact-sql"
+    },
+    "HIPAA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Health Insurance Portability and Accountability Act of the United States",
+      "link": "https://www.hhs.gov/hipaa/for-professionals/index.html"
+    },
+    "hive": {
+      "kinds": [
+        "tableCatalog"
+      ],
+      "title": "Apache Hive Metastore",
+      "link": "https://hive.apache.org/docs/latest/admin/adminmanual-metastore-administration/"
+    },
+    "hll": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "HyperLogLog sketch for estimating the number of distinct values",
+      "link": "https://github.com/citusdata/postgresql-hll"
+    },
+    "http_api": {
+      "kinds": [
+        "format"
+      ],
+      "title": "An API that uses HTTP",
+      "link": "https://www.rfc-editor.org/rfc/rfc9110"
+    },
+    "iceberg": {
+      "kinds": [
+        "format"
+      ],
+      "title": "Apache Iceberg",
+      "link": "https://iceberg.apache.org/docs/latest/"
+    },
+    "incremental": {
+      "kinds": [
+        "materialization"
+      ],
+      "title": "A table to which each run adds or updates only new or changed rows",
+      "link": "https://docs.getdbt.com/docs/build/incremental-models"
+    },
+    "int": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "int16": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 16 bits",
+      "link": "https://arrow.apache.org/docs/python/api/datatypes.html"
+    },
+    "int2": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 16 bits",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "int32": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 32 bits",
+      "link": "https://arrow.apache.org/docs/python/api/datatypes.html"
+    },
+    "int4": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 32 bits",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "int64": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 64 bits",
+      "link": "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types"
+    },
+    "int8": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 64 bits in PostgreSQL and Redshift, and of 8 bits in Apache Arrow",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "integer": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "interval": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A span of time",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "json": {
+      "kinds": [
+        "columnType",
+        "encoding",
+        "format"
+      ],
+      "title": "JSON, JavaScript Object Notation",
+      "link": "https://www.rfc-editor.org/rfc/rfc8259"
+    },
+    "json-confluent": {
+      "kinds": [
+        "encoding"
+      ],
+      "title": "JSON with JSON Schema and Confluent Schema Registry",
+      "link": "https://docs.confluent.io/platform/current/schema-registry/fundamentals/serdes-develop/serdes-json.html"
+    },
+    "jsonb": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "JSON stored in a binary form, in PostgreSQL",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "kafka": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Apache Kafka",
+      "link": "https://kafka.apache.org/documentation/"
+    },
+    "kafka-connect": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Apache Kafka Connect",
+      "link": "https://kafka.apache.org/documentation/#connect"
+    },
+    "kafka_topic": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A Kafka topic",
+      "link": "https://docs.confluent.io/kafka/introduction.html"
+    },
+    "kmsKey": {
+      "kinds": [
+        "container"
+      ],
+      "title": "An AWS Key Management Service key, for encryption",
+      "link": "https://docs.aws.amazon.com/kms/latest/developerguide/concepts.html"
+    },
+    "kubeflow": {
+      "kinds": [
+        "machineLearningFramework",
+        "orchestrator"
+      ],
+      "title": "Kubeflow, machine learning pipelines on Kubernetes",
+      "link": "https://www.kubeflow.org/docs/"
+    },
+    "kubernetes": {
+      "kinds": [
+        "deploymentTarget",
+        "platform"
+      ],
+      "title": "Kubernetes",
+      "link": "https://kubernetes.io/docs/home/"
+    },
+    "lakeflow": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Databricks Lakeflow declarative pipelines",
+      "link": "https://docs.databricks.com/aws/en/ldp/"
+    },
+    "lakekeeper": {
+      "kinds": [
+        "tableCatalog"
+      ],
+      "title": "Lakekeeper, a catalog for Apache Iceberg",
+      "link": "https://docs.lakekeeper.io/"
+    },
+    "lfTagVocabulary": {
+      "kinds": [
+        "container"
+      ],
+      "title": "The tag keys and values of AWS Lake Formation tag-based access control",
+      "link": "https://docs.aws.amazon.com/lake-formation/latest/dg/tag-based-access-control.html"
+    },
+    "LGPD": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Lei Geral de Proteção de Dados Pessoais, the data protection law of Brazil",
+      "link": "https://planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm"
+    },
+    "long": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 64 bits, in Spark",
+      "link": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html"
+    },
+    "longint": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 64 bits, another spelling of long",
+      "link": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html"
+    },
+    "map": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Pairs of keys and values",
+      "link": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-datatypes"
+    },
+    "mediumint": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 24 bits, in MySQL",
+      "link": "https://dev.mysql.com/doc/refman/en/data-types.html"
+    },
+    "meltano": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Meltano",
+      "link": "https://docs.meltano.com/"
+    },
+    "mlflow": {
+      "kinds": [
+        "machineLearningFramework"
+      ],
+      "title": "MLflow",
+      "link": "https://mlflow.org/docs/latest/"
+    },
+    "money": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Amount of money",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "mwaa": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Amazon Managed Workflows for Apache Airflow",
+      "link": "https://docs.aws.amazon.com/mwaa/"
+    },
+    "mwaaEnvironment": {
+      "kinds": [
+        "container"
+      ],
+      "title": "An environment of Amazon Managed Workflows for Apache Airflow",
+      "link": "https://docs.aws.amazon.com/mwaa/latest/userguide/using-mwaa.html"
+    },
+    "nchar": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Unicode text of fixed length",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "ndjson": {
+      "kinds": [
+        "format"
+      ],
+      "title": "NDJSON, one JSON value on each line",
+      "link": "https://github.com/ndjson/ndjson-spec"
+    },
+    "nessie": {
+      "kinds": [
+        "tableCatalog"
+      ],
+      "title": "Project Nessie, a catalog for Apache Iceberg",
+      "link": "https://projectnessie.org/"
+    },
+    "number": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Exact number, in Snowflake and Oracle",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "numeric": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Exact decimal number",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "nvarchar": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Unicode text of variable length",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "object": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Named values as pairs of keys and values, in Snowflake",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "openmetadata": {
+      "kinds": [
+        "dataCatalog"
+      ],
+      "title": "OpenMetadata",
+      "link": "https://docs.open-metadata.org/"
+    },
+    "opentofu": {
+      "kinds": [
+        "deploymentTarget"
+      ],
+      "title": "OpenTofu",
+      "link": "https://opentofu.org/docs/"
+    },
+    "orc": {
+      "kinds": [
+        "format"
+      ],
+      "title": "Apache ORC",
+      "link": "https://orc.apache.org/docs/"
+    },
+    "pagerduty": {
+      "kinds": [
+        "channel"
+      ],
+      "title": "PagerDuty",
+      "link": "https://docs.pagerduty.com/get-started"
+    },
+    "palantir-foundry": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Palantir Foundry",
+      "link": "https://www.palantir.com/docs/foundry/"
+    },
+    "parquet": {
+      "kinds": [
+        "format"
+      ],
+      "title": "Apache Parquet",
+      "link": "https://parquet.apache.org/docs/"
+    },
+    "PDPA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Personal Data Protection Act, a name used in several countries, such as Singapore, Thailand and Malaysia",
+      "link": "https://www.pdpc.gov.sg/about/the-legislation/pdpa-overview"
+    },
+    "pgvector": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "pgvector, vector search for PostgreSQL",
+      "link": "https://github.com/pgvector/pgvector"
+    },
+    "pgvector_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A PostgreSQL table with pgvector columns",
+      "link": "https://github.com/pgvector/pgvector"
+    },
+    "PIPEDA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Personal Information Protection and Electronic Documents Act of Canada",
+      "link": "https://www.priv.gc.ca/en/privacy-topics/privacy-laws-in-canada/the-personal-information-protection-and-electronic-documents-act-pipeda/r_o_p/"
+    },
+    "point": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A single point in a plane",
+      "link": "https://www.postgresql.org/docs/current/datatype-geometric.html"
+    },
+    "polaris": {
+      "kinds": [
+        "tableCatalog"
+      ],
+      "title": "Apache Polaris, a catalog for Apache Iceberg",
+      "link": "https://polaris.apache.org/"
+    },
+    "POPIA": {
+      "kinds": [
+        "law"
+      ],
+      "title": "Protection of Personal Information Act of South Africa",
+      "link": "https://inforegulator.org.za/"
+    },
+    "postgres": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "PostgreSQL",
+      "link": "https://www.postgresql.org/docs/"
+    },
+    "postgres_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A PostgreSQL table",
+      "link": "https://www.postgresql.org/docs/current/ddl-basics.html"
+    },
+    "prefect": {
+      "kinds": [
+        "orchestrator"
+      ],
+      "title": "Prefect",
+      "link": "https://docs.prefect.io/"
+    },
+    "protobuf": {
+      "kinds": [
+        "encoding"
+      ],
+      "title": "Protocol Buffers",
+      "link": "https://protobuf.dev/"
+    },
+    "pubsub_topic": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A Google Cloud Pub/Sub topic",
+      "link": "https://docs.cloud.google.com/pubsub/docs/create-topic"
+    },
+    "pyspark": {
+      "kinds": [
+        "language"
+      ],
+      "title": "PySpark, Python for Apache Spark",
+      "link": "https://spark.apache.org/docs/latest/api/python/index.html"
+    },
+    "python": {
+      "kinds": [
+        "engine",
+        "language"
+      ],
+      "title": "The Python language",
+      "link": "https://docs.python.org/3/"
+    },
+    "r": {
+      "kinds": [
+        "language"
+      ],
+      "title": "The R language",
+      "link": "https://cran.r-project.org/manuals.html"
+    },
+    "raw": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Binary data of variable length, in Oracle",
+      "link": "https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Types.html"
+    },
+    "real": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Floating point number, of 32 bits in PostgreSQL and 64 bits in Snowflake",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "record": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A group of named fields, the older BigQuery name for struct",
+      "link": "https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types"
+    },
+    "redshift": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Amazon Redshift",
+      "link": "https://docs.aws.amazon.com/redshift/"
+    },
+    "redshift_external_schema": {
+      "kinds": [
+        "format"
+      ],
+      "title": "An external schema in Amazon Redshift, for data outside the warehouse",
+      "link": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-external-schemas.html"
+    },
+    "redshift_serverless": {
+      "kinds": [
+        "format"
+      ],
+      "title": "Data in Amazon Redshift Serverless",
+      "link": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-whatis.html"
+    },
+    "redshift_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "An Amazon Redshift table",
+      "link": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_TABLE_NEW.html"
+    },
+    "rest": {
+      "kinds": [
+        "tableCatalog"
+      ],
+      "title": "A catalog that follows the Apache Iceberg REST catalog specification",
+      "link": "https://iceberg.apache.org/rest-catalog-spec/"
+    },
+    "row": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A group of fields, one row as a value",
+      "link": "https://nightlies.apache.org/flink/flink-docs-stable/docs/sql/reference/data-types/"
+    },
+    "s3_file": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A file in Amazon S3",
+      "link": "https://docs.aws.amazon.com/s3/"
+    },
+    "sagemaker": {
+      "kinds": [
+        "machineLearningFramework"
+      ],
+      "title": "Amazon SageMaker AI",
+      "link": "https://docs.aws.amazon.com/sagemaker/"
+    },
+    "scala": {
+      "kinds": [
+        "language"
+      ],
+      "title": "The Scala language",
+      "link": "https://docs.scala-lang.org/"
+    },
+    "SCCs": {
+      "kinds": [
+        "transferMechanism"
+      ],
+      "title": "Standard contractual clauses, such as those of the European Commission",
+      "link": "https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/standard-contractual-clauses-scc_en"
+    },
+    "schema": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A schema inside a database, such as in Snowflake",
+      "link": "https://docs.snowflake.com/en/sql-reference/ddl-database"
+    },
+    "schemaRegistry": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A registry of message schemas, such as the AWS Glue Schema Registry",
+      "link": "https://docs.aws.amazon.com/glue/latest/dg/schema-registry.html"
+    },
+    "serial": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number that the database counts up, in PostgreSQL",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "slack": {
+      "kinds": [
+        "channel"
+      ],
+      "title": "Slack",
+      "link": "https://docs.slack.dev/"
+    },
+    "smalldatetime": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day to the minute, in SQL Server",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "smallint": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Whole number of 16 bits",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "snowflake": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "Snowflake",
+      "link": "https://docs.snowflake.com/"
+    },
+    "snowflake-managed": {
+      "kinds": [
+        "tableCatalog"
+      ],
+      "title": "Iceberg tables with Snowflake as their catalog",
+      "link": "https://docs.snowflake.com/en/user-guide/tables-iceberg"
+    },
+    "snowflake_horizon": {
+      "kinds": [
+        "dataCatalog"
+      ],
+      "title": "Snowflake Horizon Catalog",
+      "link": "https://docs.snowflake.com/en/user-guide/snowflake-horizon"
+    },
+    "snowflake_table": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A Snowflake table",
+      "link": "https://docs.snowflake.com/en/sql-reference/sql/create-table"
+    },
+    "snowflake_view": {
+      "kinds": [
+        "format"
+      ],
+      "title": "A Snowflake view",
+      "link": "https://docs.snowflake.com/en/user-guide/views-introduction"
+    },
+    "spark": {
+      "kinds": [
+        "engine"
+      ],
+      "title": "Apache Spark",
+      "link": "https://spark.apache.org/docs/latest/"
+    },
+    "sql": {
+      "kinds": [
+        "engine",
+        "language"
+      ],
+      "title": "SQL, the standard language for databases",
+      "link": "https://www.iso.org/standard/76583.html"
+    },
+    "string": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Text of variable length",
+      "link": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-datatypes"
+    },
+    "struct": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A group of named fields",
+      "link": "https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-datatypes"
+    },
+    "super": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Semi-structured data of any shape, in Redshift",
+      "link": "https://docs.aws.amazon.com/redshift/latest/dg/c_Supported_data_types.html"
+    },
+    "table": {
+      "kinds": [
+        "materialization"
+      ],
+      "title": "A model built as a table",
+      "link": "https://docs.getdbt.com/docs/build/materializations"
+    },
+    "terraform": {
+      "kinds": [
+        "deploymentTarget"
+      ],
+      "title": "Terraform",
+      "link": "https://developer.hashicorp.com/terraform/docs"
+    },
+    "text": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Text of variable length without a stated limit",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "time": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Time of day without a date",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "timestamp": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day. Platforms differ in how they treat the time zone, and in SQL Server it is the version of a row",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "timestamp_ltz": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Point in time, shown in the local time zone",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "timestamp_ntz": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day without a time zone",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "timestamp_tz": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day with a time zone offset",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "timestampntz": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day without a time zone, another spelling of timestamp_ntz",
+      "link": "https://spark.apache.org/docs/latest/sql-ref-datatypes.html"
+    },
+    "timestamptz": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Date and time of day with time zone, in PostgreSQL",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "tinyint": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Very small whole number, of 8 bits",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "uniqueidentifier": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Globally unique identifier, in SQL Server",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/uniqueidentifier-transact-sql"
+    },
+    "unity": {
+      "kinds": [
+        "dataCatalog",
+        "tableCatalog"
+      ],
+      "title": "Unity Catalog",
+      "link": "https://docs.databricks.com/aws/en/data-governance/unity-catalog/"
+    },
+    "uuid": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Universally unique identifier",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "varbinary": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Binary data of variable length",
+      "link": "https://learn.microsoft.com/en-us/sql/t-sql/data-types/data-types-transact-sql"
+    },
+    "varchar": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Text of variable length",
+      "link": "https://www.postgresql.org/docs/current/datatype.html"
+    },
+    "varchar2": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "Text of variable length, in Oracle",
+      "link": "https://docs.oracle.com/en/database/oracle/oracle-database/19/sqlrf/Data-Types.html"
+    },
+    "variant": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A value of any type, for semi-structured data",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "vector": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A list of numbers of fixed length, such as an embedding",
+      "link": "https://docs.snowflake.com/en/sql-reference/intro-summary-data-types"
+    },
+    "vertex_ai": {
+      "kinds": [
+        "machineLearningFramework"
+      ],
+      "title": "Vertex AI, machine learning on Google Cloud",
+      "link": "https://docs.cloud.google.com/vertex-ai/docs"
+    },
+    "view": {
+      "kinds": [
+        "materialization"
+      ],
+      "title": "A model built as a view",
+      "link": "https://docs.getdbt.com/docs/build/materializations"
+    },
+    "warehouse": {
+      "kinds": [
+        "container"
+      ],
+      "title": "A Snowflake virtual warehouse, the compute that runs queries",
+      "link": "https://docs.snowflake.com/en/user-guide/warehouses"
+    },
+    "xml": {
+      "kinds": [
+        "encoding"
+      ],
+      "title": "XML, Extensible Markup Language",
+      "link": "https://www.w3.org/TR/xml/"
+    },
+    "year": {
+      "kinds": [
+        "columnType"
+      ],
+      "title": "A year, in MySQL",
+      "link": "https://dev.mysql.com/doc/refman/en/data-types.html"
+    }
+  },
+  "words": {
+    "custom": {
+      "kinds": [
+        "channel",
+        "engine",
+        "machineLearningFramework",
+        "orchestrator"
+      ],
+      "title": "Something of your own that has no name in this list"
+    },
+    "email": {
+      "kinds": [
+        "channel"
+      ],
+      "title": "A message by email"
+    },
+    "file": {
+      "kinds": [
+        "channel"
+      ],
+      "title": "A message written to a file"
+    },
+    "local": {
+      "kinds": [
+        "platform"
+      ],
+      "title": "On the machine where the tool runs"
+    },
+    "log": {
+      "kinds": [
+        "channel"
+      ],
+      "title": "A message written to a log"
+    },
+    "none": {
+      "kinds": [
+        "orchestrator"
+      ],
+      "title": "No orchestrator starts the builds"
+    },
+    "other": {
+      "kinds": [
+        "format",
+        "platform"
+      ],
+      "title": "Something that has no name in this list"
+    },
+    "webhook": {
+      "kinds": [
+        "channel"
+      ],
+      "title": "A message sent over HTTP to an address that receives it"
+    }
+  }
+}
