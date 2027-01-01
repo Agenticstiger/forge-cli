@@ -528,6 +528,31 @@ class TestJsonFiles:
         assert {number: str(rows[number]) for number in held} == held
 
     @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [None, "bigint"])
+    @pytest.mark.parametrize("late", ["5.0", "3.7", '"none"', "true", "-3"])
+    def test_an_append_of_several_files_leaves_the_rows_of_an_earlier_run(
+        self, work: Path, version: str, declared: Optional[str], late: str
+    ) -> None:
+        """A type that one later value gives the column would be that of the earlier rows too, and a
+        double holds no 9007199254740993."""
+        for number in range(3):
+            put(f"in/a{number}.ndjson", f'{{"id": {number}, "no": {9007199254740993 + number}}}\n')
+        columns = {"id": "bigint", **({"no": declared} if declared else {})}
+        document = contract(
+            version, columns=columns, streams=["in/*.ndjson"], mode="incremental_append"
+        )
+        assert load(document, work) == 0
+        before = _file("out/loans.parquet")
+        for number in range(40):
+            value = late if number == 39 else number
+            put(f"in/b{number:02d}.ndjson", f'{{"id": {100 + number}, "no": {value}}}\n')
+        code = load(document, work)
+        types, rows = _file("out/loans.parquet")
+        assert types == before[0]
+        assert [row for row in rows if row[0] < 100] == before[1]
+        assert len(rows) == (3 if code else 43)
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
         ("first", "late"),
         [

@@ -49,8 +49,8 @@ request, until the release pull request folds them into this file.
   of a file, without a word and even where the contract declares it. Every record of several files
   is looked at now. Where that would change another column, the run keeps the columns and types of
   the first records and names the fields it leaves out: where it would make a map of an object or of
-  the whole record, change whole numbers above 2^53, or make JSON of a text because a number comes
-  among the texts.
+  the whole record, `DOUBLE` of whole numbers because of one fraction, or `JSON` of a text because
+  of one number.
 - **A JSON field without any value fits its declared type again.** With DuckDB 2.0 a declared date
   or number that was null in every record stopped the load with `type_changed`, and `fluid test`
   was red for a declared string. Such a column now lands as declared, and an append takes the file
@@ -145,6 +145,9 @@ request, until the release pull request folds them into this file.
 - **A JSON file that was loaded with DuckDB 2.0 can have lost values** where a field was null in the
   first 20,480 records. Look for a column that is empty, or has the type `"NULL"`, and load the file
   once more. Where several files were loaded, look also for a field that only later files have.
+- **With several JSON files, a field that first comes in a later file is a new column now.** So
+  `schemaPolicy: strict` and `discover_and_freeze` stop for it, and so does an `incremental_append`
+  to a JSON output where the contract does not declare it. The field was lost without a word.
 - A JSON source takes longer to load where its columns are read as declared, or where it has several
   files: DuckDB then reads the files more than once. 363 MB in 200 files took 12 to 16 seconds where
   0.58.0 took 2.
@@ -221,12 +224,13 @@ request, until the release pull request folds them into this file.
   `.fluid/runs/<product id>/<build id>/cursors/` beside the contract once, before the first load
   into it: that run reads the whole source. If such an output has some rows already, empty it
   first, or they are there twice.
-- **A number with a fraction that comes late is rounded without a word in a column of whole
-  numbers:** in a contract before FLUID 0.8, and in one of the 0.8.0 preview where it does not
-  declare the column. DuckDB takes the type from the first 20,480 rows of a CSV file or of a single
-  JSON file. A later `3.7` then lands as `4`, and the run ends with success. Earlier versions do
-  this too. Where fractions can come, declare the column `double` or `decimal(12,2)`.
-  `schemaPolicy: strict` stops such a load, and so does a contract of the 0.8.0 preview that
+- **A number with a fraction that comes late is rounded in a column of whole numbers:** in a contract
+  before FLUID 0.8, and in one of the 0.8.0 preview where it does not declare the column. DuckDB
+  takes the type from the first 20,480 rows of a CSV or JSON file, and from the first 32 files of a
+  JSON pattern. A later `3.7` then lands as `4`, and the run ends with success. With several JSON
+  files a warning says so now (`duckdb.json.sample_only`), otherwise there is no word. Earlier
+  versions round too. Where fractions can come, declare the column `double` or `decimal(12,2)`.
+  `schemaPolicy: strict` stops a load of one file, and so does a contract of the 0.8.0 preview that
   declares whole numbers.
 - **An `incremental_append` to a JSON file rounds the fractions that earlier rows hold** in a column
   declared as a whole number: the next run writes `3.7` back as `4.0`. Earlier versions do this too.

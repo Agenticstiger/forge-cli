@@ -455,24 +455,14 @@ def test_json_read_changes_no_large_number(tmp_path, caplog, late, inside):
     select = f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')"
     assert json_read(con, select) == select
     (line,) = [r.getMessage() for r in caplog.records]
-    assert "late_fields=1 (note). The column no has whole numbers of 16 digits" in line
+    field, kind = 'no."no"' if inside else "no", "DOUBLE" if late == "0.5" else "HUGEINT"
+    assert (
+        f"late_fields=1 (note). With every record {field} would change from BIGINT to {kind}"
+        in line
+    )
     assert late not in line and "9007199254740993" not in line
 
 
-@pytest.mark.parametrize("late", ["0.3333333333333333", "3.7", "1234567890.123456789"])
-def test_json_read_takes_a_late_fraction_beside_small_numbers(tmp_path, late):
-    for number in range(40):
-        row = f'{{"id": {number}, "kg": {late if number == 39 else number}}}'
-        (tmp_path / f"p{number:02d}.json").write_text(row + "\n", encoding="utf-8")
-    con = duckdb.connect()
-    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
-    assert con.execute(f"SELECT kg FROM ({read}) WHERE id >= 38 ORDER BY id").fetchall() == [
-        (38.0,),
-        (float(late),),
-    ]
-
-
-#: 1.5 ends a read of the first types at such a value, so every record is taken there.
 SAMPLE_IS_READ = pytest.mark.skipif(
     duckdb.__version__.startswith("1."), reason="DuckDB 1.5 reads neither with the first types"
 )
@@ -509,6 +499,8 @@ def test_json_read_keeps_a_type_that_holds_every_value(tmp_path, caplog, first, 
         ('"2026-01-31T10:00:00"', '"2026-01-31T10:00:00+02:00"', "TIMESTAMP", "VARCHAR"),
         ("1.5", '"2.5"', "DOUBLE", "JSON"),
         ("5", "true", "BIGINT", "JSON"),
+        ("5", "3.7", "BIGINT", "DOUBLE"),
+        ("[5]", "[3.7]", "BIGINT[]", "DOUBLE[]"),
         ("true", "1", "BOOLEAN", "JSON"),
     ],
 )
@@ -538,29 +530,29 @@ def test_json_read_names_the_late_field_it_leaves_out_for_the_type_of_another(tm
         ('{"c": [{"a": 1}]}', '{"c": [{"a": 1, "b": "late"}]}'),
         ('{"a": null}', '{"a": {"b": "late"}}'),
         ("[]", '["late"]'),
-        ("[1]", "[3.25]"),
     ],
 )
 def test_json_read_keeps_what_comes_late_inside_of_a_column(tmp_path, caplog, first, late):
     con = duckdb.connect()
     read = json_read(con, _forty_files(tmp_path, first, late))
     (value,) = one_row(con.execute(f"SELECT CAST(v AS VARCHAR) FROM ({read}) WHERE id = 39"))
-    assert "late" in value or "3.25" in value
+    assert "late" in value
     assert not caplog.records
 
 
 @pytest.mark.parametrize(
     ("first", "late"), [('"2026-01-31"', '"no date"'), ("5", '"x"'), ("true", '"x"')]
 )
-def test_json_read_takes_every_record_where_the_first_types_cannot_read_it(tmp_path, first, late):
+def test_json_read_leaves_the_stop_of_the_first_types(tmp_path, caplog, first, late):
+    """With every record it would land, in a column of another type: also in the table that an
+    append goes to."""
     con = duckdb.connect()
-    read = json_read(con, _forty_files(tmp_path, first, late))
-    assert reads_every_record(read)
-    texts = con.execute(f"SELECT CAST(v AS VARCHAR) FROM ({read}) WHERE id >= 38 ORDER BY id")
-    assert [value.strip('"') for (value,) in texts.fetchall()] == [
-        first.strip('"'),
-        late.strip('"'),
-    ]
+    select = _forty_files(tmp_path, first, late)
+    assert json_read(con, select) == select
+    with pytest.raises(duckdb.Error):
+        con.execute(select).fetchall()
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert "With every record v would change from" in line and late.strip('"') + " " not in line
 
 
 def test_json_read_keeps_a_type_of_one_file_too(tmp_path, caplog):
