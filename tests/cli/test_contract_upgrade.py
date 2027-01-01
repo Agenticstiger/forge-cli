@@ -894,6 +894,67 @@ class TestAWholeContractBesideIt:
         assert _invariants(path, "prod") == [{"id": "ends_after_start", "check": "loan_id > 10"}]
 
 
+class TestAnEnvironmentThatDoesNotCompose:
+    @pytest.mark.parametrize(
+        "argv",
+        [[], ["--write"], ["--out", "new.fluid.yaml"]],
+        ids=["shown", "write", "out"],
+    )
+    def test_it_stops_the_upgrade_and_is_named(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], argv: "list[str]"
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(
+            folder,
+            "overlays/prod.yaml",
+            "exposes:\n  - exposeId: loans\n    contract:\n"
+            "      dq:\n        rules: [{}, {$ref: ./nowhere.yaml}]\n",
+        )
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", *argv) == 1
+
+        out, err = capsys.readouterr()
+        assert "env prod (overlays/prod.yaml)" in err and "nowhere.yaml" in err
+        assert "Repair it, or move the file away first" in err
+        assert out == "" and _tree(folder) == before
+
+
+class TestAnOverlayThatIsALink:
+    @pytest.mark.parametrize(
+        "overlay",
+        ["name: Loans in production\n", "name: {$ref: ./name.yaml}\n"],
+        ids=["plain", "with-a-ref-beside-its-target"],
+    )
+    def test_one_that_stays_does_not_stop_the_upgrade(self, folder: Path, overlay: str) -> None:
+        path = _put(folder, "c.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+        _put(folder, "real/prod.yaml", overlay)
+        _put(folder, "real/name.yaml", "Loans in production\n")
+        (folder / "overlays").mkdir()
+        (folder / "overlays" / "prod.yaml").symlink_to("../real/prod.yaml")
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert (folder / "overlays" / "prod.yaml").is_symlink()
+        assert (folder / "real" / "prod.yaml").read_text(encoding="utf-8") == overlay
+        assert compose_contract(path, "prod").document["name"] == "Loans in production"
+
+    def test_one_that_has_to_change_is_not_written(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, "real/prod.yaml", STRICTER)
+        (folder / "overlays").mkdir()
+        (folder / "overlays" / "prod.yaml").symlink_to("../real/prod.yaml")
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+
+        assert "is a symbolic link" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only

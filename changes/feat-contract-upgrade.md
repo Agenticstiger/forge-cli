@@ -17,5 +17,8 @@
   A whole contract beside it under a bare name (`cards.yaml` beside `loans.yaml`) is left
   alone and named: each is upgraded by a call of its own.
 
+  An environment that does not compose stops the upgrade, also when the change is only shown:
+  repair it, or move its file away first.
+
   A contract with a part that no extension holds yet stays on 0.7.7: the command names each
   such part and writes nothing.

@@ -14,6 +14,8 @@ are shown to say what the old ones said:
 * the engines read from that what they read before;
 * it passes the checks of ``fluid validate`` for the new version.
 
+An environment that does not compose stops the upgrade: what it says cannot be compared.
+
 A part that no extension holds yet keeps the contract on 0.7.7. That version passes over the
 ``environments`` block, and the new one applies it: what changes by that is said.
 """
@@ -46,7 +48,7 @@ from typing import (
 )
 
 from fluid_build import _forge_extensions as ext
-from fluid_build._console import shown_error
+from fluid_build._console import one_line, shown_error
 from fluid_build._schema_versions import (
     BUNDLED_VERSIONS,
     older_than,
@@ -64,6 +66,7 @@ from fluid_build.cli._upgrade_text import (
     value_at,
 )
 from fluid_build.cli._yaml_text import SpliceRefused
+from fluid_build.util.excerpt import spelled
 
 Steps = ext.Steps
 Move = ext.Move
@@ -113,8 +116,6 @@ class Upgrade:
     moves: List[Tuple[Path, str, str]]
     #: What each environment composes to afterwards; ``None`` is the base.
     expected: Dict[Optional[str], Any]
-    #: Why an environment was not checked.
-    unchecked: Dict[str, str]
     #: The places that the contract's own ``environments`` block changes, by the environment:
     #: nothing did before.
     in_force: Dict[str, List[str]]
@@ -287,7 +288,8 @@ def _with_refs(path: Path, mount: Steps) -> Iterator[_File]:
     read = _read(path, mount)
     yield read
     for at, ref in _refs(read.document):
-        yield from _with_refs(Path(os.path.normpath(path.parent / ref)), (*mount, *at))
+        below = Path(os.path.normpath(path.resolve().parent / ref))
+        yield from _with_refs(below, (*mount, *at))
 
 
 def _new_document(file: _File, version: str) -> Tuple[Any, List[Move]]:
@@ -419,6 +421,50 @@ def _overlay_of(contract: Path, env: str) -> Optional[Path]:
     return next((p for p in _overlay_candidates(contract, env) if p.is_file()), None)
 
 
+@dataclass
+class _Now:
+    """What the contract composes to before anything changes."""
+
+    documents: Dict[Optional[str], Any]
+    origins: Dict[Optional[str], Any]
+    #: The overlay of each environment that has one, as named: a link is not followed.
+    overlays: Dict[str, Path]
+    #: Every file that was read.
+    read: Dict[Path, None]
+
+
+def _composed_now(contract: Path, base: Any, names: List[str], block: bool = False) -> _Now:
+    """What the contract composes to for the base, which is ``base``, and each of ``names``;
+    refused when one of them does not compose. An environment without an overlay is the base,
+    or with ``block`` what the ``environments`` block makes of it."""
+    from fluid_build.loader import compose_contract
+
+    now = _Now({None: base.document}, {None: base.origins}, {}, dict.fromkeys(base.files))
+    failed: List[Tuple[str, Optional[Path], Exception]] = []
+    for name in names:
+        overlay = _overlay_of(contract, name)
+        try:
+            composed = compose_contract(contract, name) if overlay or block else base
+        except Exception as exc:  # noqa: BLE001 - said, with the others
+            failed.append((name, overlay, exc))
+            continue
+        now.documents[name], now.origins[name] = composed.document, composed.origins
+        now.read.update(dict.fromkeys(composed.files))
+        if overlay:
+            now.overlays[name] = overlay
+    if failed:
+        lines = ""
+        for name, overlay, why in failed:
+            where = os.path.relpath(overlay, contract.parent) if overlay else "its block"
+            reason = " ".join(str(why).split())
+            lines += f"\n   env {_one(name)} ({_one(where)}): {reason}"
+        raise UpgradeRefused(
+            "the contract does not compose for every environment, so what those say cannot be "
+            f"checked:{lines}\nRepair it, or move the file away first"
+        )
+    return now
+
+
 # ── checks of the new files ──────────────────────────────────────────────────
 
 
@@ -445,7 +491,7 @@ def _composed(
                 copy.deepcopy(new[contract]),
                 upgrade_to.parent,
                 overlay=copy.deepcopy(layer),
-                overlay_dir=overlay.parent if overlay else None,
+                overlay_dir=overlay.resolve().parent if overlay else None,
                 env=env,
             ).document
         return composed
@@ -457,6 +503,13 @@ def _composed(
             place = copied / path.relative_to(root)
             place.parent.mkdir(parents=True, exist_ok=True)
             place.write_bytes(data[path] if path in data else path.read_bytes())
+        # An overlay or a ``$ref`` file that is a link stands in the copy as a link too.
+        for path in dict.fromkeys((*new, *filter(None, overlays.values()))):
+            leads = path.resolve()
+            if leads != path and root in path.parents:
+                place = copied / path.relative_to(root)
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.symlink_to(copied / leads.relative_to(root))
         for env in envs:
             composed[env] = compose_contract(
                 copied / contract.relative_to(root), env, ref_root=copied
@@ -599,24 +652,8 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     found = list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
     if out:
         found = list(dict.fromkeys([*found, *_environments(target)]))
-    old: Dict[Optional[str], Any] = {None: base.document}
-    origins: Dict[Optional[str], Any] = {None: base.origins}
-    overlays: List[Path] = []
-    read: Dict[Path, None] = dict.fromkeys(base.files)
-    unchecked: Dict[str, str] = {}
-    for name in found:
-        overlay = _overlay_of(contract, name)
-        if overlay is None:  # one of --out or of the block alone: the contract as it is
-            old[name], origins[name] = base.document, base.origins
-            continue
-        try:
-            composed = compose_contract(contract, name)
-        except Exception as exc:  # noqa: BLE001 - said, and the others are checked
-            unchecked[name] = str(exc)
-            continue
-        old[name], origins[name] = composed.document, composed.origins
-        read.update(dict.fromkeys(composed.files))
-        overlays.append(overlay)  # not resolved: a link there is refused, not followed
+    now = _composed_now(contract, base, found)
+    old, origins, read = now.documents, now.origins, now.read
     for env, document in old.items():
         if env:
             try:
@@ -629,7 +666,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     new: Dict[Path, Any] = {}
     parts: Dict[Path, List[Move]] = {}
     moves: List[Tuple[Path, str, str]] = []
-    for start in (contract, *dict.fromkeys(overlays)):
+    for start in (contract, *dict.fromkeys(now.overlays.values())):
         for file in _with_refs(start, ()):
             document, here = _new_document(file, version)
             if file.path in new and not same(new[file.path], document):
@@ -694,8 +731,8 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
         if env
     }
     # One that an environment of the block names is read as its overlay all the same.
-    left = [file for file in _left_alone(contract) if file not in overlays]
-    return Upgrade(contract, target, version, ordered, moves, expected, unchecked, in_force, left)
+    left = [file for file in _left_alone(contract) if file not in now.overlays.values()]
+    return Upgrade(contract, target, version, ordered, moves, expected, in_force, left)
 
 
 def _check_says_the_same(
@@ -803,6 +840,12 @@ def _say(text: str) -> None:
     sys.stderr.write(shown_error(text) + "\n")
 
 
+def _one(value: Any) -> str:
+    """``value``, a name, a path or a comment, for one printed line: masked, and each character
+    that is not printable spelled, line breaks and bidi controls among them."""
+    return spelled(one_line(value))
+
+
 def _shown_file(upgrade: Upgrade, path: Path) -> str:
     return os.path.relpath(path, upgrade.contract.parent)
 
@@ -853,8 +896,6 @@ def _summary(upgrade: Upgrade) -> None:
     for env, places in in_force.items():
         more = f" and {len(places) - 5} more" if len(places) > 5 else ""
         _say(f"   --env {env}: {', '.join(mask_pointer(place) for place in places[:5])}{more}")
-    for env, why in upgrade.unchecked.items():
-        _say(f"Not checked for env {env}: the contract does not compose with its overlay: {why}")
 
 
 def run(args: Any, logger: logging.Logger) -> int:
