@@ -65,6 +65,46 @@ def test_descriptor_returns_table_reference(tmp_path):
     assert descriptor.table_reference == "customer_profiles"
 
 
+def test_a_json_field_that_is_null_at_first_keeps_its_later_values(tmp_path):
+    path = tmp_path / "parcels.json"
+    early = "".join(f'{{"id": {n}, "returned": null}}\n' for n in range(20_480))
+    path.write_text(early + '{"id": 90001, "returned": "2026-01-31"}\n', encoding="utf-8")
+    binding = {
+        "platform": "local",
+        "format": "json",
+        "location": {"path": str(path), "table": "parcels"},
+    }
+    expose = make_expose(semantics={"name": "parcels"}, binding=binding)
+    driver = build_driver(expose=expose, contract={"exposes": [expose]})
+    con = duckdb.connect()
+    driver._configure_connection(con)
+    rows = con.execute("SELECT id, returned FROM parcels WHERE returned IS NOT NULL").fetchall()
+    assert [(row[0], str(row[1]).strip('"')) for row in rows] == [(90001, "2026-01-31")]
+
+
+def test_a_json_file_with_a_broken_last_line_still_gives_its_first_rows(tmp_path):
+    """The look at every record meets the line; the query does not."""
+    path = tmp_path / "parcels.json"
+    early = "".join(f'{{"id": {n}, "returned": null}}\n' for n in range(90_000))
+    path.write_text(early + '{"id": 90001, "retu', encoding="utf-8")
+    try:
+        duckdb.connect().execute(f"DESCRIBE SELECT * FROM read_json_auto('{path.as_posix()}')")
+    except duckdb.Error:
+        pytest.skip("this DuckDB meets the line in its sample, as ever")
+    binding = {
+        "platform": "local",
+        "format": "json",
+        "location": {"path": str(path), "table": "parcels"},
+    }
+    expose = make_expose(semantics={"name": "parcels"}, binding=binding)
+    driver = build_driver(expose=expose, contract={"exposes": [expose]})
+    con = duckdb.connect()
+    driver._configure_connection(con)
+    assert con.execute("SELECT id FROM parcels LIMIT 3").fetchall() == [(0,), (1,), (2,)]
+    with pytest.raises(duckdb.Error):
+        con.execute("SELECT count(returned) FROM parcels").fetchall()
+
+
 def test_health_check_succeeds(tmp_path):
     driver, _ = _build_duckdb_driver(tmp_path)
     health = driver.health_check()

@@ -20,6 +20,13 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
+from fluid_build.api.source import AcquisitionMode
+from fluid_build.providers._duckdb_compat import (
+    EVERY_FIELD,
+    has_no_value,
+    json_read,
+    reads_every_record,
+)
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
 from fluid_build.util.location_scheme import url_scheme
 
@@ -64,6 +71,7 @@ _DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)")
 #: The entries of ``ctx.extras`` that keep what a run has read of each stream.
 _READS = "declared_type_reads"
 _DESCRIBED = "declared_type_describes"
+_JSON_READS = "json_reads_of_every_record"
 
 
 class DeclaredValueError(RuntimeError):
@@ -124,6 +132,35 @@ def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
     return kept[key]
 
 
+def json_of_every_record(con: Any, ctx: Any, stream: str, select_sql: str) -> str:
+    """``select_sql``, the read of a JSON file, that loses no value of a field which is null at
+    first (:func:`json_read`). An incremental load only says that it does: the types of a later
+    value would be those of the rows that are there. Asked once a run, as :func:`describe` is."""
+    kept: Dict[Tuple[str, str], str] = ctx.extras.setdefault(_JSON_READS, {})
+    key = (ctx.run_id, select_sql)
+    if key not in kept:
+        kept[key] = _json_of_every_record(con, ctx, stream, select_sql)
+    return kept[key]
+
+
+def _json_of_every_record(con: Any, ctx: Any, stream: str, select_sql: str) -> str:
+    try:
+        describe(con, ctx, select_sql)
+    except Exception:  # noqa: BLE001 - the stream's own run reports it
+        return select_sql
+    try:
+        whole_table = ctx.source.mode is AcquisitionMode.FULL_REFRESH
+        return json_read(con, select_sql, lambda sql: describe(con, ctx, sql), adds=whole_table)
+    except Exception as exc:  # noqa: BLE001 - its text can hold a value
+        LOG.warning(
+            "duckdb.json.later_values_not_checked stream=%s err=%s: a field that is null in the "
+            "first records may have a value further down, which is then read as null.",
+            stream,
+            type(exc).__name__,
+        )
+        return select_sql
+
+
 def described(ctx: Any, select_sql: str) -> Optional[List[Any]]:
     """What :func:`describe` already has of ``select_sql``, else ``None``."""
     kept: Dict[Tuple[str, str], List[Any]] = ctx.extras.get(_DESCRIBED, {})
@@ -166,6 +203,13 @@ def _declared(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Declare
     return found
 
 
+def _guess(row: Sequence[Any]) -> str:
+    """The type a row of a ``DESCRIBE`` says. A column without any value is ``JSON``, as DuckDB
+    1.5 has it, so that it is read as declared."""
+    said = str(row[1])
+    return "JSON" if has_no_value(said) else said
+
+
 def _gate_plan(
     compared: Tuple[List[SchemaColumn], SchemaPolicy],
     expose: Mapping[str, Any],
@@ -175,7 +219,7 @@ def _gate_plan(
     baseline, policy = compared
     masked = masked_column_types(expose)
     current = [
-        SchemaColumn(name=str(r[0]), type=masked.get(str(r[0]).lower(), str(r[1]))) for r in rows
+        SchemaColumn(name=str(r[0]), type=masked.get(str(r[0]).lower(), _guess(r))) for r in rows
     ]
     overrides = (expose.get("contract") or {}).get("evolutionOverrides") or {}
     return resolve(baseline, current, policy, overrides=overrides)
@@ -333,6 +377,8 @@ def _warn_not_as_declared(
         said = said_of.get(name.lower())
         if said is None or name in read.as_declared or name.lower() in masked:
             continue
+        if has_no_value(guess):
+            continue
         duck = _type_of(name, said, map_type)
         if duck:
             same = _spelled(duck) == guess
@@ -349,14 +395,20 @@ def _warn_not_as_declared(
         )
 
 
-def declared_names(ctx: Any, stream: str, rows: Sequence[Any]) -> List[Any]:
+def declared_names(
+    ctx: Any, stream: str, rows: Sequence[Any], expose: Optional[Mapping[str, Any]] = None
+) -> List[Any]:
     """``rows`` of a ``DESCRIBE`` for the schema gate: a column that was read as declared has the
-    declared name of its type. ``int64`` is BIGINT, not another type."""
+    declared name of its type. ``int64`` is BIGINT, not another type. So has a column of
+    ``expose`` without any value, which has no type of its own."""
     read = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
     if read is None:
         return list(rows)
+    said_of = {name.lower(): said for name, said in _columns(expose) if said}
     named: List[Any] = []
     for row in rows:
+        if has_no_value(str(row[1])):
+            row = (row[0], said_of.get(str(row[0]).lower(), row[1]), *row[2:])
         duck, said = read.as_declared.get(str(row[0]), ("", ""))
         if duck and str(row[1]) == _spelled(duck) and said.lower() != str(row[1]).lower():
             row = (row[0], said, *row[2:])
@@ -513,7 +565,7 @@ def _typed_json(
     otherwise than the guess: a timestamp loses its offset, a key that first comes late is
     dropped. So the read stays as it is, and only the declared columns come from a second read
     of the file, joined row by row; a row of which the two do not hold the same stops the load."""
-    guesses = {str(r[0]): str(r[1]) for r in describe(con, ctx, select_sql)}
+    guesses = {str(r[0]): _guess(r) for r in describe(con, ctx, select_sql)}
     casts: Casts = {}
     read_as: Dict[str, str] = {}
     taken: Declared = {}
@@ -528,8 +580,14 @@ def _typed_json(
             read_as[name] = "JSON" if duck == "JSON" else "VARCHAR"
     if not casts:
         return select_sql, taken
-    whole = describe(con, ctx, f"{select_sql[:-1]}, sample_size=-1)")
-    if {str(r[0]) for r in whole} - set(guesses):
+    whole = set(guesses)
+    if not reads_every_record(select_sql):
+        for shape in ("", EVERY_FIELD):
+            rows = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
+            whole = {str(r[0]) for r in rows}
+            if whole >= set(guesses):
+                break  # else DuckDB made one map of a record whose fields are in few records
+    if whole - set(guesses):
         raise DeclaredValueError(
             f"a key that first comes after the records the columns are read from: "
             f"{_file(ctx, stream)}. {_kept(stream)} Put the key into the first record."
@@ -559,6 +617,10 @@ def _of_the_same_row(name: str, guess: str, duck: str) -> str:
     text = f"(t.{column} ->> '$')" if duck == "JSON" else f"t.{column}"
     if guess in _TELLS_THE_VALUE:
         same = f"TRY_CAST({text} AS {guess}) IS NOT DISTINCT FROM w.{column}"
+        if guess in _WHOLE_GUESSED:
+            # A fraction that comes after whole numbers: the reader makes 0 of 0.5, and a cast 1.
+            apart = f"abs(TRY_CAST({text} AS DOUBLE) - CAST(w.{column} AS DOUBLE))"
+            same = f"({same} OR regexp_matches({text}, '[.eE]') AND {apart} <= 0.5)"
     elif guess in _DROPS_NOTHING["TIMESTAMPTZ"]:
         same = f"(t.{column} IS NULL) = (w.{column} IS NULL)"
     else:
@@ -757,7 +819,7 @@ def refuse_changing_append(con: Any, old_sql: str, new_sql: str, columns: Sequen
     shared = [name for name in columns if name.lower() in old and name.lower() in new]
     for name in shared:
         was, now = old[name.lower()], new[name.lower()]
-        if was == now:
+        if was == now or has_no_value(was):
             continue
         column = quote_identifier_for("duckdb", name)
         try:

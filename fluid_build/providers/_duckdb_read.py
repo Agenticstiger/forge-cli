@@ -20,6 +20,7 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional, Sequence, Union
 
+from ._duckdb_compat import json_view
 from ._sql_safety import quote_ansi_string_literal, validate_ident
 
 _CSV_SUFFIXES = {".csv", ".tsv"}
@@ -35,11 +36,15 @@ def build_register_view_sql(
     *,
     quote_identifier: bool = False,
     files: Optional[Sequence[str]] = None,
+    con: Any = None,
 ) -> str:
     """Return ``CREATE OR REPLACE VIEW <table> AS SELECT * FROM read_*(...)``.
 
     ``files`` names the objects ``path`` (a glob) stands for, listed by the caller; the reader
     then takes that list, each name quoted, in place of the glob.
+
+    With ``con``, the connection that runs the statement, a JSON file is read so that a field
+    which is null at first keeps its later values (:func:`json_read`).
 
     ``table`` is a contract-supplied identifier and ``path`` a
     contract-supplied string, so both route through the central SQL-safety
@@ -88,6 +93,9 @@ def build_register_view_sql(
         return f"CREATE OR REPLACE VIEW {ident} AS SELECT * FROM read_parquet({literal});"
 
     if fmt in _JSON_FORMATS or suffix in _JSON_SUFFIXES:
-        return f"CREATE OR REPLACE VIEW {ident} AS SELECT * FROM read_json_auto({literal});"
+        select = f"SELECT * FROM read_json_auto({literal})"
+        if con is not None:
+            select = json_view(con, select)
+        return f"CREATE OR REPLACE VIEW {ident} AS {select};"
 
     return f"CREATE OR REPLACE VIEW {ident} AS SELECT * FROM read_csv_auto({literal});"

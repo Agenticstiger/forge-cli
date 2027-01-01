@@ -69,7 +69,7 @@ from fluid_build.api.runner import (
 from fluid_build.api.schema import SchemaFingerprint
 from fluid_build.api.source import AcquisitionMode
 from fluid_build.credentials.host_db_env import ATTACH_HOST_ENV, host_credential_env_suppressed
-from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
+from fluid_build.providers._duckdb_compat import first_row, json_read, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     DuckDBSandboxError,
@@ -1825,7 +1825,7 @@ class DuckdbRunner:
             if rows is None:
                 con.execute(f"CREATE TEMP VIEW _fp AS {select_sql}")
                 rows = con.execute("DESCRIBE _fp").fetchall()
-            rows = _declared_types.declared_names(ctx, _first_stream(ctx), rows)
+            rows = _declared_types.declared_names(ctx, _first_stream(ctx), rows, _build_expose(ctx))
             # What lands, not what the source holds: a masked column lands as
             # the string its strategy makes of it (``_masking``), and the
             # declared schema the gate compares with describes the landed table.
@@ -2049,7 +2049,10 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
         fmt = stream_format(ctx.source, stream)
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
-        return build(uri, fmt, opts)
+        select_sql = build(uri, fmt, opts)
+        if _declared_types.reader_of(ctx, stream) == "json":
+            return _declared_types.json_of_every_record(con, ctx, stream, select_sql)
+        return select_sql
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)
@@ -2288,9 +2291,11 @@ def _enforce_late_arrival_split(
                 # overwrite the main file + write the late-events file.
                 quoted_main = quote_ansi_string_literal(str(main_path_obj))
                 quoted_late = quote_ansi_string_literal(str(late_path_obj))
-                con.execute(
-                    f"CREATE OR REPLACE TABLE __la_main AS SELECT * FROM {reader_func}({quoted_main})"
-                )
+                landed_rows = f"SELECT * FROM {reader_func}({quoted_main})"
+                if reader_func == "read_json_auto":
+                    # The file is written again from what is read here.
+                    landed_rows = json_read(con, landed_rows)
+                con.execute(f"CREATE OR REPLACE TABLE __la_main AS {landed_rows}")
                 # The splitter appends to a side table that exists. The stream before this one
                 # left its late rows there, and maybe other columns.
                 con.execute("DROP TABLE IF EXISTS __la_side")

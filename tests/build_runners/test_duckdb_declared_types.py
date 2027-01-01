@@ -23,6 +23,7 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build._errors import SchemaDriftError  # noqa: E402
 from fluid_build.build_runners.duckdb import _declared_types  # noqa: E402
+from fluid_build.providers._duckdb_sandbox import duckdb_version  # noqa: E402
 
 from .test_duckdb_csv_declared_types import (  # noqa: E402
     contract,
@@ -36,6 +37,9 @@ VERSIONS = ["0.7.6", "0.7.7", "0.8.0-preview.1"]
 BEFORE = VERSIONS[:2]
 KINDS = ["csv", "json", "sqlite"]
 UUID = "550e8400-e29b-41d4-a716-446655440000"
+DUCKDB_2 = duckdb_version(duckdb) >= (2, 0, 0)
+#: The type of a JSON field without any value: DuckDB 2.0's and 1.5's.
+NO_TYPE = ['"NULL"', "JSON"]
 
 
 def extension(name: str) -> None:
@@ -102,6 +106,11 @@ def said(capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture, w
 
 def lines(caplog: pytest.LogCaptureFixture, what: str) -> List[str]:
     return [r.getMessage() for r in caplog.records if what in r.getMessage()]
+
+
+def _nulls(name: str, count: int, first: int = 0) -> str:
+    """``count`` records with an ``id``, and ``name`` null in each of them."""
+    return "".join(f'{{"id": {n}, "{name}": null}}\n' for n in range(first, first + count))
 
 
 def nothing_landed(where: Path) -> bool:
@@ -399,6 +408,329 @@ class TestJsonFiles:
         assert "zebracorn" not in said(capsys, caplog, work)
 
     @pytest.mark.parametrize("version", VERSIONS)
+    def test_fields_that_come_only_in_the_first_records_stop_nothing(
+        self, work: Path, version: str
+    ) -> None:
+        """Over the whole file they are in so few records that DuckDB makes one map of each. Its
+        one column was taken for a key that first comes late."""
+        few = {f"f{n}": n for n in range(25)}
+        rows = [
+            {"id": n, "sent": "2026-01-31", **(few if n < 2_100 else {})} for n in range(90_000)
+        ]
+        put("parcels.ndjson", "".join(json.dumps(row) + "\n" for row in rows))
+        columns = {"id": "integer", "sent": "string"}
+        assert load(contract(version, columns=columns, streams=["parcels.ndjson"]), work) == 0
+        types, landed_rows = _file("out/loans.parquet")
+        assert len(types) == 27 and types["sent"] == "VARCHAR" and len(landed_rows) == 90_000
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [None, "string", "date"])
+    @pytest.mark.parametrize("layout", ["rows", "files"])
+    def test_a_field_that_is_null_at_first_keeps_its_later_values(
+        self, work: Path, version: str, declared: Optional[str], layout: str
+    ) -> None:
+        """DuckDB 2.0 samples 20,480 records, or 32 files. A field that is null in all of them
+        was null in every row, and the values after them were lost without a word."""
+        late = '{"id": 90001, "returned": "2026-01-31"}\n{"id": 90002, "returned": null}\n'
+        if layout == "rows":
+            put("parcels.ndjson", _nulls("returned", 20_480) + late)
+        else:
+            for number in range(32):
+                put(f"in/p{number:02d}.ndjson", _nulls("returned", 2, first=2 * number))
+            put("in/p32.ndjson", late)
+        streams = ["parcels.ndjson" if layout == "rows" else "in/*.ndjson"]
+        columns = {"id": "bigint", **({"returned": declared} if declared else {})}
+        assert load(contract(version, columns=columns, streams=streams), work) == 0
+        held = dict(_file("out/loans.parquet")[1])
+        assert str(held.pop(90001)).strip('"') == "2026-01-31"
+        assert len(held) == (20_481 if layout == "rows" else 65)
+        assert set(held.values()) == {None}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("sizes", [[1] * 33, [1, 20_481]], ids=["33 files", "a long file"])
+    def test_a_field_that_first_comes_in_a_later_file_is_kept(
+        self, work: Path, version: str, declared: bool, sizes: List[int]
+    ) -> None:
+        """DuckDB samples 32 files, and 20,480 records of each. What a later record had more was
+        left out of every row with DuckDB 2.0, without a word; 1.5 stopped."""
+        count = 0
+        for number, size in enumerate(sizes):
+            rows = [{"id": count + n} for n in range(size)]
+            count += size
+            put(f"in/p{number:02d}.ndjson", "".join(json.dumps(row) + "\n" for row in rows))
+        last = json.dumps({"id": count, "returned": "zebracorn", "box": {"kg": 3.75}}) + "\n"
+        with open(f"in/p{len(sizes) - 1:02d}.ndjson", "a", encoding="utf-8") as file:
+            file.write(last)
+        columns = {"id": "bigint", **({"returned": "string"} if declared else {})}
+        assert load(contract(version, columns=columns, streams=["in/*.ndjson"]), work) == 0
+        rows = _file("out/loans.parquet")[1]
+        assert len(rows) == count + 1
+        assert [row for row in rows if "zebracorn" in row] == [(count, "zebracorn", {"kg": 3.75})]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_many_new_fields_in_the_last_file_leave_the_table_a_table(
+        self, work: Path, version: str
+    ) -> None:
+        """DuckDB makes one column of records of which most fields are rare."""
+        late = {f"new{number}": f"zebracorn {number}" for number in range(30)}
+        for number in range(40):
+            row = {"id": number, "place": "garden", **(late if number == 39 else {})}
+            put(f"in/p{number:02d}.ndjson", json.dumps(row) + "\n")
+        columns = {"id": "integer", "place": "string", "new7": "string"}
+        assert load(contract(version, columns=columns, streams=["in/*.ndjson"]), work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert set(types) == {"id", "place", *late} and len(rows) == 40
+        last = dict(zip(types, max(rows), strict=True))
+        assert last == {"id": 39, "place": "garden", **late}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        ("first", "late", "declared", "lands"),
+        [
+            ('"x"', "5", "string", ["x", "5"]),
+            ('"x"', "5", None, ["x", "5"]),
+            ("5", "-3", "bigint", [5, -3]),
+            ("5", "-3", None, [5, -3]),
+        ],
+    )
+    def test_a_late_value_of_another_kind_leaves_a_column_of_several_files_its_type(
+        self, work: Path, version: str, first: str, late: str, declared: Optional[str], lands: Any
+    ) -> None:
+        """A text in quotes, or a DOUBLE where Parquet has no HUGEINT, is another value in a
+        pipeline that runs today."""
+        for number in range(40):
+            value = late if number == 39 else first
+            put(f"in/p{number:02d}.ndjson", f'{{"id": {number}, "v": {value}}}\n')
+        columns = {"id": "bigint", **({"v": declared} if declared else {})}
+        assert load(contract(version, columns=columns, streams=["in/*.ndjson"]), work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert types["v"] == ("VARCHAR" if lands[0] == "x" else "BIGINT")
+        assert [row[1] for row in sorted(rows)[-2:]] == lands
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [None, "bigint", "string"])
+    @pytest.mark.parametrize("late", ["0.5", "12345678901234567890"])
+    def test_a_late_number_changes_no_large_one_of_several_files(
+        self, work: Path, version: str, declared: Optional[str], late: str
+    ) -> None:
+        """One such number makes a double of the column, and a double holds no 9007199254740993."""
+        held = {number: str(9007199254740993 + 2 * number) for number in range(39)}
+        for number in range(40):
+            row = f'{{"id": {number}, "no": {held.get(number, late)}}}\n'
+            put(f"in/p{number:02d}.ndjson", row)
+        columns = {"id": "bigint", **({"no": declared} if declared else {})}
+        code = load(contract(version, columns=columns, streams=["in/*.ndjson"]), work)
+        if code:
+            assert nothing_landed(work)
+            return
+        rows = {row[0]: row[1] for row in _file("out/loans.parquet")[1]}
+        assert {number: str(rows[number]) for number in held} == held
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("among", ["small", "null", "absent"])
+    @pytest.mark.parametrize(
+        ("landed", "small", "late"),
+        [
+            ("9007199254740993", "7", "5.0"),
+            ("9007199254740993", "7", "3.7"),
+            ("9007199254740993", "7", '"none"'),
+            ("9007199254740993", "7", "true"),
+            ("9007199254740993", "7", "-3"),
+            ('"2026-01-01"', '"2026-01-02"', '"2026-01-02T10:00:00"'),
+            ('"x"', '"y"', "5"),
+            ("[1]", "[2]", '["z"]'),
+            ('{"a": 1}', '{"a": 2}', '{"a": "z", "b": 1}'),
+        ],
+    )
+    def test_an_append_of_several_files_leaves_the_rows_of_an_earlier_run(
+        self, work: Path, caplog, version: str, landed: str, small: str, late: str, among: str
+    ) -> None:
+        """A type that one later value gives the column would be that of the earlier rows too, and a
+        double holds no 9007199254740993."""
+        if among == "null" and not DUCKDB_2:
+            pytest.skip("DuckDB 1.5 gives a field without a value the type JSON, as ever")
+        for number in range(3):
+            put(f"in/a{number}.ndjson", f'{{"id": {number}, "v": {landed}}}\n')
+        document = contract(
+            version, columns={"id": "bigint"}, streams=["in/*.ndjson"], mode="incremental_append"
+        )
+        assert load(document, work) == 0
+        before = _file("out/loans.parquet")
+        for number in range(3):
+            (work / f"in/a{number}.ndjson").unlink()
+        caplog.clear()
+        value = {"small": f', "v": {small}', "null": ', "v": null', "absent": ""}[among]
+        for number in range(40):
+            row = f', "v": {late}' if number == 39 else value
+            put(f"in/b{number:02d}.ndjson", f'{{"id": {100 + number}{row}}}\n')
+        code = load(document, work)
+        types, rows = _file("out/loans.parquet")
+        assert types == before[0]
+        assert [row for row in rows if row[0] < 100] == before[1]
+        assert len(rows) == (3 if code else 43)
+        if among != "small" and DUCKDB_2:
+            (line,) = lines(caplog, "duckdb.json.sample_only")
+            assert "late_fields=1 (v). An incremental load keeps the types" in line
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
+    def test_a_full_refresh_takes_a_late_field_and_an_append_says_it(
+        self, work: Path, caplog, version: str, mode: str
+    ) -> None:
+        for number in range(40):
+            late = ', "note": "late"' if number == 39 else ""
+            put(f"in/p{number:02d}.ndjson", f'{{"id": {number}{late}}}\n')
+        document = contract(version, columns={"id": "bigint"}, streams=["in/*.ndjson"], mode=mode)
+        code = load(document, work)
+        said = lines(caplog, "duckdb.json.sample_only late_fields=1 (note)")
+        if mode == "full_refresh":
+            assert code == 0 and not said
+            assert sorted(_file("out/loans.parquet")[1])[-1] == (39, "late")
+        else:
+            assert len(said) == 1 and code == int(not DUCKDB_2)  # 1.5 stops at an unknown key
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        ("first", "late"),
+        [
+            ({"kg": None, "sent": True}, {"kg": 3.75, "sent": True}),
+            ([None], [3.75]),
+            ([{"kg": None}], [{"kg": 3.75}]),
+        ],
+        ids=["of an object", "in a list", "of an object in a list"],
+    )
+    def test_also_one_inside_of_another(
+        self, work: Path, version: str, first: Any, late: Any
+    ) -> None:
+        many = "".join(json.dumps({"id": n, "box": first}) + "\n" for n in range(20_480))
+        put("parcels.ndjson", many + json.dumps({"id": 90001, "box": late}) + "\n")
+        document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        assert "3.75" in str(dict(_file("out/loans.parquet")[1])[90001])
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_and_so_it_does_where_late_rows_are_split_off(self, work: Path, version: str) -> None:
+        """A JSON output is read and written again then."""
+        early = "".join(
+            f'{{"id": {n}, "event_at": "2026-01-31T10:00:00", "returned": null}}\n'
+            for n in range(20_480)
+        )
+        kept = '{"id": 90001, "event_at": "2026-01-31T10:00:00", "returned": "2026-02-01"}\n'
+        late = '{"id": 90002, "event_at": "2026-01-01T10:00:00", "returned": null}\n'
+        put("parcels.ndjson", early + kept + late)
+        columns = {"id": "bigint", "event_at": "timestamp", "returned": "string"}
+        document = contract(version, columns=columns, streams=["parcels.ndjson"])
+        build = document["builds"][0]["properties"]
+        build["source"]["watermark"] = {"strategy": "high_water_mark", "allowedLateness": "P7D"}
+        build["sink"] = {"format": "json"}
+        binding = document["exposes"][0]["binding"]
+        binding.update(format="json", location={"path": "./out/loans.json"})
+        assert load(document, work) == 0
+        with open("out/loans.json", encoding="utf-8") as file:
+            landed_rows = {row["id"]: row.get("returned") for row in map(json.loads, file)}
+        assert 90002 not in landed_rows and len(landed_rows) == 20_481
+        assert {n for n, value in landed_rows.items() if value} == {90001}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("count", [3, 20_500])
+    @pytest.mark.parametrize("policy", [None, "strict"])
+    @pytest.mark.parametrize(
+        ("declared", "lands"),
+        [
+            ("string", "VARCHAR"),
+            ("date", "DATE"),
+            ("timestamp", "TIMESTAMP"),
+            ("bigint", "BIGINT"),
+            ("double", "DOUBLE"),
+            ("boolean", "BOOLEAN"),
+            ("decimal(12,2)", "DECIMAL(12,2)"),
+            ("array<string>", None),
+            (None, None),
+        ],
+    )
+    def test_a_field_without_any_value_fits_every_declared_type(
+        self,
+        work: Path,
+        version: str,
+        count: int,
+        policy: Optional[str],
+        declared: Optional[str],
+        lands: Optional[str],
+    ) -> None:
+        """No order is returned in the first month. DuckDB 2.0's own type for such a column fits
+        no declared one: the gate stopped the load, or ``fluid test`` was red after it."""
+        put("parcels.ndjson", _nulls("returned", count))
+        columns = {"id": "bigint", **({"returned": declared} if declared else {})}
+        if policy and not declared:
+            pytest.skip("strict refuses a column that is not declared")
+        if declared == "array<string>" and not DUCKDB_2:
+            pytest.skip("DuckDB 1.5 gives such a field the type JSON, which is no array")
+        document = contract(version, columns=columns, streams=["parcels.ndjson"], policy=policy)
+        assert load(document, work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert types["id"] == "BIGINT" and types["returned"] in ([lands] if lands else NO_TYPE)
+        assert len(rows) == count and {row[1] for row in rows} == {None}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_the_other_columns_of_such_a_file_are_read_as_before(
+        self, work: Path, version: str
+    ) -> None:
+        many = "".join(
+            f'{{"id": {n}, "sent": "2026-01-{n % 28 + 1:02d}", "box": {{"kg": {n}.5}}, "note": null}}\n'
+            for n in range(20_500)
+        )
+        put("parcels.ndjson", many)
+        document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        con = duckdb.connect()
+        con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
+        con.close()
+        assert _file("out/loans.parquet") == _file("plain.parquet")
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", ["string", "date"])
+    def test_an_append_takes_a_file_that_holds_such_a_column(
+        self, work: Path, version: str, declared: str
+    ) -> None:
+        """An earlier release wrote it with DuckDB's own type. It has no row that could change."""
+        document = contract(
+            version,
+            columns={"id": "bigint", "returned": declared},
+            streams=["parcels.ndjson"],
+            mode="incremental_append",
+        )
+        put("parcels.ndjson", _nulls("returned", 3))
+        con = duckdb.connect()
+        Path("out").mkdir()
+        con.execute(
+            "COPY (SELECT range AS id, NULL AS returned FROM range(-3, 0)) TO 'out/loans.parquet'"
+        )
+        con.close()
+        if not DUCKDB_2:
+            pytest.skip("DuckDB 1.5 writes such a column as INTEGER")
+        assert load(document, work) == 0
+        put("parcels.ndjson", '{"id": 7, "returned": "2026-01-31"}\n')
+        assert load(document, work) == 0
+        rows = dict(_file("out/loans.parquet")[1])
+        assert sorted(rows) == [-3, -2, -1, 0, 1, 2, 7]
+        assert {n: str(value) for n, value in rows.items() if value} == {7: "2026-01-31"}
+
+    @pytest.mark.parametrize("version", BEFORE)
+    def test_a_second_look_that_fails_says_so(
+        self, work: Path, caplog, monkeypatch, version: str
+    ) -> None:
+        def fails(*_args: Any, **_options: Any) -> str:
+            raise duckdb.IOException("the address of zebracorn did not answer")
+
+        monkeypatch.setattr(_declared_types, "json_read", fails)
+        put("parcels.ndjson", _nulls("returned", 3))
+        document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        (line,) = lines(caplog, "later_values_not_checked")
+        assert "parcels.ndjson" in line and "IOException" in line and "zebracorn" not in line
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
         "later",
         [[9, 1, 2, 3], [1, 2], [1, 2, 3, 4], [1, 3, 2]],
@@ -443,6 +775,29 @@ class TestJsonFiles:
         types, rows = landed()
         assert (types["paid"], types["year"]) == ("DECIMAL(12,2)", "BIGINT")
         assert {row[list(types).index("year")] for row in rows} >= {"2026"}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        ("declared", "duck"),
+        [("double", "DOUBLE"), ("decimal(18,2)", "DECIMAL(18,2)"), ("string", "VARCHAR")],
+    )
+    def test_a_half_after_many_whole_numbers_is_no_change_of_the_file(
+        self, work: Path, declared: str, duck: str, version: str
+    ) -> None:
+        """The reader rounds a half to the even number, and a cast of its text away from nought."""
+        late = ("0.5", "1.5", "2.5", "-0.5", "-2.5", "3.7", "1e3", "12345678901.5")
+        rows = [f'{{"id": {n}, "kg": {n % 7}}}' for n in range(20_480)]
+        rows += [f'{{"id": {90_001 + n}, "kg": {value}}}' for n, value in enumerate(late)]
+        put("parcels.ndjson", "\n".join(rows) + "\n")
+        document = contract(
+            version, columns={"id": "bigint", "kg": declared}, streams=["parcels.ndjson"]
+        )
+        assert load(document, work) == 0
+        types, landed_rows = _file("out/loans.parquet")
+        assert types["kg"] == duck
+        held = {row[0]: float(row[1]) for row in landed_rows}
+        assert [held[90_001 + n] for n in range(len(late))] == [float(value) for value in late]
+        assert held[20_479] == 20_479 % 7
 
     def test_case_twins_are_left_to_the_gate(self, work: Path) -> None:
         put("parcels.ndjson", '{"a": 1, "A": 2}\n')

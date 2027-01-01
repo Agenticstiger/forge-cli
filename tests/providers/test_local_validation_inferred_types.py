@@ -196,3 +196,41 @@ def test_a_cached_schema_with_an_odd_format_is_compared_as_typed_not_crashed_on(
     schema.metadata = metadata
     result = provider.validate_resource(spec, schema)
     assert [i.severity for i in result.issues if i.category == "type_mismatch"] == ["error"]
+
+
+def _returns(tmp_path: Path, *late: str) -> LocalValidationProvider:
+    """A JSON output with as many records as DuckDB samples, ``fee`` null in each of them, and
+    then one record for each of ``late``."""
+    early = "".join(f'{{"book_id": "b{n}", "fee": null}}\n' for n in range(20_480))
+    last = "".join(f'{{"book_id": "late{n}", "fee": {fee}}}\n' for n, fee in enumerate(late))
+    (tmp_path / "returns.json").write_text(early + last, encoding="utf-8")
+    return LocalValidationProvider({"base_dir": str(tmp_path)})
+
+
+@pytest.mark.parametrize("declared", ["string", "json", "date", "decimal(12,2)", "array<string>"])
+@pytest.mark.parametrize("kind", ["json", "parquet"])
+def test_a_column_without_any_value_fits_every_declared_type(
+    tmp_path: Path, declared: str, kind: str
+):
+    """DuckDB 2.0's own type for it, ``"NULL"``, was held against the declared one."""
+    provider = _returns(tmp_path)
+    if kind == "parquet":
+        con = duckdb.connect()
+        source, target = tmp_path / "returns.json", tmp_path / "returns.parquet"
+        con.execute(f"COPY (SELECT * FROM read_json_auto('{source}')) TO '{target}'")
+        con.close()
+    spec = _spec(f"returns.{kind}", ("book_id", "string"), ("fee", declared))
+    schema = provider.get_resource_schema(spec)
+    if schema.fields[1].type != '"NULL"':
+        pytest.skip("DuckDB 1.5 gives such a field the type JSON")
+    result = provider.validate_resource(spec, schema)
+    assert [i for i in result.issues if i.category == "type_mismatch"] == []
+
+
+def test_a_rule_sees_the_later_values_of_a_json_field_that_is_null_at_first(tmp_path: Path):
+    """Read as null, a fee below nought passed the rule."""
+    provider = _returns(tmp_path, "3.75", "-1.5")
+    spec = _spec("returns.json", ("book_id", "string"), ("fee", "double"))
+    rule = {"id": "fee-from-nought", "type": "expression", "expression": "fee >= 0"}
+    (judged,) = provider.run_quality_results(spec, [rule])
+    assert not judged.passed

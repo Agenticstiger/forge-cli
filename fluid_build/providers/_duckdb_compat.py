@@ -32,6 +32,15 @@ These 2.0 changes reach the engine (duckdb-python v2.0.0 release notes,
   open ("can only read versions between 64 and 68"). :func:`storage_compat_config`
   has 2.x write the format 1.5 itself writes, so a file forge-cli creates is the
   same whichever DuckDB created it.
+* A field of a JSON file that is null in every record the reader samples (20,480 records, 32
+  files) is a column of type ``"NULL"`` where 1.5 made it ``JSON``, and every value the field
+  has further down is read as null, without an error. :func:`json_read` takes the types of the
+  whole file there. A field without any value keeps that type, which is like no declared one:
+  :func:`has_no_value` tells it.
+* A field of several JSON files that first comes after the sample (in the 33rd file, or after
+  20,480 records of one) is left out of every record, without an error. 1.5 ends the read there
+  ("has unknown key"), as 2.0 does for a single file. :func:`json_read` looks at every record of
+  several files.
 
 Nothing here imports duckdb at module level: callers pass what they hold, and
 :func:`query_relation` reads the installed version when it runs.
@@ -40,8 +49,20 @@ Nothing here imports duckdb at module level: callers pass what they hold, and
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -131,6 +152,259 @@ def one_row(result: Any) -> Tuple[Any, ...]:
     if row is None:
         raise ValueError("an aggregate query returned no row")
     return row
+
+
+#: How DuckDB 2.0 says that it saw no value of a JSON field, of an element of a list or of a
+#: field of an object: ``"NULL"``, ``"NULL"[]``, ``STRUCT(a "NULL")``. A field that is named
+#: ``NULL`` has its type after the name.
+_NO_VALUE_SEEN = re.compile(r'"NULL"(?=$|[,)\[])')
+#: The options with which ``read_json`` types a column by every record of every file.
+_EVERY_RECORD = ", sample_size=-1, maximum_sample_files=-1)"
+
+
+def json_read(
+    con: Any,
+    select_sql: str,
+    describe: Optional[Callable[[str], Sequence[Any]]] = None,
+    *,
+    adds: bool = True,
+) -> str:
+    """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of the whole file where
+    a field is null in every record DuckDB samples and has a value after them, and with those of
+    every record of several files.
+
+    DuckDB 2.0 reads the values of such a field as null, and leaves out a field that only comes
+    after the sample of several files, both without an error. Any other file is read as it was:
+    also one in which the field has no value at all, for which the file is read once more.
+    ``describe`` gives the rows of the ``DESCRIBE`` of a select, for a caller that keeps them.
+
+    Each column of the sample stays, and an object in it stays an object. DuckDB makes one ``MAP``
+    of a whole record when few records have most of its fields, so a file that brings many new
+    ones would turn the table into a single column (:data:`_SHAPES`). A column also keeps its type:
+    DuckDB makes ``JSON`` of a text where one record has a number, and every text then lands in
+    quotes; of whole numbers it makes ``DOUBLE`` for one fraction, and an append would make that of
+    the rows an earlier run landed too. Where the types of every record would change a column that
+    the first ones read, the read stays as it was, with a warning that names the fields it leaves
+    out. ``adds=False`` only gives the warning: an append would give the rows that an earlier run
+    landed the type of a value that comes late.
+    """
+    if reads_every_record(select_sql):
+        return select_sql
+    if describe is None:
+
+        def describe(sql: str) -> Sequence[Any]:
+            return con.execute(f"DESCRIBE {sql}").fetchall()
+
+    sampled = {str(row[0]): str(row[1]) for row in describe(select_sql)}
+    if not _names_several_files(con, select_sql):
+        unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN.search(said)]
+        if not unseen:
+            return select_sql
+        if all(has_no_value(sampled[name]) for name in unseen):
+            # A scan for a value is some times faster than one for the types.
+            if not _has_a_value(con, select_sql, unseen):
+                return select_sql
+    for shape in _SHAPES:
+        whole = f"{select_sql[:-1]}{shape}{_EVERY_RECORD}"
+        found = {str(row[0]): str(row[1]) for row in describe(whole)}
+        if found == sampled:
+            return select_sql
+        if _keeps_the_shape(sampled, found):
+            break
+    else:
+        _warn_sample_only(
+            [name for name in found if name not in sampled],
+            "Many fields of these records are in few of them, and with every record DuckDB would "
+            "read an object, or the whole record, as a map",
+        )
+        return select_sql
+    changes = _changes(sampled, found)
+    if changes.late and not changes.others and adds:
+        return whole
+    if not changes.late and all(other.holds_all for other in changes.others):
+        return select_sql  # the types of the first records hold every value, as they are
+    other = next((one for one in changes.others if not one.holds_all), None)
+    other = other or next(iter(changes.others), None)
+    if other:
+        why = f"With every record {other.field} would change from {other.was} to {other.now}"
+    else:
+        why = "An incremental load keeps the types of the rows that an earlier run landed"
+    _warn_sample_only(changes.late, why)
+    return select_sql
+
+
+def json_view(con: Any, select_sql: str) -> str:
+    """:func:`json_read` for a view, and ``select_sql`` itself where the look at every record fails:
+    a query that reads the file up to a broken line goes on, and one that reads on reports it."""
+    try:
+        return json_read(con, select_sql)
+    except Exception:  # noqa: BLE001 - the query over the view reports it
+        return select_sql
+
+
+def _warn_sample_only(late: Sequence[str], why: str) -> None:
+    LOG.warning(
+        "duckdb.json.sample_only late_fields=%d%s. %s. It reads the columns and the types that the "
+        "first records have: a field that first comes, or first has a value, after 20,480 records "
+        "or 32 files is left out, and a later value of another type is converted (a fraction in "
+        "whole numbers is rounded), or stops the load.",
+        len(late),
+        f" ({', '.join(late[:10])}{', ...' if len(late) > 10 else ''})" if late else "",
+        why,
+    )
+
+
+#: The options with which each field of a record is a column, and each field of an object a field,
+#: however few records have it and however many there are. By default DuckDB makes one ``MAP`` of
+#: those whose fields are in fewer than a tenth of the records on average, and of more than 200.
+EVERY_FIELD = ", field_appearance_threshold=0, map_inference_threshold=-1"
+#: What is tried for the types of every record, until the columns are those of the sample.
+_SHAPES = ("", ", field_appearance_threshold=0", EVERY_FIELD)
+
+
+def _keeps_the_shape(sampled: Dict[str, str], found: Dict[str, str]) -> bool:
+    """Whether each column of ``sampled`` is in ``found``, its objects and maps what they were."""
+    return all(
+        name in found and _objects_and_maps(said) <= _objects_and_maps(found[name])
+        for name, said in sampled.items()
+    )
+
+
+class _Other(NamedTuple):
+    """A field that the types of every record give another type than those of the first records."""
+
+    field: str
+    was: str
+    now: str
+    holds_all: bool  # whether ``was`` holds every value of the field as it is
+
+
+class _Changes(NamedTuple):
+    """What the types of every record change in those of the first records."""
+
+    late: List[str]  # the columns with a field, or the first value of one, that comes later
+    others: List[_Other]
+
+
+def _changes(sampled: Dict[str, str], found: Dict[str, str]) -> _Changes:
+    late = [name for name in found if name not in sampled]
+    others: List[_Other] = []
+    for name, said in sampled.items():
+        was, now = _plain_types(said), _plain_types(found[name])
+        unseen = {path for path, kind in was.items() if kind.startswith('"NULL"')}
+        # A field below a text or a JSON value of the first records is not new: that holds it.
+        known = [path for path, kind in was.items() if path in unseen or _HOLDS_ALL.match(kind)]
+        new = [p for p in now if p not in was and not any(p[: len(one)] == one for one in known)]
+        if new or any(now.get(path) != was[path] for path in unseen):
+            late.append(name)
+        for path, kind in was.items():
+            other = now.get(path, "an object")
+            if path in unseen or other == kind:
+                continue
+            # DuckDB calls whole numbers of both signs HUGEINT, and a BIGINT holds both.
+            wider = [kind.replace("VARCHAR", "JSON", 1), kind.replace("BIGINT", "HUGEINT", 1)]
+            holds_all = bool(_HOLDS_ALL.match(kind)) or other in wider
+            others.append(_Other(".".join((name, *path)), kind, other, holds_all))
+    return _Changes(late, others)
+
+
+#: The types that hold any value of a JSON file as it is, and any list.
+_HOLDS_ALL = re.compile(r"VARCHAR\Z|JSON")
+
+
+_PART = re.compile(r'"(?:[^"]|"")*"|[(),]|[^\s(),"]+')
+
+
+def _objects_and_maps(said: str) -> Set[Tuple[str, ...]]:
+    """Each ``STRUCT`` and ``MAP`` of the type ``said``, after the fields that lead to it:
+    ``STRUCT(box MAP(VARCHAR, BIGINT))`` has ``("STRUCT",)`` and ``("box", "MAP")``."""
+    found: Set[Tuple[str, ...]] = set()
+    kinds: List[str] = []
+    fields: List[str] = []
+    before = ""
+    for part in _PART.findall(said):
+        if part == "(":
+            if before in ("STRUCT", "MAP"):
+                found.add((*fields, before))
+            kinds.append(before)
+            fields.append("")
+        elif part == ")":
+            kinds.pop()
+            fields.pop()
+        elif before in ("(", ",") and kinds[-1] == "STRUCT":
+            fields[-1] = part
+        before = part
+    return found
+
+
+def _plain_types(said: str) -> Dict[Tuple[str, ...], str]:
+    """Each type in ``said`` that is no object and no map, after the fields that lead to it:
+    ``STRUCT(a BIGINT, box MAP(VARCHAR, DATE[]))`` has ``("a",)``, ``("box", "key")`` and
+    ``("box", "value")``. A list of objects has its ``[]`` there too."""
+    found: Dict[Tuple[str, ...], str] = {}
+    kinds: List[str] = []
+    fields: List[str] = []
+    words: List[str] = []
+    for part in [*_PART.findall(said), ","]:
+        if part == "(":
+            kinds.append(words.pop())
+            fields.append("" if kinds[-1] == "STRUCT" else "key")
+        elif part in (",", ")"):
+            if words:
+                found[tuple(fields)] = " ".join(words)
+            words = []
+            if part == ")":
+                kinds.pop()
+                fields.pop()
+            elif kinds:
+                fields[-1] = "" if kinds[-1] == "STRUCT" else "value"
+        elif fields and not fields[-1]:
+            fields[-1] = part
+        else:
+            words.append(part)
+    return found
+
+
+#: The first argument of a read, where it is a list of files or a pattern.
+_SEVERAL = re.compile(r"[^(]*\((\[|'(?!https?:)(?:[^']|'')*[*?\[](?:[^']|'')*')", re.IGNORECASE)
+
+
+def _names_several_files(con: Any, select_sql: str) -> bool:
+    """Whether the read of ``select_sql`` names more than one file, by a list or a pattern."""
+    named = _SEVERAL.match(select_sql)
+    if not named:
+        return False
+    if named[1] == "[":
+        return True
+    try:
+        files = con.execute(f"SELECT file FROM glob({named[1]}) LIMIT 2").fetchall()  # nosec B608
+    except Exception:  # noqa: BLE001 - a store that lists no files: as if there were several
+        return True
+    return len(files) != 1
+
+
+def _has_a_value(con: Any, select_sql: str, names: Sequence[str]) -> bool:
+    """Whether a field of ``names`` is anything else than null in the JSON of ``select_sql``."""
+    from ._sql_safety import quote_ansi_string_literal, quote_identifier_for
+
+    # DuckDB calls the second of two keys that differ only in case ``A_1``: no key of the file.
+    if any(re.search(r"_\d+$", name) for name in names):
+        return True
+    listed = ", ".join(f"{quote_ansi_string_literal(name)}: 'JSON'" for name in names)
+    counts = ", ".join(f"count({quote_identifier_for('duckdb', name)})" for name in names)
+    read = f"{select_sql[:-1]}, columns={{{listed}}})"
+    return any(one_row(con.execute(f"SELECT {counts} FROM ({read})")))  # nosec B608
+
+
+def has_no_value(said: str) -> bool:
+    """Whether ``said`` is the type DuckDB 2.0 gives a column that is null in every row. It is no
+    type of the data, so it contradicts no declared one."""
+    return said == '"NULL"'
+
+
+def reads_every_record(select_sql: str) -> bool:
+    """Whether ``select_sql`` is a read :func:`json_read` gave the types of the whole file."""
+    return select_sql.endswith(_EVERY_RECORD)
 
 
 #: Statement types whose result is a query result, whatever it holds: DuckDB 1.5
@@ -275,11 +549,16 @@ def storage_compat_config(version: Tuple[int, int, int]) -> Dict[str, str]:
 
 
 __all__ = [
+    "EVERY_FIELD",
     "NO_ROWS_TO_WRITE",
     "STORAGE_COMPATIBILITY_VERSION",
     "first_row",
+    "has_no_value",
+    "json_read",
+    "json_view",
     "one_row",
     "query_relation",
+    "reads_every_record",
     "relation_view",
     "storage_compat_config",
 ]

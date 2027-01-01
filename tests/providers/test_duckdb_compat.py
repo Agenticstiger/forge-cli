@@ -12,6 +12,7 @@ docstring; the cases here are the ones that broke forge-cli's own code.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List
@@ -22,9 +23,14 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.providers._duckdb_compat import (  # noqa: E402
     STORAGE_COMPATIBILITY_VERSION,
+    _objects_and_maps,
+    _plain_types,
     first_row,
+    has_no_value,
+    json_read,
     one_row,
     query_relation,
+    reads_every_record,
     relation_view,
     storage_compat_config,
 )
@@ -259,6 +265,347 @@ def test_relation_view_reads_rows_duckdb_already_holds(sql, rows, tmp_path):
     assert con.execute(left.format("table")).fetchall() == [(0,)]
 
 
+# ── a field of a JSON file that is null at first ─────────────────────────
+
+
+def _returned(tmp_path: Path, *late: str) -> Path:
+    """As many records as DuckDB samples with ``returned`` null, then one for each of ``late``."""
+    path = tmp_path / "parcels.json"
+    early = "".join(f'{{"id": {n}, "returned": null}}\n' for n in range(20_480))
+    last = "".join(f'{{"id": {90_001 + n}, "returned": {v}}}\n' for n, v in enumerate(late))
+    path.write_text(early + last, encoding="utf-8")
+    return path
+
+
+def _read(path: Path) -> Any:
+    con = duckdb.connect()
+    asked: List[str] = []
+
+    def describe(sql: str) -> Any:
+        asked.append(sql)
+        return con.execute(f"DESCRIBE {sql}").fetchall()
+
+    select = f"SELECT * FROM read_json_auto('{path.as_posix()}')"
+    return con, select, json_read(con, select, describe), asked
+
+
+def test_a_column_has_no_value_by_the_type_alone():
+    assert has_no_value('"NULL"')
+    for said in ("JSON", "VARCHAR", '"NULL"[]', 'STRUCT("NULL" BIGINT)', "NULL"):
+        assert not has_no_value(said)
+
+
+def test_json_read_keeps_a_value_that_comes_after_the_nulls(tmp_path):
+    con, _, read, _ = _read(_returned(tmp_path, '"2026-01-31"', "null"))
+    late = con.execute(f"SELECT returned FROM ({read}) WHERE id > 90000 ORDER BY id").fetchall()
+    assert [str(row[0]).strip('"') for row in late] == ["2026-01-31", "None"]
+
+
+@pytest.mark.parametrize(
+    ("early", "late"),
+    [
+        ('"kg": null, "KG": null', '"kg": null, "KG": 3.75'),
+        ('"it\'s \\"kg\\"": null', '"it\'s \\"kg\\"": 3.75'),
+        ('"box": {"kg": null}', '"box": {"kg": 3.75}'),
+        ('"kg": null, "box": [null]', '"kg": 3.75, "box": [null]'),
+        ('"box": {"NULL": null}', '"box": {"NULL": 3.75}'),
+    ],
+    ids=["names that differ in case", "a name with quotes", "of an object", "a list", "named NULL"],
+)
+def test_json_read_finds_the_value_of_any_field(tmp_path, early, late):
+    path = tmp_path / "parcels.json"
+    path.write_text(f"{{{early}}}\n" * 20_480 + f"{{{late}}}\n", encoding="utf-8")
+    con, _, read, _ = _read(path)
+    assert "3.75" in str(con.execute(f"SELECT * FROM ({read})").fetchall()[-1])
+
+
+@pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 gives such a field the type JSON")
+def test_json_read_takes_the_types_of_the_whole_file_only_there(tmp_path):
+    con, select, read, _ = _read(_returned(tmp_path, '"2026-01-31"'))
+    assert read != select and reads_every_record(read)
+    assert json_read(con, read) == read
+    # A field without any value, and a file without such a field, are read as they were.
+    _, select, read, asked = _read(_returned(tmp_path, "null"))
+    assert read == select and len(asked) == 1
+    path = tmp_path / "full.json"
+    path.write_text('{"id": 1, "box": {"NULL": 1}}\n', encoding="utf-8")
+    _, select, read, asked = _read(path)
+    assert read == select and len(asked) == 1
+
+
+def test_json_read_looks_at_every_record_of_several_files(tmp_path):
+    con = duckdb.connect()
+    (tmp_path / "2.json").write_text('{"id": 1}\n' * 20_480 + '{"id": 2, "kg": 3}\n', "utf-8")
+    (tmp_path / "it's 1.json").write_text('{"id": 1}\n' * 20_480 + '{"id": 2, "m": 3}\n', "utf-8")
+    where = tmp_path.as_posix()
+
+    def read(named: str) -> bool:
+        return reads_every_record(json_read(con, f"SELECT * FROM read_json_auto({named})"))
+
+    sees_it = len(con.execute(f"DESCRIBE SELECT * FROM '{where}/*.json'").fetchall()) > 1
+    if sees_it:
+        pytest.skip("this DuckDB samples past the 20,480th record")
+    assert read(f"'{where}/*.json'") and read(f"'{where}/*''s*' ") is False
+    assert read(f"['{where}/2.json', '{where}/it''s 1.json']")
+    # One file, by its name or by a pattern: DuckDB itself ends the read at an unknown key.
+    assert not read(f"'{where}/2.json'") and not read(f"'{where}/2.*'")
+    assert not read(f"'{where}/2.json', format = 'newline_delimited'")
+
+
+def _rows_with(rows: List[Dict[str, Any]], more: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+    """``rows`` in 40 files, ``more`` in the last record of the last."""
+    files = [rows[n : n + 10] for n in range(0, 400, 10)]
+    files[-1][-1] = {
+        key: {**value, **more[key]} if isinstance(value, dict) and key in more else value
+        for key, value in files[-1][-1].items()
+    } | {key: value for key, value in more.items() if key not in files[-1][-1]}
+    return files
+
+
+@pytest.mark.parametrize("count", [1, 30, 250])
+@pytest.mark.parametrize("inside", [False, True], ids=["of the record", "of an object"])
+def test_json_read_keeps_the_columns_when_a_file_brings_many_fields(tmp_path, count, inside):
+    """DuckDB makes one MAP of a record, or of an object, whose fields are mostly in few records."""
+    more: Dict[str, Any] = {f"f{n}": n for n in range(count)}
+    rows = [{"id": n, "box": {"kg": 1, "sent": "no"}} for n in range(400)]
+    for number, records in enumerate(_rows_with(rows, {"box": more} if inside else more)):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    types = {row[0]: row[1] for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    assert list(types)[:2] == ["id", "box"] and len(types) == (2 if inside else 2 + count)
+    assert types["box"].startswith("STRUCT(kg BIGINT, sent VARCHAR")
+    last = con.execute(f"SELECT * FROM ({read}) WHERE id = 399").fetchall()[0]
+    assert (last[1]["f0"] if inside else last[2]) == 0
+
+
+def test_json_read_says_where_it_has_to_leave_a_field_out(tmp_path, caplog):
+    """A map beside the new fields: no option keeps both. It reads what it read before."""
+    rows = [{"id": n, "tags": {f"t{n % 60}": 1}} for n in range(400)]
+    for number, records in enumerate(_rows_with(rows, {f"f{n}": n for n in range(30)})):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    select = f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')"
+    assert json_read(con, select) == select
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert line.startswith("duckdb.json.sample_only late_fields=30 (f0, f1, ")
+    assert "f9, ...)" in line and "f10" not in line
+
+
+@pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5.0 samples every record of this file")
+@pytest.mark.parametrize("inside", [False, True], ids=["the table", "an object"])
+def test_json_read_keeps_the_shape_of_one_file_too(tmp_path, inside):
+    """The sixty fields are in a fifth of the records DuckDB samples, and in a thirtieth of all."""
+    few = {f"few{number}": number for number in range(60)}
+    path = tmp_path / "orders.json"
+    with path.open("w", encoding="utf-8") as file:
+        for n in range(120_000):
+            now = few if n < 4_000 else {}
+            box = {"kg": 1.5, **(now if inside else {})}
+            back = "2026-01-31" if n == 119_999 else None
+            record = {"id": n, "box": box, **({} if inside else now), "returned": back}
+            file.write(json.dumps(record) + "\n")
+    con, _, read, _ = _read(path)
+    types = {str(row[0]): str(row[1]) for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    assert list(types)[:2] == ["id", "box"] and len(types) == (3 if inside else 63)
+    assert types["box"].startswith("STRUCT(kg DOUBLE")
+    late = con.execute(f"SELECT returned FROM ({read}) WHERE id = 119999").fetchall()
+    assert "2026-01-31" in str(late[0][0])
+
+
+def test_json_read_keeps_an_object_inside_of_an_object(tmp_path):
+    """Thirty new fields make a MAP of ``box.seal``, while a new object beside it comes too."""
+    rows = [{"id": n, "box": {"seal": {"no": n}, "kg": 1}} for n in range(400)]
+    late = {"seal": {"no": 399, **{f"f{n}": n for n in range(30)}}, "sent": {"to": "the garden"}}
+    for number, records in enumerate(_rows_with(rows, {"box": late})):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    last = con.execute(
+        f"SELECT box.seal.no, box.seal.f29, box.sent.to FROM ({read}) WHERE id >= 398 ORDER BY id"
+    ).fetchall()
+    assert last == [(398, None, None), (399, 29, "the garden")]
+
+
+def test_json_read_keeps_a_map_beside_a_field_that_comes_late(tmp_path):
+    rows = [{"id": n, "tags": {f"t{n}-{m}": m for m in range(3)}} for n in range(400)]
+    for number, records in enumerate(_rows_with(rows, {"note": "late"})):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    types = {row[0]: row[1] for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    assert types == {"id": "BIGINT", "tags": "MAP(VARCHAR, BIGINT)", "note": "VARCHAR"}
+
+
+@pytest.mark.parametrize("late", ["0.5", "12345678901234567890"])
+@pytest.mark.parametrize("inside", [False, True], ids=["a column", "of an object"])
+def test_json_read_changes_no_large_number(tmp_path, caplog, late, inside):
+    """One fraction, or one number of more than 19 digits, makes a double of the whole column, and
+    a double holds no 9007199254740993."""
+    for number in range(40):
+        value = late if number == 39 else str(9007199254740993 + 2 * number)
+        box = f'{{"no": {value}}}' if inside else value
+        row = f'{{"id": {number}, "no": {box}{", " + chr(34) + "note" + chr(34) + ": 1" if number == 39 else ""}}}'
+        (tmp_path / f"p{number:02d}.json").write_text(row + "\n", encoding="utf-8")
+    con = duckdb.connect()
+    select = f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')"
+    assert json_read(con, select) == select
+    (line,) = [r.getMessage() for r in caplog.records]
+    field, kind = 'no."no"' if inside else "no", "DOUBLE" if late == "0.5" else "HUGEINT"
+    assert (
+        f"late_fields=1 (note). With every record {field} would change from BIGINT to {kind}"
+        in line
+    )
+    assert late not in line and "9007199254740993" not in line
+
+
+SAMPLE_IS_READ = pytest.mark.skipif(
+    duckdb.__version__.startswith("1."), reason="DuckDB 1.5 reads neither with the first types"
+)
+
+
+def _forty_files(folder, first, late, **more):
+    """``v`` is ``first`` in 39 files, and ``late`` in the last one, which has the fields of
+    ``more`` too."""
+    for number in range(40):
+        fields = {"id": number, "v": late if number == 39 else first}
+        fields.update(more if number == 39 else {})
+        text = ", ".join(f'"{name}": {value}' for name, value in fields.items())
+        (folder / f"p{number:02d}.json").write_text(f"{{{text}}}\n", encoding="utf-8")
+    return f"SELECT * FROM read_json_auto('{folder.as_posix()}/*.json')"
+
+
+@pytest.mark.parametrize("inside", ["%s", '{"a": %s}', "[%s]", '[{"a": %s}]'])
+@pytest.mark.parametrize(
+    ("first", "late"),
+    [('"x"', "5"), ('"x"', "true"), ('"x"', '{"b": 1}'), ('"1"', "2"), ("5", "-3")],
+)
+def test_json_read_keeps_a_type_that_holds_every_value(tmp_path, caplog, first, late, inside):
+    """Of every record DuckDB makes ``JSON`` of a text beside a number, which puts each text in
+    quotes, and ``HUGEINT`` of whole numbers of both signs, which Parquet writes as doubles."""
+    select = _forty_files(tmp_path, inside % first, inside % late)
+    assert json_read(duckdb.connect(), select) == select
+    assert not caplog.records
+
+
+@SAMPLE_IS_READ
+@pytest.mark.parametrize(
+    ("first", "late", "was", "now"),
+    [
+        ('"2026-01-31T10:00:00"', '"2026-01-31T10:00:00+02:00"', "TIMESTAMP", "VARCHAR"),
+        ("1.5", '"2.5"', "DOUBLE", "JSON"),
+        ("5", "true", "BIGINT", "JSON"),
+        ("5", "3.7", "BIGINT", "DOUBLE"),
+        ("[5]", "[3.7]", "BIGINT[]", "DOUBLE[]"),
+        ("true", "1", "BOOLEAN", "JSON"),
+    ],
+)
+def test_json_read_says_where_a_type_of_the_first_records_changes_a_late_value(
+    tmp_path, caplog, first, late, was, now
+):
+    select = _forty_files(tmp_path, first, late)
+    assert json_read(duckdb.connect(), select) == select
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert f"late_fields=0. With every record v would change from {was} to {now}." in line
+    assert late not in line
+
+
+@SAMPLE_IS_READ
+def test_json_read_names_the_late_field_it_leaves_out_for_the_type_of_another(tmp_path, caplog):
+    select = _forty_files(tmp_path, '{"a": "x"}', '{"a": 5}', note='"late"')
+    assert json_read(duckdb.connect(), select) == select
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert "late_fields=1 (note). With every record v.a would change from VARCHAR to JSON" in line
+
+
+@pytest.mark.parametrize(
+    ("first", "late"),
+    [
+        ('{"a": 1}', '{"a": 1, "b": "late"}'),
+        ('[{"a": 1}]', '[{"a": 1, "b": "late"}]'),
+        ('{"c": [{"a": 1}]}', '{"c": [{"a": 1, "b": "late"}]}'),
+        ('{"a": null}', '{"a": {"b": "late"}}'),
+        ("[]", '["late"]'),
+    ],
+)
+def test_json_read_keeps_what_comes_late_inside_of_a_column(tmp_path, caplog, first, late):
+    con = duckdb.connect()
+    read = json_read(con, _forty_files(tmp_path, first, late))
+    (value,) = one_row(con.execute(f"SELECT CAST(v AS VARCHAR) FROM ({read}) WHERE id = 39"))
+    assert "late" in value
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    ("first", "late"), [('"2026-01-31"', '"no date"'), ("5", '"x"'), ("true", '"x"')]
+)
+def test_json_read_leaves_the_stop_of_the_first_types(tmp_path, caplog, first, late):
+    """With every record it would land, in a column of another type: also in the table that an
+    append goes to."""
+    con = duckdb.connect()
+    select = _forty_files(tmp_path, first, late)
+    assert json_read(con, select) == select
+    with pytest.raises(duckdb.Error):
+        con.execute(select).fetchall()
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert "With every record v would change from" in line and late.strip('"') + " " not in line
+
+
+def test_json_read_keeps_a_type_of_one_file_too(tmp_path, caplog):
+    path = tmp_path / "in.json"
+    with path.open("w", encoding="utf-8") as file:
+        for number in range(20490):
+            last = number == 20489
+            day, v = ('"2026-01-31"', "5") if last else ("null", '"x"')
+            file.write(f'{{"id": {number}, "day": {day}, "v": {v}}}\n')
+    con = duckdb.connect()
+    select = f"SELECT * FROM read_json_auto('{path.as_posix()}')"
+    read = json_read(con, select)
+    texts = con.execute(f"SELECT v FROM ({read}) WHERE id >= 20488 ORDER BY id").fetchall()
+    assert texts == [("x",), ("5",)]
+    if duckdb.__version__.startswith("1."):  # ``day`` is JSON there, which holds the late value
+        return
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert "late_fields=1 (day). With every record v would change from VARCHAR to JSON" in line
+
+
+def test_the_plain_types_of_a_type():
+    said = (
+        'STRUCT(a BIGINT, "b (,) ""c" STRUCT(d MAP(VARCHAR, STRUCT(e JSON))[])[], "MAP" "NULL", '
+        't TIMESTAMP WITH TIME ZONE[], n "NULL"[])'
+    )
+    b = '"b (,) ""c"'
+    assert _plain_types(said) == {
+        ("a",): "BIGINT",
+        (b,): "[]",
+        (b, "d"): "[]",
+        (b, "d", "key"): "VARCHAR",
+        (b, "d", "value", "e"): "JSON",
+        ('"MAP"',): '"NULL"',
+        ("t",): "TIMESTAMP WITH TIME ZONE[]",
+        ("n",): '"NULL" []',
+    }
+    for plain in ("BIGINT", "VARCHAR[]", "TIMESTAMP WITH TIME ZONE", '"NULL"'):
+        assert _plain_types(plain) == {(): plain}
+
+
+def test_the_objects_and_maps_of_a_type():
+    said = 'STRUCT(a BIGINT, "b (,) ""c" STRUCT(d MAP(VARCHAR, STRUCT(e JSON))[])[], "MAP" "NULL")'
+    b = '"b (,) ""c"'
+    assert _objects_and_maps(said) == {
+        ("STRUCT",),
+        (b, "STRUCT"),
+        (b, "d", "MAP"),
+        (b, "d", "", "STRUCT"),
+    }
+    for plain in ("BIGINT[]", "DECIMAL(12,2)", '"NULL"', "TIMESTAMP WITH TIME ZONE", "JSON"):
+        assert _objects_and_maps(plain) == set()
+
+
 # ── the engine, end to end ───────────────────────────────────────────────
 
 
@@ -305,6 +652,23 @@ def test_local_apply_counts_rows_and_materializes(product):
         "1,10",
         "2,20",
     ]
+
+
+def test_a_sql_build_reads_a_json_field_that_is_null_at_first(product):
+    from fluid_build.providers.local.local import LocalProvider
+
+    out = product / "out" / "back.csv"
+    load = {"op": "load_data", "table_name": "parcels", "format": "json"}
+    sql = "SELECT id, returned FROM parcels WHERE returned IS NOT NULL"
+    results = LocalProvider(project="local", region="local", anchor_dir=product).apply(
+        actions=[
+            {**load, "path": str(_returned(product / "data", '"2026-01-31"'))},
+            {"op": "sql", "sql": sql, "output_table": "back", "outputs": [str(out)]},
+        ]
+    )["results"]
+    assert [r["status"] for r in results] == ["ok", "ok"], results
+    assert "90001" in out.read_text(encoding="utf-8")
+    assert "2026-01-31" in out.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

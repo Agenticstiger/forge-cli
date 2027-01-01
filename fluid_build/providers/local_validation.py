@@ -18,7 +18,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from fluid_build._errors import spell
-from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
+from fluid_build.providers._duckdb_compat import (
+    first_row,
+    has_no_value,
+    json_read,
+    pin_session_zone_to_utc,
+)
 from fluid_build.providers._duckdb_names import PlainNames
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
@@ -83,6 +88,19 @@ def _why(exc: BaseException) -> str:
     if isinstance(exc, OSError) and exc.errno:
         return os.strerror(exc.errno)
     return str(exc)
+
+
+def _relation(conn: Any, read_fn: str, path: str) -> str:
+    """The file at ``path`` as a relation of a check's SQL. Of a JSON file it holds also the later
+    values of a field that is null at first (:func:`json_read`)."""
+    relation = f"{read_fn}({quote_ansi_string_literal(path)})"
+    if read_fn != "read_json_auto":
+        return relation
+    select = "SELECT * FROM "
+    try:
+        return json_read(conn, f"{select}{relation}")[len(select) :]
+    except Exception:  # noqa: BLE001 - the check's own query reports it
+        return relation
 
 
 def _build_duckdb_table_ref(schema_name: str, table_name: str) -> str:
@@ -369,10 +387,8 @@ class LocalValidationProvider(ValidationProvider):
                     return None
 
                 # Use parameterised path – DuckDB read functions accept a string literal
-                describe_sql = "DESCRIBE SELECT * FROM {fn}({p})".format(
-                    fn=read_fn, p=quote_ansi_string_literal(abs_path)
-                )
-                rows = conn.execute(describe_sql).fetchall()
+                relation = _relation(conn, read_fn, abs_path)
+                rows = conn.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
 
                 fields: List[FieldSchema] = []
                 for row in rows:
@@ -513,11 +529,20 @@ class LocalValidationProvider(ValidationProvider):
         if expected_fields:
             nulls = _null_counts(actual_schema)
             required = {f.name.lower() for f in expected_fields if f.mode.upper() == "REQUIRED"}
+            said = {f.name.lower(): f.type for f in expected_fields}
             schema_issues = self.compare_schemas(
                 expected_fields,
                 [
                     replace(f, mode="REQUIRED") if f.name.lower() in required & set(nulls) else f
-                    for f in actual_schema.fields
+                    for f in (
+                        # A column without any value has no type that could be another one.
+                        (
+                            replace(f, type=said[f.name.lower()])
+                            if has_no_value(str(f.type)) and f.name.lower() in said
+                            else f
+                        )
+                        for f in actual_schema.fields
+                    )
                 ],
                 inferred_from=_file_kind(actual_schema),
             )
@@ -929,9 +954,9 @@ class LocalValidationProvider(ValidationProvider):
                     path="contract.dq.rules",
                 )
             ]
-        table_ref = "{fn}({p})".format(fn=read_fn, p=quote_ansi_string_literal(named))
         conn = self._connect(allow=allow, config=_expression_config(rules))
         try:
+            table_ref = _relation(conn, read_fn, named)
 
             def _exec(sql):
                 confine_connection_sql(conn, sql)
@@ -1016,10 +1041,7 @@ class LocalValidationProvider(ValidationProvider):
                 try:
                     name = fs.sql_name("duckdb", expose_id)
                     named = names.file(path, alone=len(files) == 1)
-                    sql = (
-                        f"CREATE VIEW {name} AS "
-                        f"SELECT * FROM {reader}({quote_ansi_string_literal(named)})"
-                    )
+                    sql = f"CREATE VIEW {name} AS SELECT * FROM {_relation(conn, reader, named)}"
                     confine_connection_sql(conn, sql)
                     # binding the view reads the file's header, so it is stopped like a query
                     with_duckdb_timeout(conn, lambda text: conn.execute(text))(sql)
