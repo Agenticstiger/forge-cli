@@ -330,6 +330,22 @@ def test_json_read_takes_the_types_of_the_whole_file_only_there(tmp_path):
     assert read == select and len(asked) == 1
 
 
+def test_json_read_looks_at_every_record_of_several_files(tmp_path):
+    con = duckdb.connect()
+    for name in ("it's 1.json", "2.json"):
+        (tmp_path / name).write_text('{"id": 1}\n', encoding="utf-8")
+    where = tmp_path.as_posix()
+
+    def read(named: str) -> bool:
+        return reads_every_record(json_read(con, f"SELECT * FROM read_json_auto({named})"))
+
+    assert read(f"'{where}/*.json'") and read(f"'{where}/*''s*' ") is False
+    assert read(f"['{where}/2.json', '{where}/it''s 1.json']")
+    # One file, by its name or by a pattern: DuckDB itself ends the read at an unknown key.
+    assert not read(f"'{where}/2.json'") and not read(f"'{where}/2.*'")
+    assert not read(f"'{where}/2.json', format = 'newline_delimited'")
+
+
 # ── the engine, end to end ───────────────────────────────────────────────
 
 

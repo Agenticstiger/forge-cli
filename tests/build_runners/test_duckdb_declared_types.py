@@ -431,6 +431,28 @@ class TestJsonFiles:
         assert set(held.values()) == {None}
 
     @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [True, False])
+    @pytest.mark.parametrize("sizes", [[1] * 33, [1, 20_481]], ids=["33 files", "a long file"])
+    def test_a_field_that_first_comes_in_a_later_file_is_kept(
+        self, work: Path, version: str, declared: bool, sizes: List[int]
+    ) -> None:
+        """DuckDB samples 32 files, and 20,480 records of each. What a later record had more was
+        left out of every row with DuckDB 2.0, without a word; 1.5 stopped."""
+        count = 0
+        for number, size in enumerate(sizes):
+            rows = [{"id": count + n} for n in range(size)]
+            count += size
+            put(f"in/p{number:02d}.ndjson", "".join(json.dumps(row) + "\n" for row in rows))
+        last = json.dumps({"id": count, "returned": "zebracorn", "box": {"kg": 3.75}}) + "\n"
+        with open(f"in/p{len(sizes) - 1:02d}.ndjson", "a", encoding="utf-8") as file:
+            file.write(last)
+        columns = {"id": "bigint", **({"returned": "string"} if declared else {})}
+        assert load(contract(version, columns=columns, streams=["in/*.ndjson"]), work) == 0
+        rows = _file("out/loans.parquet")[1]
+        assert len(rows) == count + 1
+        assert [row for row in rows if "zebracorn" in row] == [(count, "zebracorn", {"kg": 3.75})]
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
         ("first", "late"),
         [

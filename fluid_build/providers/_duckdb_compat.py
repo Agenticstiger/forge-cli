@@ -37,6 +37,10 @@ These 2.0 changes reach the engine (duckdb-python v2.0.0 release notes,
   has further down is read as null, without an error. :func:`json_read` takes the types of the
   whole file there. A field without any value keeps that type, which is like no declared one:
   :func:`has_no_value` tells it.
+* A field of several JSON files that first comes after the sample (in the 33rd file, or after
+  20,480 records of one) is left out of every record, without an error. 1.5 ends the read there
+  ("has unknown key"), as 2.0 does for a single file. :func:`json_read` looks at every record of
+  several files.
 
 Nothing here imports duckdb at module level: callers pass what they hold, and
 :func:`query_relation` reads the installed version when it runs.
@@ -151,12 +155,16 @@ def json_read(
     con: Any, select_sql: str, describe: Optional[Callable[[str], Sequence[Any]]] = None
 ) -> str:
     """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of the whole file where
-    a field is null in every record DuckDB samples and has a value after them.
+    a field is null in every record DuckDB samples and has a value after them, and with those of
+    every record of several files.
 
-    DuckDB 2.0 reads those values as null, without an error. Any other file is read as it was:
+    DuckDB 2.0 reads the values of such a field as null, and leaves out a field that only comes
+    after the sample of several files, both without an error. Any other file is read as it was:
     also one in which the field has no value at all, for which the file is read once more.
     ``describe`` gives the rows of the ``DESCRIBE`` of a select, for a caller that keeps them.
     """
+    if _names_several_files(con, select_sql):
+        return _of_every_record(select_sql)
     if describe is None:
 
         def describe(sql: str) -> Sequence[Any]:
@@ -170,9 +178,31 @@ def json_read(
         # A scan for a value is some times faster than one for the types.
         if not _has_a_value(con, select_sql, unseen):
             return select_sql
-    whole = f"{select_sql[:-1]}{_EVERY_RECORD}"
+    whole = _of_every_record(select_sql)
     found = {str(row[0]): str(row[1]) for row in describe(whole)}
     return whole if any(found.get(name) != sampled[name] for name in unseen) else select_sql
+
+
+#: The first argument of a read, where it is a list of files or a pattern.
+_SEVERAL = re.compile(r"[^(]*\((\[|'(?!https?:)(?:[^']|'')*[*?\[](?:[^']|'')*')", re.IGNORECASE)
+
+
+def _names_several_files(con: Any, select_sql: str) -> bool:
+    """Whether the read of ``select_sql`` names more than one file, by a list or a pattern."""
+    named = _SEVERAL.match(select_sql)
+    if not named or reads_every_record(select_sql):
+        return False
+    if named[1] == "[":
+        return True
+    try:
+        files = con.execute(f"SELECT file FROM glob({named[1]}) LIMIT 2").fetchall()  # nosec B608
+    except Exception:  # noqa: BLE001 - a store that lists no files: as if there were several
+        return True
+    return len(files) != 1
+
+
+def _of_every_record(select_sql: str) -> str:
+    return f"{select_sql[:-1]}{_EVERY_RECORD}"
 
 
 def _has_a_value(con: Any, select_sql: str, names: Sequence[str]) -> bool:
