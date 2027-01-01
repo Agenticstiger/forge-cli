@@ -47,9 +47,10 @@ request, until the release pull request folds them into this file.
 - **A field that first comes in a later JSON file is kept.** With DuckDB 2.0 a load of several files
   (`in/*.json`) left out a field that first came in the 33rd file or later, or after 20,480 records
   of a file, without a word and even where the contract declares it. Every record of several files
-  is looked at now. Where that would make a map of an object or of the whole record, or change whole
-  numbers above 2^53, the run keeps the columns of the first records and names the fields it leaves
-  out.
+  is looked at now. Where that would change another column, the run keeps the columns and types of
+  the first records and names the fields it leaves out: where it would make a map of an object or of
+  the whole record, change whole numbers above 2^53, or make JSON of a text because a number comes
+  among the texts.
 - **A JSON field without any value fits its declared type again.** With DuckDB 2.0 a declared date
   or number that was null in every record stopped the load with `type_changed`, and `fluid test`
   was red for a declared string. Such a column now lands as declared, and an append takes the file

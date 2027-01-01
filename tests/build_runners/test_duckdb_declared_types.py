@@ -485,6 +485,30 @@ class TestJsonFiles:
         assert last == {"id": 39, "place": "garden", **late}
 
     @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        ("first", "late", "declared", "lands"),
+        [
+            ('"x"', "5", "string", ["x", "5"]),
+            ('"x"', "5", None, ["x", "5"]),
+            ("5", "-3", "bigint", [5, -3]),
+            ("5", "-3", None, [5, -3]),
+        ],
+    )
+    def test_a_late_value_of_another_kind_leaves_a_column_of_several_files_its_type(
+        self, work: Path, version: str, first: str, late: str, declared: Optional[str], lands: Any
+    ) -> None:
+        """A text in quotes, or a DOUBLE where Parquet has no HUGEINT, is another value in a
+        pipeline that runs today."""
+        for number in range(40):
+            value = late if number == 39 else first
+            put(f"in/p{number:02d}.ndjson", f'{{"id": {number}, "v": {value}}}\n')
+        columns = {"id": "bigint", **({"v": declared} if declared else {})}
+        assert load(contract(version, columns=columns, streams=["in/*.ndjson"]), work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert types["v"] == ("VARCHAR" if lands[0] == "x" else "BIGINT")
+        assert [row[1] for row in sorted(rows)[-2:]] == lands
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("declared", [None, "bigint", "string"])
     @pytest.mark.parametrize("late", ["0.5", "12345678901234567890"])
     def test_a_late_number_changes_no_large_one_of_several_files(

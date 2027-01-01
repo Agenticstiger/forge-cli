@@ -51,7 +51,19 @@ from __future__ import annotations
 import logging
 import re
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -165,7 +177,10 @@ def json_read(
 
     Each column of the sample stays, and an object in it stays an object. DuckDB makes one ``MAP``
     of a whole record when few records have most of its fields, so a file that brings many new
-    ones would turn the table into a single column (:data:`_SHAPES`).
+    ones would turn the table into a single column (:data:`_SHAPES`). A column also keeps its type:
+    DuckDB makes ``JSON`` of a text where one record has a number, and every text then lands in
+    quotes. Where the types of every record would change a column that the first ones read, the
+    read stays as it was, with a warning that names the fields it leaves out.
     """
     if reads_every_record(select_sql):
         return select_sql
@@ -189,21 +204,34 @@ def json_read(
         if found == sampled:
             return select_sql
         if _keeps_the_shape(sampled, found):
-            large = _large_numbers_that_change(con, select_sql, sampled, found)
-            if not large:
-                return whole
-            why = (
-                f"The column {large[0]} has whole numbers of 16 digits or more, and in a later "
-                "record a fraction or a longer number. With every record its numbers would land as "
-                "doubles, which changes the large ones"
-            )
             break
     else:
-        why = (
+        _warn_sample_only(
+            [name for name in found if name not in sampled],
             "Many fields of these records are in few of them, and with every record DuckDB would "
-            "read an object, or the whole record, as a map"
+            "read an object, or the whole record, as a map",
         )
-    late = [name for name in found if name not in sampled]
+        return select_sql
+    changes = _changes(sampled, found)
+    if not (changes.late or changes.rounded) and all(c.holds_all for c in changes.others):
+        return select_sql  # the types of the first records hold every value, as they are
+    large = _large_numbers_that_change(con, select_sql, sampled, found)
+    if large:
+        why = (
+            f"The column {large[0]} has whole numbers of 16 digits or more, and in a later "
+            "record a fraction or a longer number. With every record its numbers would land as "
+            "doubles, which changes the large ones"
+        )
+    elif changes.others and _can_be_read(con, select_sql, sampled):
+        other = changes.others[0]
+        why = f"With every record {other.field} would change from {other.was} to {other.now}"
+    else:
+        return whole
+    _warn_sample_only(changes.late, why)
+    return select_sql
+
+
+def _warn_sample_only(late: Sequence[str], why: str) -> None:
     LOG.warning(
         "duckdb.json.sample_only late_fields=%d%s. %s. It reads the columns and the types that the "
         "first records have: a field that first comes, or first has a value, after 20,480 records "
@@ -213,7 +241,6 @@ def json_read(
         f" ({', '.join(late[:10])}{', ...' if len(late) > 10 else ''})" if late else "",
         why,
     )
-    return select_sql
 
 
 #: The options with which each field of a record is a column, and each field of an object a field,
@@ -260,6 +287,68 @@ def _large_numbers_that_change(
     return [name for name, holds in zip(names, large, strict=True) if holds]
 
 
+class _Other(NamedTuple):
+    """A field that the types of every record give another type than those of the first records."""
+
+    field: str
+    was: str
+    now: str
+    holds_all: bool  # whether ``was`` holds every value of the field as it is
+
+
+class _Changes(NamedTuple):
+    """What the types of every record change in those of the first records."""
+
+    late: List[str]  # the columns with a field, or the first value of one, that comes later
+    rounded: bool  # whether a fraction comes later in whole numbers
+    others: List[_Other]
+
+
+def _changes(sampled: Dict[str, str], found: Dict[str, str]) -> _Changes:
+    late = [name for name in found if name not in sampled]
+    rounded = False
+    others: List[_Other] = []
+    for name, said in sampled.items():
+        was, now = _plain_types(said), _plain_types(found[name])
+        unseen = {path for path, kind in was.items() if kind.startswith('"NULL"')}
+        # A field below a text or a JSON value of the first records is not new: that holds it.
+        known = [path for path, kind in was.items() if path in unseen or _HOLDS_ALL.match(kind)]
+        new = [p for p in now if p not in was and not any(p[: len(one)] == one for one in known)]
+        if new or any(now.get(path) != was[path] for path in unseen):
+            late.append(name)
+        for path, kind in was.items():
+            other = now.get(path, "an object")
+            if path in unseen or other == kind:
+                continue
+            whole = re.match(r"(U?BIG|HUGE)INT\b", kind)
+            if whole and other == kind.replace(whole[0], "DOUBLE", 1):
+                rounded = True
+                continue
+            # DuckDB calls whole numbers of both signs HUGEINT.
+            wider = [kind.replace("VARCHAR", "JSON", 1)]
+            if whole:
+                wider.append(kind.replace(whole[0], "HUGEINT", 1))
+            holds_all = bool(_HOLDS_ALL.match(kind)) or other in wider
+            others.append(_Other(".".join((name, *path)), kind, other, holds_all))
+    return _Changes(late, rounded, others)
+
+
+#: The types that hold any value of a JSON file as it is, and any list.
+_HOLDS_ALL = re.compile(r"VARCHAR$|JSON")
+
+
+def _can_be_read(con: Any, select_sql: str, names: Iterable[str]) -> bool:
+    """Whether every value of the columns ``names`` fits the type that ``select_sql`` gives it."""
+    from ._sql_safety import quote_identifier_for
+
+    counts = ", ".join(f"count({quote_identifier_for('duckdb', name)})" for name in names)
+    try:
+        con.execute(f"SELECT {counts} FROM ({select_sql})").fetchall()  # nosec B608
+    except Exception:  # noqa: BLE001 - asked only whether it raises; its text can hold a value
+        return False
+    return True
+
+
 _PART = re.compile(r'"(?:[^"]|"")*"|[(),]|[^\s(),"]+')
 
 
@@ -282,6 +371,34 @@ def _objects_and_maps(said: str) -> Set[Tuple[str, ...]]:
         elif before in ("(", ",") and kinds[-1] == "STRUCT":
             fields[-1] = part
         before = part
+    return found
+
+
+def _plain_types(said: str) -> Dict[Tuple[str, ...], str]:
+    """Each type in ``said`` that is no object and no map, after the fields that lead to it:
+    ``STRUCT(a BIGINT, box MAP(VARCHAR, DATE[]))`` has ``("a",)``, ``("box", "key")`` and
+    ``("box", "value")``. A list of objects has its ``[]`` there too."""
+    found: Dict[Tuple[str, ...], str] = {}
+    kinds: List[str] = []
+    fields: List[str] = []
+    words: List[str] = []
+    for part in [*_PART.findall(said), ","]:
+        if part == "(":
+            kinds.append(words.pop())
+            fields.append("" if kinds[-1] == "STRUCT" else "key")
+        elif part in (",", ")"):
+            if words:
+                found[tuple(fields)] = " ".join(words)
+            words = []
+            if part == ")":
+                kinds.pop()
+                fields.pop()
+            elif kinds:
+                fields[-1] = "" if kinds[-1] == "STRUCT" else "value"
+        elif fields and not fields[-1]:
+            fields[-1] = part
+        else:
+            words.append(part)
     return found
 
 

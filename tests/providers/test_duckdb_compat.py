@@ -24,6 +24,7 @@ duckdb = pytest.importorskip("duckdb")
 from fluid_build.providers._duckdb_compat import (  # noqa: E402
     STORAGE_COMPATIBILITY_VERSION,
     _objects_and_maps,
+    _plain_types,
     first_row,
     has_no_value,
     json_read,
@@ -469,6 +470,135 @@ def test_json_read_takes_a_late_fraction_beside_small_numbers(tmp_path, late):
         (38.0,),
         (float(late),),
     ]
+
+
+#: 1.5 ends a read of the first types at such a value, so every record is taken there.
+SAMPLE_IS_READ = pytest.mark.skipif(
+    duckdb.__version__.startswith("1."), reason="DuckDB 1.5 reads neither with the first types"
+)
+
+
+def _forty_files(folder, first, late, **more):
+    """``v`` is ``first`` in 39 files, and ``late`` in the last one, which has the fields of
+    ``more`` too."""
+    for number in range(40):
+        fields = {"id": number, "v": late if number == 39 else first}
+        fields.update(more if number == 39 else {})
+        text = ", ".join(f'"{name}": {value}' for name, value in fields.items())
+        (folder / f"p{number:02d}.json").write_text(f"{{{text}}}\n", encoding="utf-8")
+    return f"SELECT * FROM read_json_auto('{folder.as_posix()}/*.json')"
+
+
+@pytest.mark.parametrize("inside", ["%s", '{"a": %s}', "[%s]", '[{"a": %s}]'])
+@pytest.mark.parametrize(
+    ("first", "late"),
+    [('"x"', "5"), ('"x"', "true"), ('"x"', '{"b": 1}'), ('"1"', "2"), ("5", "-3")],
+)
+def test_json_read_keeps_a_type_that_holds_every_value(tmp_path, caplog, first, late, inside):
+    """Of every record DuckDB makes ``JSON`` of a text beside a number, which puts each text in
+    quotes, and ``HUGEINT`` of whole numbers of both signs, which Parquet writes as doubles."""
+    select = _forty_files(tmp_path, inside % first, inside % late)
+    assert json_read(duckdb.connect(), select) == select
+    assert not caplog.records
+
+
+@SAMPLE_IS_READ
+@pytest.mark.parametrize(
+    ("first", "late", "was", "now"),
+    [
+        ('"2026-01-31T10:00:00"', '"2026-01-31T10:00:00+02:00"', "TIMESTAMP", "VARCHAR"),
+        ("1.5", '"2.5"', "DOUBLE", "JSON"),
+        ("5", "true", "BIGINT", "JSON"),
+        ("true", "1", "BOOLEAN", "JSON"),
+    ],
+)
+def test_json_read_says_where_a_type_of_the_first_records_changes_a_late_value(
+    tmp_path, caplog, first, late, was, now
+):
+    select = _forty_files(tmp_path, first, late)
+    assert json_read(duckdb.connect(), select) == select
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert f"late_fields=0. With every record v would change from {was} to {now}." in line
+    assert late not in line
+
+
+@SAMPLE_IS_READ
+def test_json_read_names_the_late_field_it_leaves_out_for_the_type_of_another(tmp_path, caplog):
+    select = _forty_files(tmp_path, '{"a": "x"}', '{"a": 5}', note='"late"')
+    assert json_read(duckdb.connect(), select) == select
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert "late_fields=1 (note). With every record v.a would change from VARCHAR to JSON" in line
+
+
+@pytest.mark.parametrize(
+    ("first", "late"),
+    [
+        ('{"a": 1}', '{"a": 1, "b": "late"}'),
+        ('[{"a": 1}]', '[{"a": 1, "b": "late"}]'),
+        ('{"c": [{"a": 1}]}', '{"c": [{"a": 1, "b": "late"}]}'),
+        ('{"a": null}', '{"a": {"b": "late"}}'),
+        ("[]", '["late"]'),
+        ("[1]", "[3.25]"),
+    ],
+)
+def test_json_read_keeps_what_comes_late_inside_of_a_column(tmp_path, caplog, first, late):
+    con = duckdb.connect()
+    read = json_read(con, _forty_files(tmp_path, first, late))
+    (value,) = one_row(con.execute(f"SELECT CAST(v AS VARCHAR) FROM ({read}) WHERE id = 39"))
+    assert "late" in value or "3.25" in value
+    assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    ("first", "late"), [('"2026-01-31"', '"no date"'), ("5", '"x"'), ("true", '"x"')]
+)
+def test_json_read_takes_every_record_where_the_first_types_cannot_read_it(tmp_path, first, late):
+    con = duckdb.connect()
+    read = json_read(con, _forty_files(tmp_path, first, late))
+    assert reads_every_record(read)
+    texts = con.execute(f"SELECT CAST(v AS VARCHAR) FROM ({read}) WHERE id >= 38 ORDER BY id")
+    assert [value.strip('"') for (value,) in texts.fetchall()] == [
+        first.strip('"'),
+        late.strip('"'),
+    ]
+
+
+def test_json_read_keeps_a_type_of_one_file_too(tmp_path, caplog):
+    path = tmp_path / "in.json"
+    with path.open("w", encoding="utf-8") as file:
+        for number in range(20490):
+            last = number == 20489
+            day, v = ('"2026-01-31"', "5") if last else ("null", '"x"')
+            file.write(f'{{"id": {number}, "day": {day}, "v": {v}}}\n')
+    con = duckdb.connect()
+    select = f"SELECT * FROM read_json_auto('{path.as_posix()}')"
+    read = json_read(con, select)
+    texts = con.execute(f"SELECT v FROM ({read}) WHERE id >= 20488 ORDER BY id").fetchall()
+    assert texts == [("x",), ("5",)]
+    if duckdb.__version__.startswith("1."):  # ``day`` is JSON there, which holds the late value
+        return
+    (line,) = [record.getMessage() for record in caplog.records]
+    assert "late_fields=1 (day). With every record v would change from VARCHAR to JSON" in line
+
+
+def test_the_plain_types_of_a_type():
+    said = (
+        'STRUCT(a BIGINT, "b (,) ""c" STRUCT(d MAP(VARCHAR, STRUCT(e JSON))[])[], "MAP" "NULL", '
+        't TIMESTAMP WITH TIME ZONE[], n "NULL"[])'
+    )
+    b = '"b (,) ""c"'
+    assert _plain_types(said) == {
+        ("a",): "BIGINT",
+        (b,): "[]",
+        (b, "d"): "[]",
+        (b, "d", "key"): "VARCHAR",
+        (b, "d", "value", "e"): "JSON",
+        ('"MAP"',): '"NULL"',
+        ("t",): "TIMESTAMP WITH TIME ZONE[]",
+        ("n",): '"NULL" []',
+    }
+    for plain in ("BIGINT", "VARCHAR[]", "TIMESTAMP WITH TIME ZONE", '"NULL"'):
+        assert _plain_types(plain) == {(): plain}
 
 
 def test_the_objects_and_maps_of_a_type():
