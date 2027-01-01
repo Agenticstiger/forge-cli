@@ -22,7 +22,7 @@ import pytest
 
 duckdb = pytest.importorskip("duckdb")
 
-from fluid_build.build_runners import _bigquery_load  # noqa: E402
+from fluid_build.build_runners import _bigquery_load, _state  # noqa: E402
 from fluid_build.build_runners.duckdb import _rows_alone  # noqa: E402
 from fluid_build.build_runners.duckdb import runner as runner_mod  # noqa: E402
 from tests.build_runners import _duckdb_moto  # noqa: E402
@@ -492,6 +492,25 @@ class TestWhoseRowsAreThere:
         assert library.ids(BASE) == branches.every_row()
         assert branches.run("west", 8) == ""
         assert library.ids(BASE) == branches.every_row()
+
+    def test_a_run_with_a_position_reads_only_the_newer_records(
+        self, library, version, monkeypatch
+    ):
+        """A build that runs each hour has thousands of them."""
+        branches = _Branches(library, version=version)
+        for _ in range(3):
+            branches.run("load")
+            branches.run("west")
+        read: List[str] = []
+        real = _state._read_json
+
+        def noted(path: Path) -> Any:
+            read.append(path.parent.parent.name)
+            return real(path)
+
+        monkeypatch.setattr(_state, "_read_json", noted)
+        branches.run("load", 11)
+        assert read.count("west") <= 1 and library.ids(BASE) == branches.every_row()
 
     def test_a_position_that_an_older_release_took_from_every_row(self, library, version):
         """Two builds ran with a release that took the greatest value of the whole file."""

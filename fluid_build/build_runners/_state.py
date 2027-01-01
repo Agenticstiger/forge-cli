@@ -399,12 +399,18 @@ class FileStateStore(StateStore):
 
         raise StaleReplayError.for_run(run_id=run_id, retention_horizon=retention_horizon)
 
-    def list_runs(self, product_id: str, build_id: str, limit: int = 50) -> List[Dict[str, Any]]:
+    def list_runs(
+        self, product_id: str, build_id: str, limit: int = 50, after: str = ""
+    ) -> List[Dict[str, Any]]:
+        """The records of the last runs, the newest first: at most ``limit``, and none that is
+        not newer than the run ``after``. The ids of runs sort by their time."""
         runs_dir = self._build_dir(product_id, build_id) / "runs"
         if not runs_dir.exists():
             return []
         records = []
         for p in sorted(runs_dir.glob("*.json"), reverse=True):
+            if p.stem <= after:
+                break
             d = _read_json(p)
             if d is not None:
                 records.append(d)

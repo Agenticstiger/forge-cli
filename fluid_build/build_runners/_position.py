@@ -252,8 +252,13 @@ class _Choice:
         ``""`` for this one: then the rows there are its rows, and the position is not theirs.
         ``None`` when there is none."""
         since = position.cursor.updated_at
+        beside: List[Tuple[str, List[Landing]]] = []
         # A full refresh writes the file of one date; of another build's, nobody knows what is left.
-        beside = [] if self._has_a_date() else self._beside
+        if not self._has_a_date():
+            # Asked in every run, so only what is newer than the position is read.
+            beside = _landings_beside(
+                self.store, self.product, self.build, self.run, after=position.run
+            )
         for name, landed in (("", self._landings(since)), *beside):
             for landing in landed:
                 # The ids of runs sort by their time, more finely than the clock of a position.
@@ -609,20 +614,20 @@ class _Choice:
         )
 
 
-@functools.lru_cache(maxsize=1)
+@functools.lru_cache(maxsize=4)
 def _landings_beside(
-    store: FileStateStore, product: str, build: str, run: str
+    store: FileStateStore, product: str, build: str, run: str, after: str = ""
 ) -> List[Tuple[str, List[Landing]]]:
     """The landings of each other build whose state is in ``store``, the newest first, with the
-    name of the build; of one in another product with the product in front. Read once for all the
-    streams of a ``run``."""
+    name of the build; of one in another product with the product in front. Only those of runs
+    that are newer than ``after``. Read once for all the streams of a ``run``."""
     found = []
     for folder in sorted(store.root.glob("runs/*/*")):
         whose, name = folder.parent.name, folder.name
         if (whose, name) == (product, build):
             continue
         with contextlib.suppress(ValueError, OSError):  # a link that leads out of the store
-            landed = landings(store.list_runs(whose, name, limit=sys.maxsize), None)
+            landed = landings(store.list_runs(whose, name, sys.maxsize, after), None)
             found.append((name if whose == product else f"{whose}/{name}", landed))
     return found
 
