@@ -485,6 +485,25 @@ class TestJsonFiles:
         assert last == {"id": 39, "place": "garden", **late}
 
     @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [None, "bigint", "string"])
+    @pytest.mark.parametrize("late", ["0.5", "12345678901234567890"])
+    def test_a_late_number_changes_no_large_one_of_several_files(
+        self, work: Path, version: str, declared: Optional[str], late: str
+    ) -> None:
+        """One such number makes a double of the column, and a double holds no 9007199254740993."""
+        held = {number: str(9007199254740993 + 2 * number) for number in range(39)}
+        for number in range(40):
+            row = f'{{"id": {number}, "no": {held.get(number, late)}}}\n'
+            put(f"in/p{number:02d}.ndjson", row)
+        columns = {"id": "bigint", **({"no": declared} if declared else {})}
+        code = load(contract(version, columns=columns, streams=["in/*.ndjson"]), work)
+        if code:
+            assert nothing_landed(work)
+            return
+        rows = {row[0]: row[1] for row in _file("out/loans.parquet")[1]}
+        assert {number: str(rows[number]) for number in held} == held
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
         ("first", "late"),
         [

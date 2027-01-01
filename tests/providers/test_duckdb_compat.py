@@ -419,6 +419,37 @@ def test_json_read_keeps_a_map_beside_a_field_that_comes_late(tmp_path):
     assert types == {"id": "BIGINT", "tags": "MAP(VARCHAR, BIGINT)", "note": "VARCHAR"}
 
 
+@pytest.mark.parametrize("late", ["0.5", "12345678901234567890"])
+@pytest.mark.parametrize("inside", [False, True], ids=["a column", "of an object"])
+def test_json_read_changes_no_large_number(tmp_path, caplog, late, inside):
+    """One fraction, or one number of more than 19 digits, makes a double of the whole column, and
+    a double holds no 9007199254740993."""
+    for number in range(40):
+        value = late if number == 39 else str(9007199254740993 + 2 * number)
+        box = f'{{"no": {value}}}' if inside else value
+        row = f'{{"id": {number}, "no": {box}{", " + chr(34) + "note" + chr(34) + ": 1" if number == 39 else ""}}}'
+        (tmp_path / f"p{number:02d}.json").write_text(row + "\n", encoding="utf-8")
+    con = duckdb.connect()
+    select = f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')"
+    assert json_read(con, select) == select
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert "late_fields=1 (note). The column no has whole numbers of 16 digits" in line
+    assert late not in line and "9007199254740993" not in line
+
+
+@pytest.mark.parametrize("late", ["0.3333333333333333", "3.7", "1234567890.123456789"])
+def test_json_read_takes_a_late_fraction_beside_small_numbers(tmp_path, late):
+    for number in range(40):
+        row = f'{{"id": {number}, "kg": {late if number == 39 else number}}}'
+        (tmp_path / f"p{number:02d}.json").write_text(row + "\n", encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    assert con.execute(f"SELECT kg FROM ({read}) WHERE id >= 38 ORDER BY id").fetchall() == [
+        (38.0,),
+        (float(late),),
+    ]
+
+
 def test_the_objects_and_maps_of_a_type():
     said = 'STRUCT(a BIGINT, "b (,) ""c" STRUCT(d MAP(VARCHAR, STRUCT(e JSON))[])[], "MAP" "NULL")'
     b = '"b (,) ""c"'

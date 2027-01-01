@@ -189,15 +189,29 @@ def json_read(
         if found == sampled:
             return select_sql
         if _keeps_the_shape(sampled, found):
-            return whole
+            large = _large_numbers_that_change(con, select_sql, sampled, found)
+            if not large:
+                return whole
+            why = (
+                f"The column {large[0]} has whole numbers of 16 digits or more, and in a later "
+                "record a fraction or a longer number. With every record its numbers would land as "
+                "doubles, which changes the large ones"
+            )
+            break
+    else:
+        why = (
+            "Many fields of these records are in few of them, and with every record DuckDB would "
+            "read an object, or the whole record, as a map"
+        )
     late = [name for name in found if name not in sampled]
     LOG.warning(
-        "duckdb.json.sample_only late_fields=%d%s. Many fields of these records are in few of "
-        "them, and with every record DuckDB would read an object, or the whole record, as a map. "
-        "It reads the columns that the first records have: a field that first comes, or first has "
-        "a value, after 20,480 records or 32 files is left out.",
+        "duckdb.json.sample_only late_fields=%d%s. %s. It reads the columns and the types that the "
+        "first records have: a field that first comes, or first has a value, after 20,480 records "
+        "or 32 files is left out, and a fraction that comes after them is rounded in a column of "
+        "whole numbers.",
         len(late),
         f" ({', '.join(late[:10])}{', ...' if len(late) > 10 else ''})" if late else "",
+        why,
     )
     return select_sql
 
@@ -216,6 +230,34 @@ def _keeps_the_shape(sampled: Dict[str, str], found: Dict[str, str]) -> bool:
         name in found and _objects_and_maps(said) <= _objects_and_maps(found[name])
         for name, said in sampled.items()
     )
+
+
+def _large_numbers_that_change(
+    con: Any, select_sql: str, sampled: Dict[str, str], found: Dict[str, str]
+) -> List[str]:
+    """The columns with whole numbers in ``sampled`` that hold one of sixteen digits or more, and
+    have a type in ``found`` that lands as a double: ``DOUBLE``, or ``HUGEINT``, for which Parquet
+    has no type. Above 2**53 a double changes every second whole number."""
+    from ._sql_safety import quote_ansi_string_literal, quote_identifier_for
+
+    names = [
+        name
+        for name, said in sampled.items()
+        if re.search(r"\b(U?BIG|HUGE)INT\b", said)
+        and any(found[name].count(kind) > said.count(kind) for kind in ("DOUBLE", "HUGEINT"))
+    ]
+    if not names:
+        return []
+    listed = ", ".join(f"{quote_ansi_string_literal(name)}: 'JSON'" for name in names)
+    # The digits after a point do not count: a double has a fraction to its last place anyway.
+    tests = ", ".join(
+        f"bool_or(regexp_matches(CAST({quote_identifier_for('duckdb', name)} AS VARCHAR), "
+        "'(^|[^0-9.])[0-9]{16,}'))"
+        for name in names
+    )
+    read = f"{select_sql[:-1]}, columns={{{listed}}})"
+    large = one_row(con.execute(f"SELECT {tests} FROM ({read})"))  # nosec B608
+    return [name for name, holds in zip(names, large, strict=True) if holds]
 
 
 _PART = re.compile(r'"(?:[^"]|"")*"|[(),]|[^\s(),"]+')
