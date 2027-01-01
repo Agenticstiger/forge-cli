@@ -69,9 +69,11 @@ request, until the release pull request folds them into this file.
   column, and every load that succeeded before, is read as before.
 - **A contract of the FLUID 0.8.0 preview reads JSON files and SQLite tables with the declared
   types,** as it already read CSV files.
-- **A value the declared type would change stops the stream,** such as `3.7` in a column of whole
-  numbers (also `smallint` and `tinyint` in a CSV file), a number too large for it, or a whole
-  number that a `double` does not hold exactly. The message names the column and shows no value.
+- **A value the declared type would change stops the stream,** such as a number too large for it, or
+  a whole number that a `double` does not hold exactly. In the FLUID 0.8.0 preview and with
+  `schemaPolicy: strict`, so does `3.7` in a column of whole numbers (also `smallint` and `tinyint`
+  in a CSV file). In other contracts that column lands as `DOUBLE`, as before. The message names the
+  column and shows no value.
 - **An incremental load no longer leaves out rows without a word when its `cursor_field` is
   text.** As text, `10` comes before `9`. Where the contract declares the cursor as text and the
   source holds numbers, or dates that sort otherwise as text, the load stops and says which type
@@ -190,11 +192,20 @@ request, until the release pull request folds them into this file.
   `.fluid/runs/<product id>/<build id>/cursors/` beside the contract once, before the first load
   into it: that run reads the whole source. If such an output has some rows already, empty it
   first, or they are there twice.
+- **In a contract before FLUID 0.8, a number with a fraction that comes late is rounded without a
+  word in a column of whole numbers.** DuckDB takes the type from the first 20,480 rows of a CSV or
+  JSON file, and from the first 32 files of a JSON pattern. A later `3.7` then lands as `4`, and the
+  run ends with success. Earlier versions do this too. Where fractions can come, declare the column
+  `double` or `decimal(12,2)`. `schemaPolicy: strict` stops such a load, and so does a contract of
+  the 0.8.0 preview.
 - **A whole number above 2^53 can still change without a word where DuckDB reads its column as a
   double:** in a JSON file when one number of the column is above 2^63, and in an SQLite column of the
   table type `NUMERIC`. Write such numbers as text in the file.
-- **A column that a folder names, such as `year=2026/`, and that DuckDB reads as a number or a date
-  keeps that type,** also where the contract declares text.
+- **A column that a folder names, such as `year=2026/`, is not read as declared.** In a JSON file it
+  keeps the type DuckDB gives it where that is a number or a date. A CSV file stops with `Binder
+  Error: COLUMN_TYPES error`: in the FLUID 0.8.0 preview as soon as the contract declares the
+  column, in an earlier contract where it declares text. Earlier versions do this too. Leave the
+  column out of the contract, and it lands with DuckDB's type.
 - **A plain local apply does not fill in `{{ env.NAME }}` in `properties.parameters.inputs[].path`.**
   The run stops with "Input file not found". Use `--mode amend-and-build`, which fills it in.
 
