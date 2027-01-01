@@ -314,6 +314,26 @@ def _count_table(client: Any, table_id: str, location: Optional[str]) -> int:
         raise BigQueryLoadError(f"counting {table_id} returned no readable count") from exc
 
 
+def table_name(target: Mapping[str, Any]) -> str:
+    """The table of ``target`` as a load names it in the run record."""
+    return f"{target['project']}.{target['dataset']}.{target['table']}"
+
+
+def table_has_rows(target: Mapping[str, Any]) -> bool:
+    """Whether the table of ``target`` holds rows; ``False`` for one that does not exist."""
+    bigquery = _bigquery_module()
+    client = bigquery_client(bigquery, target["project"])
+    try:
+        table = client.get_table(table_name(target))
+    except Exception as exc:
+        if getattr(exc, "code", None) == 404:
+            return False
+        raise
+    if emulator_host() is not None:  # it keeps no row count
+        return _count_table(client, table_name(target), target.get("location")) > 0
+    return bool(table.num_rows or table.streaming_buffer)
+
+
 def load_file(
     path: str,
     target: Mapping[str, Any],

@@ -7,6 +7,7 @@ Layout::
 
     .fluid/runs/<product-id>/<build-id>/
       cursors/<stream>.json
+      places/<place>/cursors/<stream>.json   ← from FLUID 0.8 on, for each other place
       watermarks/<stream>.json
       runs/<run-id>.json
       lock                     ← live lock file (PID + lease until)
@@ -25,7 +26,7 @@ import re
 import stat
 import time
 import uuid
-from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, ContextManager, Dict, Iterator, List, Optional, Tuple
 
@@ -40,6 +41,38 @@ _LOG = logging.getLogger("fluid.build_runners._state")
 
 #: A run record larger than this is not read: the records forge writes are a few kilobytes.
 MAX_RECORD_BYTES = 4 << 20
+
+#: Beside a build's ``cursors/``: one folder for each other place its rows go to, each with a
+#: ``cursors/`` of its own (:mod:`._position`).
+PLACES_FOLDER = "places"
+#: How many of them are read. More is no product, it is somebody's experiment.
+MAX_PLACES = 1000
+
+
+@dataclass(frozen=True)
+class KeptPosition:
+    """A position of a stream as the store keeps it. ``folder`` is its folder in
+    ``places/``, ``""`` for the build's own ``cursors/``. ``place`` is where the rows of the
+    run that reached it went, and ``environment`` the one it was for. Releases before 0.60.0
+    wrote neither down: then ``place`` is ``None``."""
+
+    folder: str
+    place: Optional[str]
+    environment: Optional[str]
+    cursor: Cursor
+
+
+@dataclass(frozen=True)
+class _Keeping:
+    """Where the position of one stream is read and written in this run."""
+
+    folder: str
+    place: str
+    environment: Optional[str]
+    #: The position to go on from while the folder has none of its own.
+    instead: Optional[Cursor]
+    #: The run reads the whole source: a file that is there is not asked.
+    anew: bool
 
 
 def _atomic_write_json(
@@ -83,6 +116,8 @@ class FileStateStore(StateStore):
     def __init__(self, root: Path):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        #: By product, build and stream: :meth:`keep_position_in`.
+        self._keeping: Dict[Tuple[str, str, str], _Keeping] = {}
 
     # ── path helpers ─────────────────────────────────────────────────────
     def _confine(self, candidate: Path) -> Path:
@@ -113,8 +148,16 @@ class FileStateStore(StateStore):
     def _build_dir(self, product_id: str, build_id: str) -> Path:
         return self._confine(self.root / "runs" / product_id / build_id)
 
-    def _cursor_path(self, product_id: str, build_id: str, stream: str) -> Path:
-        return self._confine(self._build_dir(product_id, build_id) / "cursors" / f"{stream}.json")
+    def _cursor_path(
+        self, product_id: str, build_id: str, stream: str, folder: Optional[str] = None
+    ) -> Path:
+        if folder is None:
+            keeping = self._keeping.get((product_id, build_id, stream))
+            folder = keeping.folder if keeping else ""
+        base = self._build_dir(product_id, build_id)
+        if folder:
+            base = base / PLACES_FOLDER / folder
+        return self._confine(base / "cursors" / f"{stream}.json")
 
     def _watermark_path(self, product_id: str, build_id: str, stream: str) -> Path:
         return self._confine(
@@ -135,10 +178,61 @@ class FileStateStore(StateStore):
 
     # ── cursor / watermark ───────────────────────────────────────────────
     def get_cursor(self, product_id: str, build_id: str, stream: str) -> Optional[Cursor]:
+        keeping = self._keeping.get((product_id, build_id, stream))
+        if keeping and keeping.anew:
+            return None
         d = _read_json(self._cursor_path(product_id, build_id, stream))
         if d is None:
-            return None
+            return keeping.instead if keeping else None
         return Cursor(stream=d["stream"], value=d["value"], updated_at=d["updated_at"])
+
+    def positions(self, product_id: str, build_id: str, stream: str) -> List[KeptPosition]:
+        """Every position kept for ``stream``: the build's own first, then the one of each other
+        place. A file that holds no position is passed over, and so is a link that leads out of
+        the store (``_confine`` raises a ``ValueError``)."""
+        folders = [""]
+        with contextlib.suppress(OSError):
+            places = self._build_dir(product_id, build_id) / PLACES_FOLDER
+            folders += sorted(entry.name for entry in places.iterdir())[:MAX_PLACES]
+        found = []
+        for folder in folders:
+            with contextlib.suppress(KeyError, ValueError, OSError):
+                path = self._cursor_path(product_id, build_id, stream, folder)
+                d = _read_json(path) if path.stat().st_size <= MAX_RECORD_BYTES else None
+                if isinstance(d, dict):
+                    place, environment = d.get("place"), d.get("environment")
+                    found.append(
+                        KeptPosition(
+                            folder,
+                            place if isinstance(place, str) else None,
+                            environment if isinstance(environment, str) else None,
+                            Cursor(str(d["stream"]), d["value"], str(d["updated_at"])),
+                        )
+                    )
+        return found
+
+    def has_place(self, product_id: str, build_id: str, folder: str) -> bool:
+        """Whether ``folder`` is there among the places of a build, with or without a position."""
+        return (self._build_dir(product_id, build_id) / PLACES_FOLDER / folder).is_dir()
+
+    def keep_position_in(
+        self,
+        product_id: str,
+        build_id: str,
+        stream: str,
+        folder: str,
+        place: str,
+        environment: Optional[str] = None,
+        *,
+        instead: Optional[Cursor] = None,
+        anew: bool = False,
+    ) -> None:
+        """Read and write the position of ``stream`` in ``folder`` from now on, and write
+        ``place`` and ``environment`` beside it. ``instead`` counts while the folder has none, and
+        with ``anew`` the run has none. Nothing is written before a run has landed its rows."""
+        self._keeping[(product_id, build_id, stream)] = _Keeping(
+            folder, place, environment, instead, anew
+        )
 
     def set_cursor(self, product_id: str, build_id: str, cursor: Cursor) -> None:
         # Capture the previous cursor value BEFORE writing the new one
@@ -146,10 +240,14 @@ class FileStateStore(StateStore):
         # downstream product that ``consumes[]`` from this product
         # dirty. See ``build_runners._replay`` for the marker contract.
         prev = self.get_cursor(product_id, build_id, cursor.stream)
+        keeping = self._keeping.get((product_id, build_id, cursor.stream))
+        beside = {"place": keeping.place, "environment": keeping.environment} if keeping else {}
         _atomic_write_json(
-            self._cursor_path(product_id, build_id, cursor.stream),
-            _to_dict(cursor),
+            self._cursor_path(product_id, build_id, cursor.stream), {**_to_dict(cursor), **beside}
         )
+        if keeping:  # the folder has a position now
+            kept = replace(keeping, instead=None, anew=False)
+            self._keeping[(product_id, build_id, cursor.stream)] = kept
 
         if prev is None:
             return

@@ -254,19 +254,41 @@ def run_that_wrote(records: Sequence[Any], stream: str, uri: str) -> str:
     return ""
 
 
+def places_written(records: Sequence[Any], stream: str, until: str) -> List[str]:
+    """Where the runs in ``records`` that landed ``stream`` and did not start after ``until`` put
+    its rows, in the order of ``records``: the table a BigQuery load names, else what
+    :func:`run_that_wrote` compares."""
+    places = []
+    for record in map(_mapping, records):
+        if str(record.get("started_at") or "") > until:
+            continue
+        facets = _mapping(record.get("facets"))
+        table = _mapping(facets.get("bigquery_load")).get("table")
+        by_stream = _mapping(_mapping(facets.get("landed")).get("destinations")).get(stream)
+        streams = record.get("streams")
+        for result in map(_mapping, streams if isinstance(streams, list) else []):
+            if (result.get("name"), result.get("state")) == (stream, "succeeded"):
+                place = table or result.get("destination") or by_stream
+                if place:
+                    places.append(str(place))
+    return places
+
+
 def refused_append(expose: Mapping[str, Any], uri: str, run_id: str, *, partitions: str) -> str:
-    """Why this run cannot append to ``uri``, the object in a bucket that ``run_id`` wrote: a
-    store replaces an object whole. ``partitions``: the state folder of a build that could write
-    a partitioned table instead, else ``""``."""
+    """Why this run cannot append to ``uri``, the object in a bucket that ``run_id`` wrote (``""``
+    when no record says which run did): a store replaces an object whole. ``partitions``: the
+    state folder of a build that could write a partitioned table instead, else ``""``."""
     from fluid_build.iac.providers.aws import _glue_table_declared
     from fluid_build.iac.providers.aws_layout import partitioned_hive_table
 
     binding = _mapping(expose.get("binding"))
     keyed = {**_mapping(binding.get("location")), "partitionBy": ["key"]}
+    whose = f"run {run_id} of this build wrote" if run_id else "holds rows already"
+    shown = uri.split("?", 1)[0]  # the query can hold a signature
     reason = (
-        f"destination: this run would replace {uri}, which run {run_id} of this build wrote, with "
-        "its new rows only. Mode incremental_append cannot add rows to one object in a bucket. Use "
-        "mode full_refresh, which writes all rows in each run"
+        f"destination: this run would replace {shown}, which {whose}, with its new rows only. Mode "
+        "incremental_append cannot add rows to one object in a bucket. Use mode full_refresh, "
+        "which writes all rows in each run"
     )
     if _platform(binding) != "aws" or not _glue_table_declared(binding):
         return f"{reason}, or a location.path that is another one in each run."

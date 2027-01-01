@@ -119,6 +119,7 @@ if TYPE_CHECKING:
 
     from .._dlq import DLQWriter
     from .._masking import LandingMasker
+    from .._position import Known, Place
 
 LOG = logging.getLogger("fluid.acquire.duckdb")
 
@@ -3176,6 +3177,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused_write:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_write)
+    known = _settle_positions(ctx, streams_to_run)
+    refused_append = _refused_append(ctx, streams_to_run[0], known.get(streams_to_run[0]))
+    if refused_append:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_append)
 
     # Shared run-opening chokepoint: timestamp + schema-evolution gate +
     # duration clock + the OpenLineage START event. duckdb previously
@@ -4323,25 +4329,125 @@ def _binding_and_location(ctx: RunContext) -> Tuple[Dict[str, Any], Dict[str, An
     return binding, loc if isinstance(loc, dict) else {}
 
 
+def _settle_positions(ctx: RunContext, streams: List[str]) -> Dict[str, "Known"]:
+    """Choose the position each stream goes on from (:mod:`.._position`). Returns what is known
+    of the place of each, where the contract has a position for each place. Asked once every
+    refusal that needs no position is through: it may look into a bucket or a table."""
+    from .._position import settle
+
+    # Of the modes with a position, a DuckDB build runs this one, and never into Databricks.
+    if ctx.source.mode is not AcquisitionMode.INCREMENTAL_APPEND or _is_databricks_binding(ctx):
+        return {}
+    known = {}
+    for stream in streams:
+        try:
+            place = _place_of_stream(ctx, stream)
+        except Exception:  # noqa: BLE001 - the stream's own run reports it
+            continue
+        known[stream] = settle(ctx, stream, place)
+    return known if from_08_on(ctx.contract.get("fluidVersion")) else {}
+
+
+def _place_of_stream(ctx: RunContext, stream: str) -> "Place":
+    """Where the rows of ``stream`` go, in one spelling."""
+    from fluid_build.observability.secret_redactor import redact_value
+
+    from .._position import Place
+
+    sink_format = (ctx.sink.format or "parquet").lower()
+    target = _bigquery_target(ctx)
+    if target is not None:
+        from .._bigquery_load import table_name
+
+        return Place(table_name(target), functools.partial(_place_has_rows, ctx, "", sink_format))
+    path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
+    look = functools.partial(_place_has_rows, ctx, path, sink_format)
+    name = str(redact_value(_place_name(path, ctx.workdir)))
+
+    def spelled(other: str) -> str:
+        with contextlib.suppress(OSError, RuntimeError, ValueError):  # a name that is no path
+            if not (_is_remote_uri(path) or _is_remote_uri(other)):
+                # A disk that reads names in any case gives one file to both.
+                file = Path(ctx.workdir, other)
+                if file.exists() and os.path.exists(path) and os.path.samefile(file, path):
+                    return name
+            return _place_name(other, ctx.workdir)
+        return ""
+
+    if _is_remote_uri(path):
+        return Place(name, look, spelled)
+    return Place(name, look, spelled, lambda: not os.path.lexists(path))
+
+
+def _place_name(path: str, workdir: Any) -> str:
+    """One spelling of a destination. A file below the contract is named from there, so that a
+    project that was moved or copied still knows its places; links on the way are followed. Of a
+    URL the query is left out, which can hold a signature."""
+    if not _is_remote_uri(path):
+        file = Path(workdir, path).resolve()
+        root = Path(workdir).resolve()
+        return (file.relative_to(root) if file.is_relative_to(root) else file).as_posix()
+    scheme, _, rest = lower_scheme(path).split("?", 1)[0].partition("://")
+    host, slash, key = rest.partition("/")
+    return f"{'gs' if scheme == 'gcs' else scheme}://{host.lower()}{slash}{key.rstrip('/')}"
+
+
+def _place_has_rows(ctx: RunContext, path: str, sink_format: str) -> Optional[bool]:
+    """Whether the place this run writes to holds rows, ``None`` when it cannot be looked at. An
+    object in a bucket counts as rows: only its name is asked for."""
+    try:
+        target = _bigquery_target(ctx)
+        if target is not None:
+            from .._bigquery_load import table_has_rows
+
+            return table_has_rows(target)
+        if _is_remote_uri(path):
+            keys = _partition_columns(ctx)
+            # A name without ``*`` is not looked up: DuckDB gives it back, there or not.
+            pattern = _partition_glob(path, keys, sink_format) if keys else f"{path}*"
+            con = _connect_for_destination(ctx)
+            try:
+                found = _list_files(ctx, con, pattern)
+            finally:
+                con.close()
+            if pattern in found:
+                return None  # a connection that takes ``*`` literally has looked for nothing
+            return bool(found) if keys else path in found
+        if not os.path.lexists(path):
+            return False
+        DuckDBAllowlist.none().with_declared(path, within=_declared_roots(ctx))
+        if os.path.isdir(path):
+            return any(name for _, _, files in os.walk(path) for name in files)
+        return _count_file_rows(path, sink_format) > 0
+    except Exception as exc:  # noqa: BLE001 - what cannot be looked at is not known to be empty
+        # Only the class: the text can quote a location's credentials.
+        LOG.info("duckdb.position.place_not_read err=%s", type(exc).__name__)
+        return None
+
+
 def _refused_destination(ctx: RunContext, streams: List[str]) -> str:
     """Why this build would leave its rows on this machine though its expose is bound to a
-    cloud, or would replace the object it appends to, else ``""``. BigQuery and Databricks have a
-    load of their own, which refuses what it cannot take."""
+    cloud, or, with the one position of a contract before FLUID 0.8, would replace the object it
+    appends to, else ``""``. BigQuery and Databricks have a load of their own, which refuses what
+    it cannot take."""
     from .._acquisition_common import landed_exposes
     from .._acquisition_destination import new_place, refused_destination
 
     if _bigquery_target(ctx) is not None or _is_databricks_binding(ctx):
         return ""
     reason = refused_destination(landed_exposes(ctx, "duckdb"), len(streams))
-    if reason and ctx.source.mode in _INCREMENTAL_MODES:
+    # From FLUID 0.8 on, a new place gets all rows.
+    one_position = not from_08_on(ctx.contract.get("fluidVersion"))
+    if reason and ctx.source.mode in _INCREMENTAL_MODES and one_position:
         return f"{reason} {new_place(ctx.product_id, ctx.build_id)}"
-    return reason or _refused_append(ctx, streams[0])
+    return reason or (_refused_append(ctx, streams[0]) if one_position else "")
 
 
-def _refused_append(ctx: RunContext, stream: str) -> str:
+def _refused_append(ctx: RunContext, stream: str, known: Optional["Known"] = None) -> str:
     """Why this run would leave only its new rows in an object that an earlier run of the build
-    wrote, else ``""``. Told from the position and the run records: nothing is asked of the
-    store. Without a position the run reads every row, and may replace the object."""
+    wrote, else ``""``. Told from the position and the run records: the store is asked only where
+    it is not ``known`` that the last run wrote this object. Without a position the run reads
+    every row, and may replace the object."""
     if (
         ctx.source.mode is not AcquisitionMode.INCREMENTAL_APPEND
         or _binding_destination_uri(ctx) is None
@@ -4353,6 +4459,7 @@ def _refused_append(ctx: RunContext, stream: str) -> str:
 
     from .._acquisition_destination import refused_append, run_that_wrote
     from .._late_arrival import extract_late_arrival_policy
+    from .._position import Known
 
     sink_format = (ctx.sink.format or "parquet").lower()
     path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir))
@@ -4360,7 +4467,12 @@ def _refused_append(ctx: RunContext, stream: str) -> str:
     records = ctx.state_store.list_runs(ctx.product_id, ctx.build_id, limit=sys.maxsize)
     run_id = run_that_wrote(records, stream, uri)
     if not run_id:
-        return ""
+        if known not in (Known.ANOTHER_DATE, Known.NOTHING):
+            return ""
+        holds = _place_has_rows(ctx, path, sink_format)
+        # A role that cannot list the bucket may still write one object for each date.
+        if holds is False or (holds is None and known is Known.ANOTHER_DATE):
+            return ""
     # What _refused_partitioned_destination would refuse is no way on.
     late = (extract_late_arrival_policy(contract_or_source=ctx.source) or {}).get("enabled")
     can = not late and sink_format in ("parquet", "csv")

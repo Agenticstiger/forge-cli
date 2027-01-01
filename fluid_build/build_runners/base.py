@@ -708,6 +708,7 @@ def _execute_acquisition_build(
     dry_run: bool,
     sample_rows: Any = None,
     as_written: Optional[Dict[str, Any]] = None,
+    env: Optional[str] = None,
 ) -> int:
     """Dispatch an acquisition build to its runner.
 
@@ -718,7 +719,8 @@ def _execute_acquisition_build(
 
     ``as_written`` is ``contract`` before any ``{{ env.* }}`` resolution, when
     the caller resolved some already (a plan-embedded contract); ``None``
-    means ``contract`` is as written.
+    means ``contract`` is as written. ``env`` is the environment it was loaded
+    with, if any.
     """
     engine = (build.get("engine") or "").strip().lower()
 
@@ -839,10 +841,15 @@ def _execute_acquisition_build(
     from fluid_build.secrets.policy import destinations_as_written
 
     written = (unresolved_build, unresolved_contract) if as_written is None else as_written
+    from ._position import positions_for
     from .hooks.start import PreLandHookError
 
     try:
-        with scope, destinations_as_written(written):
+        with (
+            scope,
+            destinations_as_written(written),
+            positions_for(env),
+        ):
             return runner_fn(
                 build,
                 contract,
@@ -2233,6 +2240,7 @@ def run_builds_from_args(
                 dry_run=args.dry_run,
                 sample_rows=sample_rows,
                 as_written=contract_as_written,
+                env=run_env,
             )
             result = _publish_landed(landed, build_id, result)
             _report_build(report, contract_path.parent, product_id, build_id, result, runs_before)
