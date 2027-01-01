@@ -265,13 +265,11 @@ def _catalog_privileges(client: Any, catalog: str, principal: str) -> set:
     return held
 
 
-def _pages(
-    client: Any, path: str, query: Mapping[str, Any], *, has_more: bool = False
-) -> Iterator[Mapping[str, Any]]:
+def _pages(client: Any, path: str, query: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
     """``databricks_lost_state.pages``: every page of a paged list."""
     from fluid_build.iac.providers.databricks_lost_state import pages
 
-    return pages(client, path, query, has_more=has_more)
+    return pages(client, path, query)
 
 
 def _live_tags(client: Any, entity_type: str, full_name: str) -> Dict[str, str]:

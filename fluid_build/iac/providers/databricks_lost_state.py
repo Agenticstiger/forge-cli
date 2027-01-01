@@ -53,6 +53,7 @@ from typing import (
     Set,
     Tuple,
 )
+from unicodedata import normalize
 
 from ..base import UnsupportedBindingError
 from ..importer import ImportBlock
@@ -82,27 +83,27 @@ ClientFactory = Callable[[], Any]
 
 
 def pages(
-    client: Any,
-    path: str,
-    query: Mapping[str, Any],
-    *,
-    has_more: bool = False,
-    whole: bool = False,
+    client: Any, path: str, query: Mapping[str, Any], *, whole: bool = False
 ) -> Iterator[Mapping[str, Any]]:
     """Each page of a paged list, following ``next_page_token`` until there is none, one
-    repeats, or :data:`MAX_PAGES` were read. ``has_more``: the list says ``has_more`` too (Jobs),
-    and a page without it is the last. ``whole``: a list that does not end is an error, for a
-    caller that would take "not found" for an answer."""
+    repeats, or :data:`MAX_PAGES` were read. Only the token says that there is more: the Jobs
+    list of a live workspace (2027-01-01) has no ``has_more``, and a page a filter left empty can
+    carry one. ``whole``: a list that does not end, or a page that does not say how it goes on,
+    is an error, for a caller that would take "not found" for an answer."""
     token: Optional[str] = None
     seen: Set[str] = set()
     for _ in range(MAX_PAGES):
         page = client.api_client.do(
             "GET", path, query={**query, "page_token": token} if token else dict(query)
         )
+        if whole and not isinstance(page, dict):
+            raise RuntimeError(f"the list {path} gave an answer that cannot be read")
         page = page if isinstance(page, dict) else {}
         yield page
         token = page.get("next_page_token") or None
-        if (has_more and not page.get("has_more")) or not token:
+        if not token:
+            if whole and page.get("has_more"):
+                raise RuntimeError(f"the list {path} says it goes on, and not where")
             return
         if token in seen:
             break
@@ -115,7 +116,7 @@ def jobs_named(client: Any, name: str, *, whole: bool = False) -> List[Dict[str,
     """Every job whose name is exactly ``name`` (the ``name`` filter is a hint, not trusted)."""
     found: List[Dict[str, Any]] = []
     query = {"name": name, "limit": 100}
-    for page in pages(client, "/api/2.2/jobs/list", query, has_more=True, whole=whole):
+    for page in pages(client, "/api/2.2/jobs/list", query, whole=whole):
         for job in page.get("jobs") or []:
             settings = job.get("settings") if isinstance(job, Mapping) else None
             if isinstance(settings, Mapping) and settings.get("name") == name:
@@ -348,10 +349,11 @@ def remove_old_tests(
         return
     for job in watched:
         root = f"{home}{job.root}"
-        written = {f"{root}/{rel}" for rel in job.files}
+        # One name has two Unicode spellings, and the workspace may list the other one.
+        written = {normalize("NFC", f"{root}/{rel}") for rel in job.files}
         try:
             there = [p for f in job.test_folders for p in _files_below(client, f"{root}/{f}")]
-            old = sorted(set(there) - written)
+            old = sorted(p for p in set(there) if normalize("NFC", p) not in written)
             for path in old if not dry_run else ():
                 client.api_client.do("POST", "/api/2.0/workspace/delete", body={"path": path})
         except Exception as exc:  # noqa: BLE001 - see the docstring

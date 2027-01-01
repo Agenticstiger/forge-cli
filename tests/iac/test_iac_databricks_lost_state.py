@@ -193,6 +193,24 @@ class TestImportsByName:
             refused.value
         )
 
+    @pytest.mark.parametrize("answer", [None, [], "no", {"has_more": True}])
+    def test_an_answer_that_cannot_be_read_is_not_taken_for_none(self, answer: Any) -> None:
+        workspace = Workspace()
+        workspace.do = lambda method, path, query=None: answer  # type: ignore
+        with pytest.raises(UnsupportedBindingError) as refused:
+            lost.imports_by_name(RESOURCES, {ALERT}, print, lambda: workspace)
+        assert refused.value.kind == "databricks-lookup-failed"
+
+    def test_a_token_is_followed_from_an_empty_page_without_has_more(self) -> None:
+        """A live Jobs list has no ``has_more``."""
+        pages = [{"jobs": [], "next_page_token": "2"}, {"jobs": [job(7)]}]
+        workspace = Workspace()
+        workspace.do = lambda method, path, query=None: (  # type: ignore
+            {"userName": ME} if path.endswith("/Me") else pages.pop(0)
+        )
+        found = lost.imports_by_name(RESOURCES, {ALERT}, print, lambda: workspace)
+        assert found == [ImportBlock(JOB, "7")] and pages == []
+
     def test_a_credential_that_is_refused_keeps_its_own_way_out(self) -> None:
         own = UnsupportedBindingError("databricks-auth", "two credentials", ("Unset one.",))
 
@@ -276,6 +294,14 @@ class TestOldTests:
         folders = ("checks/fluid_dq", "tests/fluid_dq")
         self._run(workspace, dbt_job(files=files, test_folders=folders))
         assert workspace.files == {moved}
+
+    def test_a_name_the_workspace_spells_otherwise_is_the_same_file(self) -> None:
+        """``é`` is one character or two, and a project on a Mac may bring the second."""
+        one, two = "tests/fluid_dq/orders/caf\u00e9.sql", "tests/fluid_dq/orders/cafe\u0301.sql"
+        for uploaded, listed in ((one, two), (two, one)):
+            workspace = Workspace(files=[f"{ROOT}/{listed}", OLD])
+            self._run(workspace, dbt_job(files=("dbt_project.yml", uploaded)))
+            assert workspace.files == {f"{ROOT}/{listed}"}
 
     def test_a_dry_run_names_them_and_deletes_none(self) -> None:
         workspace = Workspace(files=[NOW, OLD])
