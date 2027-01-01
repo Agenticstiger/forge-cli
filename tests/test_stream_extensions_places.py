@@ -496,3 +496,14 @@ def test_a_copy_of_a_product_is_unchanged() -> None:
     before = copy.deepcopy(product)
 
     assert ext.as_written(ext.for_engines(product)) == before == product
+
+
+@pytest.mark.parametrize("name", [ext.STREAMS, ext.SPARK, ext.KAFKA], ids=str)
+def test_plan_refuses_an_empty_extension_too(work: Path, name: str) -> None:
+    product = new_product()
+    owner = product["exposes"][1]["binding"] if name == ext.KAFKA else product["builds"][0]
+    owner["extensions"][name] = {}
+    write(work, product)
+
+    assert main("plan contract.fluid.yaml --out plan.json".split()) != 0
+    assert not Path("plan.json").exists()
