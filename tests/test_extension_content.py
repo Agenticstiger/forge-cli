@@ -18,6 +18,7 @@ from typing import Any, Dict, Iterator, Set
 import pytest
 import yaml
 
+from fluid_build import _forge_extensions as ext
 from fluid_build import _schema_versions
 from fluid_build._extension_content import (
     leave_out_extensions,
@@ -28,6 +29,7 @@ from fluid_build.api.catalog_publication import CatalogPublicationPayload
 from fluid_build.cli import main
 from fluid_build.forge.core import artifact_fanout
 from fluid_build.iac.contract_record import contract_record_yaml
+from tests.data_rules_product import MARKS, new_product, write_product
 
 pytestmark = pytest.mark.unit
 
@@ -117,7 +119,9 @@ def written(folder: Path) -> str:
     return "\n".join(
         path.read_text(errors="replace")
         for path in sorted(folder.rglob("*"))
-        if path.is_file() and path.name != "contract.fluid.yaml" and "runtime" not in path.parts
+        if path.is_file()
+        and path.name != "contract.fluid.yaml"
+        and not {"runtime", "data"} & set(path.relative_to(folder).parts)
     )
 
 
@@ -245,3 +249,52 @@ class TestNothingLeaks:
     def test_the_entry_a_catalog_backend_gets(self) -> None:
         payload = CatalogPublicationPayload.from_contract(contract())
         assert "MARKER" not in repr(payload)
+
+
+class TestNothingOfForgesExtensionLeaks:
+    """The engines read the data rules at their places of 0.7.7; nothing that tells others
+    about the contract may see them there."""
+
+    @pytest.fixture
+    def product(self, work: Path) -> Path:
+        write_product(work, new_product())
+        return work
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "generate standard contract.fluid.yaml --format odps --out out",
+            "generate standard contract.fluid.yaml --format odps-bitol --out out",
+            "generate standard contract.fluid.yaml --format odcs --out out",
+            "generate standard contract.fluid.yaml --format odps-v4.1 --out out",
+            "generate standard contract.fluid.yaml --format opds --out out",
+            "export-opds contract.fluid.yaml --out out",
+            "odcs export contract.fluid.yaml --out out",
+            "odps-bitol export contract.fluid.yaml --out out",
+            "docs --src . --out out",
+            "datamesh-manager publish contract.fluid.yaml --dry-run --with-contract",
+            "viz-graph contract.fluid.yaml --out out/graph.dot",
+        ],
+    )
+    def test_no_export_holds_a_part(self, product: Path, capsys, command: str) -> None:
+        assert main(command.split()) == 0
+        out = capsys.readouterr()
+        text = out.out + out.err + written(product)
+        assert [mark for mark in (*MARKS, ext.READ_MARK) if mark in text] == []
+
+    def test_what_the_engines_hold_is_left_out_of_records_and_catalogs(self) -> None:
+        read = ext.for_engines(new_product())
+
+        record = contract_record_yaml(read, sort_keys=False)
+        payload = repr(CatalogPublicationPayload.from_contract(read))
+
+        for text in (record, payload):
+            assert "sale_id" in text
+            assert [mark for mark in (*MARKS, ext.READ_MARK) if mark in text] == []
+
+    def test_the_artifacts_generated_from_the_contract(self, product: Path) -> None:
+        given = product / "contract.fluid.yaml"
+        for emit in (artifact_fanout._emit_odcs, artifact_fanout._emit_odps_bitol):
+            assert emit(given, product / "artifacts", LOG)
+        text = written(product / "artifacts")
+        assert [mark for mark in (*MARKS, ext.READ_MARK) if mark in text] == []
