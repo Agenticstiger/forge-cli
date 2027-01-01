@@ -231,6 +231,15 @@ class FileStateStore(StateStore):
             return False
         return there and self._kept_in(product_id, build_id, stream, folder) is None
 
+    def is_another_json(self, product_id: str, build_id: str, stream: str, folder: str) -> bool:
+        """Whether the file of a position is JSON and holds none, such as one without its value."""
+        try:
+            path = self._cursor_path(product_id, build_id, stream, folder)
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # no file, or no JSON
+            return False
+        return not (isinstance(d, dict) and {"stream", "value", "updated_at"} <= d.keys())
+
     def has_place(self, product_id: str, build_id: str, folder: str) -> bool:
         """Whether ``folder`` is there among the places of a build, with or without a position."""
         return (self._build_dir(product_id, build_id) / PLACES_FOLDER / folder).is_dir()

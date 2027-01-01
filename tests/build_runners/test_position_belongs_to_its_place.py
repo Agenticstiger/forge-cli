@@ -731,6 +731,20 @@ class TestPositionFilesThatAreNone:
         assert library.run(BASE, "prod", version=version) == ""
         assert library.ids(BASE) == upto(4)
 
+    @pytest.mark.parametrize("text", ["{}", '{"stream": "loans"}', "[1]", "7", "null"])
+    def test_before_08_json_without_a_position_stops_the_run(self, library, capsys, text):
+        """It ended in a ``KeyError`` in every release. Read as no position, the run would add the
+        whole source to the rows that are there."""
+        library.run(BASE, version=OLD)
+        library.own().write_text(text, encoding="utf-8")
+        library.source(4)
+        library.run(BASE, version=OLD)
+        assert library.code == 1 and library.ids(BASE) == upto(3)
+        said = " ".join((capsys.readouterr().out + library.caplog.text).split())
+        assert f"cursors/{STREAM}.json beside the contract is damaged" in said
+        assert "Nothing was loaded" in said and "delete the file" in said
+        assert library.own().read_text(encoding="utf-8") == text
+
     def test_places_that_cannot_be_listed_are_none(self, library):
         library.run(BASE)
         (library.state / "places").write_text("no folder", encoding="utf-8")
@@ -1014,9 +1028,21 @@ class TestASingerTarget:
         with pytest.raises(UnreadablePosition):
             self._settled(tmp_path, "DEV", "dev")
         caplog.clear()
+        if text in ("", "{"):  # before FLUID 0.8 a file that is no JSON counts as none, as ever
+            store, _ = self._settled(tmp_path, "DEV", "dev", version="0.7.7")
+            assert self._goes_on_from(store) is None
+            assert "position.unreadable" in caplog.text and "_singer.json" in caplog.text
+        else:  # and one that is JSON stopped the run, with a KeyError
+            with pytest.raises(UnreadablePosition, match="(?s)_singer.json.*Nothing was loaded"):
+                self._settled(tmp_path, "DEV", "dev", version="0.7.7")
+
+    def test_before_08_a_long_position_is_read_as_ever(self, tmp_path, caplog, monkeypatch):
+        """It is only too long for the list of the positions of every place."""
         store, _ = self._settled(tmp_path, "DEV", "dev", version="0.7.7")
-        assert self._goes_on_from(store) is None
-        assert "position.unreadable" in caplog.text and "_singer.json" in caplog.text
+        self._landed(store, "DEV")
+        monkeypatch.setattr(_state, "MAX_RECORD_BYTES", 10)
+        store, _ = self._settled(tmp_path, "DEV", "dev", version="0.7.7")
+        assert self._goes_on_from(store) == "DEV" and "unreadable" not in caplog.text
 
 
 class TestManyHistories:

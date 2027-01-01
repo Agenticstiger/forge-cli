@@ -132,17 +132,21 @@ class _Choice:
     def see_to_an_unreadable_one(self) -> None:
         """A file that is there and holds no position is not one that was taken away by hand. Read
         as if it were, the run would load the whole source again. Where a look at the place shows
-        how far its rows go, the run does not need the file."""
+        how far its rows go, the run does not need the file. Before FLUID 0.8 a file that is no
+        JSON counts as none, as it always did, and one that is JSON without a position stopped
+        every run."""
         folders = [self.folder, ""] if self.from_08 else [""]
         ask = (self.product, self.build, self.stream)
         folder = next((f for f in folders if self.store.is_unreadable(*ask, f)), None)
         if folder is None or (self.from_08 and self.place.holds is not None):
             return
+        if not self.from_08 and self.store.get_cursor(*ask) is not None:
+            return  # only too long for the list of every place
         what = (
             f"the position of stream {self.stream} cannot be read: the file "
             f"{self.store.position_file(*ask, folder)} beside the contract is damaged or too long"
         )
-        if self.from_08:
+        if self.from_08 or self.store.is_another_json(*ask, folder):
             raise UnreadablePosition(
                 f"{what}. Nothing was loaded, because the whole source would be added to the rows "
                 f"in {excerpt(self.place.name)} again. Put back a copy of the file. Without one, "

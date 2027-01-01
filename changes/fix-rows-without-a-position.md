@@ -14,7 +14,9 @@
 - **A damaged position file stops a Meltano build instead of loading everything again.** It counted as
   one that was taken away, and the target got the whole source a second time. From FLUID 0.8 on the
   run stops before it loads and names the file; before 0.8 a warning names it. A DuckDB build goes on
-  after the greatest value in the place, as it does without a position.
+  after the greatest value in the place, as it does without a position. In a contract before 0.8 a
+  file that is JSON and holds no position stops the run, as ever, now with its name and the way out
+  in place of a `KeyError`.
 
 ### Upgrade notes
 

@@ -106,6 +106,7 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
+from .._position import UnreadablePosition
 from .._source_format import (
     check_files,
     no_row_landed,
@@ -3180,8 +3181,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused_write:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_write)
-    known = _settle_positions(ctx, streams_to_run)
-    refused_append = _refused_append(ctx, streams_to_run[0], known.get(streams_to_run[0]))
+    try:
+        known = _settle_positions(ctx, streams_to_run)
+        refused_append = _refused_append(ctx, streams_to_run[0], known.get(streams_to_run[0]))
+    except UnreadablePosition as exc:
+        refused_append = f"position: {exc}"
     if refused_append:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_append)
