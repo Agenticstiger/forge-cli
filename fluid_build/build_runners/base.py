@@ -2362,13 +2362,15 @@ def run_builds_from_args(
                 repository = build.get("repository", "./")
                 properties = build.get("properties", {})
                 model = properties.get("model", "ingest")
-                expected = contract_path.parent / repository / f"{model}.py"
+                # The two paths that ``resolve_script_path`` tried.
+                folder = contract_path.parent / repository
+                tried = f"{one_line(folder / f'{model}.py')} or {one_line(folder / model)}"
 
                 _show(
-                    f"\n⚠️  Build '{one_line(build_id)}' - Script not found: {one_line(expected)}\n"
+                    f"\n⚠️  Build '{one_line(build_id)}' - Script not found: {tried}\n"
                     "   Hint: for inline-SQL builds use ``engine: sql`` (or "
                     "``pattern: embedded-logic`` + ``properties.sql``). "
-                    "For Python builds, create the script at the expected path above."
+                    "For Python builds, create the script at one of these two paths."
                 )
                 total_skipped += 1
                 if report is not None:

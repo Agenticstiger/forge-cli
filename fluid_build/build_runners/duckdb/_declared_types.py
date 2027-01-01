@@ -1,13 +1,17 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""What a DuckDB build reads a CSV or JSON file, or an SQLite table, with: the declared types.
+"""What a DuckDB build reads a CSV or JSON file, an SQLite table, or the ``key=value`` folders of a
+file, with: the declared types.
 
 DuckDB guesses the type of a column of a file from a sample, and SQLite's is the table's. From
 FLUID 0.8 on every column the expose declares is read as declared. An earlier contract reads as
 it did, except where its load stops today: in a run the schema gate refuses, the columns it
 refuses are read as declared. A declared type is taken only where it changes no value without a
 word; a decimal with more places than declared is rounded, and the run says how many were.
+
+A column that a folder names (``year=2026``) is the text of the folder, also for a Parquet file,
+whose other columns have their own types.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ _TEMPORAL_TEXT = {
 }
 _FRACTION = "TRY_CAST({column} AS DECIMAL(38,18)) % 1 <> 0"
 _INEXACT = ("DOUBLE", "FLOAT")
+_WIDTHS = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
 _WHOLE_GUESSED = ("BIGINT", "HUGEINT", "UBIGINT")
 #: The text of a date or a time whose order is that of the text, where all are of one length.
 _SORTS_AS_TEXT = r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z?)?$"
@@ -94,13 +99,14 @@ class _Read:
 
 
 def reader_of(ctx: Any, stream: str) -> Optional[str]:
-    """``csv``, ``json`` or ``sqlite``, the three readers that take declared types."""
+    """``csv``, ``json``, ``sqlite`` or ``parquet``, the readers that take declared types. A Parquet
+    file takes them for the columns its folders name only."""
     if ctx.source.kind == "sqlite":
         return "sqlite"
     if ctx.source.kind not in ("filesystem", "http"):
         return None
     said = stream_format(ctx.source, stream).lower()
-    return {"csv": "csv", "json": "json", "ndjson": "json"}.get(said)
+    return {"csv": "csv", "json": "json", "ndjson": "json", "parquet": "parquet"}.get(said)
 
 
 def warn_options_not_read(ctx: Any, log: logging.Logger) -> None:
@@ -301,11 +307,15 @@ def _decide(
         refused = _refused(con, ctx, select_sql, first_select, expose)
         # Only what the gate refuses, by the name it compares: every other column keeps its guess.
         declared = {n.lower(): declared[n.lower()] for n in refused if n.lower() in declared}
+    keys = _folder_keys(con, ctx, stream, reader) if declared else {}
+    if reader == "parquet":  # it has its own types: only its folders have none
+        declared = {name: declared[name] for name in declared if name in keys}
     read = _Read(select_sql)
     if declared:
-        typed = {"csv": _typed_csv, "json": _typed_json, "sqlite": _typed_sqlite}[reader]
         try:
-            read.sql, read.as_declared = typed(con, ctx, stream, select_sql, declared)
+            read.sql, read.as_declared = _typed(
+                con, ctx, stream, reader, select_sql, keys, declared
+            )
             _refuse_text_cursor(con, ctx, stream, select_sql, read)
         except DeclaredValueError:
             raise
@@ -314,9 +324,128 @@ def _decide(
                 raise
             # An earlier contract stopped at the gate here: it still does.
             LOG.debug("duckdb.declared_types.not_read stream=%s", stream)
-    if not newer:
+    if not newer and reader != "parquet":
         _warn_not_as_declared(con, ctx, stream, select_sql, read, expose, map_type)
     return read
+
+
+def _typed(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    reader: str,
+    select_sql: str,
+    keys: Mapping[str, str],
+    declared: Declared,
+) -> Tuple[str, Declared]:
+    """``select_sql`` with ``declared``, and the columns that are read as declared: the columns the
+    folders of ``keys`` name as their text, the others as ``reader`` takes types."""
+    base, folders = _folders_as_text(con, ctx, select_sql, keys, declared)
+    sql = base
+    taken: Declared = {}
+    rest = {name: declared[name] for name in declared if name not in keys}
+    if rest and reader != "parquet":
+        typed = {"csv": _typed_csv, "json": _typed_json, "sqlite": _typed_sqlite}[reader]
+        sql, taken = typed(con, ctx, stream, base, rest)
+    sql, of_folders = _cast_folders(con, ctx, stream, sql, folders)
+    return sql, {**taken, **of_folders}
+
+
+# ── Folders ──────────────────────────────────────────────────────────────
+
+
+def _is_pattern(address: str) -> bool:
+    """Whether ``address`` may stand for more than one file. The ``?`` of a URL starts its query."""
+    if (url_scheme(address) or "").lower() in ("http", "https"):
+        return False
+    return any(c in address for c in "*?[")
+
+
+def _keys_of(path: str) -> List[str]:
+    """The keys of the ``key=value`` folders of ``path``, as DuckDB takes them."""
+    return [
+        part.partition("=")[0]
+        for part in re.split(r"[/\\]", path)[:-1]
+        if part.count("=") == 1 and not part.startswith("=")
+    ]
+
+
+def _folder_keys(con: Any, ctx: Any, stream: str, reader: str) -> Dict[str, str]:
+    """``{key, lower-cased: as the path spells it}`` of the folders DuckDB adds as columns: those
+    every file of ``stream`` has, told by the names of the files alone, with no read of one. Empty
+    where the CSV reader options turn the folders off. A key ``hive_types`` names is spelled ``""``:
+    the contract has said its type."""
+    if reader == "sqlite":
+        return {}
+    options = dict(ctx.source.reader.options) if reader == "csv" and ctx.source.reader else {}
+    asked = options.get("hive_types")
+    if str(options.get("hive_partitioning")).lower() in ("false", "0") or isinstance(asked, str):
+        return {}
+    address = stream_address(ctx.source, stream)
+    files = [address]
+    if _is_pattern(address):
+        try:
+            files = [
+                str(r[0]) for r in con.execute("SELECT file FROM glob(?)", [address]).fetchall()
+            ]
+        except Exception:  # noqa: BLE001 - the read itself reports it
+            return {}
+    found = {frozenset(_keys_of(file)) for file in files}
+    if len(found) != 1:  # files that differ in their folders get no column from any
+        return {}
+    own = {str(name).lower() for name in asked} if isinstance(asked, Mapping) else set()
+    return {key.lower(): "" if key.lower() in own else key for key in found.pop()}
+
+
+def _folders_as_text(
+    con: Any, ctx: Any, select_sql: str, keys: Mapping[str, str], declared: Declared
+) -> Tuple[str, Declared]:
+    """``select_sql`` with the declared columns that folders name read as the text of the folder,
+    and those columns as the source spells them."""
+    if not set(keys) & set(declared):
+        return select_sql, {}
+    rows = describe(con, ctx, select_sql)
+    folders = {
+        str(r[0]): declared[str(r[0]).lower()]
+        for r in rows
+        if keys.get(str(r[0]).lower()) and str(r[0]).lower() in declared
+    }
+    if not folders:
+        return select_sql, {}
+    listed = ", ".join(
+        f"{quote_ansi_string_literal(keys[name.lower()])}: VARCHAR" for name in folders
+    )
+    base = f"{select_sql[:-1]}, hive_types={{{listed}}})"
+    # What a DESCRIBE of it would say: it is not asked, as that reads the file once more.
+    ctx.extras[_DESCRIBED][(ctx.run_id, base)] = [
+        (r[0], "VARCHAR", *r[2:]) if str(r[0]) in folders else r for r in rows
+    ]
+    return base, folders
+
+
+def _cast_folders(
+    con: Any, ctx: Any, stream: str, select_sql: str, folders: Declared
+) -> Tuple[str, Declared]:
+    """A cast around ``select_sql``, which gives the columns of ``folders`` as text, each value
+    judged first; and the columns that are read as declared."""
+    taken = {name: cast for name, cast in folders.items() if cast[0] == "VARCHAR"}
+    casts = {
+        name: ("VARCHAR", duck, said) for name, (duck, said) in folders.items() if duck != "VARCHAR"
+    }
+    cast = _judge_casts(con, ctx, stream, select_sql, casts, taken, False)
+    return _casted(select_sql, cast), taken
+
+
+def _casted(select_sql: str, cast: Sequence[Tuple[str, str]]) -> str:
+    """``select_sql`` with each ``(column, type)`` of ``cast`` cast."""
+    if not cast:
+        return select_sql
+    replaced = ", ".join(
+        f"CAST({quote_identifier_for('duckdb', name)} AS {duck}) AS "
+        f"{quote_identifier_for('duckdb', name)}"
+        for name, duck in cast
+    )
+    return f"SELECT * REPLACE ({replaced}) FROM ({select_sql})"  # nosec B608
 
 
 def _refuse_text_cursor(con: Any, ctx: Any, stream: str, select_sql: str, read: _Read) -> None:
@@ -581,25 +710,30 @@ def _typed_json(
             read_as[name] = "JSON" if duck == "JSON" else "VARCHAR"
     if not casts:
         return select_sql, taken
-    whole = set(guesses)
+    whole = describe(con, ctx, select_sql)
     if not reads_every_record(select_sql):
         for shape in ("", EVERY_FIELD):
-            rows = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
-            whole = {str(r[0]) for r in rows}
-            if whole >= set(guesses):
+            whole = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
+            if {str(r[0]) for r in whole} >= set(guesses):
                 break  # else DuckDB made one map of a record whose fields are in few records
-    if whole - set(guesses):
+    if {str(r[0]) for r in whole} - set(guesses):
         raise DeclaredValueError(
             f"a key that first comes after the records the columns are read from: "
             f"{_file(ctx, stream)}. {_kept(stream)} Put the key into the first record."
         )
+    for name in _held_by_the_guess(ctx, stream, whole, casts):
+        _was, duck, said = casts.pop(name)
+        taken[name] = (duck, said)
+        del read_as[name]
+    if not casts:
+        return select_sql, taken
     columns = ", ".join(
         f"{quote_ansi_string_literal(name)}: {quote_ansi_string_literal(duck)}"
         for name, duck in read_as.items()
     )
     text = f"{select_sql[:-1]}, columns={{{columns}}})"
-    # A column a folder names (year=2026) keeps the type DuckDB gives it, whatever is asked for:
-    # it is left as guessed, and the gate has it.
+    # A column a folder names keeps the type DuckDB gives it, whatever is asked for. Those of
+    # ``_folders_as_text`` are not here; any other is left as guessed, and the gate has it.
     given = {str(r[0]): str(r[1]) for r in describe(con, ctx, text)}
     casts = {name: cast for name, cast in casts.items() if given.get(name) == read_as[name]}
     cast = _judge_casts(con, ctx, stream, text, casts, taken, True)
@@ -608,6 +742,23 @@ def _typed_json(
     replaced = ", ".join(_of_the_same_row(name, guesses[name], duck) for name, duck in cast)
     joined = f"({select_sql}) AS w POSITIONAL JOIN ({text}) AS t"
     return f"SELECT w.* REPLACE ({replaced}) FROM {joined}", taken  # nosec B608
+
+
+def _held_by_the_guess(ctx: Any, stream: str, whole: Sequence[Any], casts: Casts) -> List[str]:
+    """The columns of ``casts`` whose text is not needed: ``whole``, the DESCRIBE over the whole
+    file, says they hold whole numbers only, and the declared type holds the guessed one, so no
+    value can change. None of a pattern, of which DuckDB looks at 32 files only."""
+    if _is_pattern(stream_address(ctx.source, stream)):
+        return []
+    types = {str(r[0]): str(r[1]) for r in whole}
+    return [
+        name
+        for name, (guess, duck, _said) in casts.items()
+        if duck in _WHOLE
+        and types.get(name) == guess
+        and guess in _WIDTHS
+        and _WIDTHS.index(guess) <= _WIDTHS.index(duck)
+    ]
 
 
 def _of_the_same_row(name: str, guess: str, duck: str) -> str:
@@ -653,14 +804,7 @@ def _typed_sqlite(
         elif _can_cast(guess, duck):
             casts[name] = (guess, duck, said)
     cast = _judge_casts(con, ctx, stream, select_sql, casts, taken, False)
-    if not cast:
-        return select_sql, taken
-    replaced = ", ".join(
-        f"CAST({quote_identifier_for('duckdb', name)} AS {duck}) AS "
-        f"{quote_identifier_for('duckdb', name)}"
-        for name, duck in cast
-    )
-    return f"SELECT * REPLACE ({replaced}) FROM ({select_sql})", taken  # nosec B608
+    return _casted(select_sql, cast), taken
 
 
 def _can_cast(guess: str, duck: str) -> bool:
@@ -783,8 +927,6 @@ def _where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) ->
 
 
 # ── Appends ──────────────────────────────────────────────────────────────
-
-_WIDTHS = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
 
 
 def newly_declared(ctx: Any, stream: str) -> List[str]:
@@ -969,6 +1111,7 @@ def said_without_values(
     reader = reader_of(ctx, stream)
     read = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
     newer = from_08_on(ctx.contract.get("fluidVersion"))
+    newer = newer and reader != "parquet"
     if reader is None or not (newer or (read is not None and read.as_declared)):
         return None
     if reader == "csv":
