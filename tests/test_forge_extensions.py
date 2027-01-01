@@ -1,0 +1,324 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Forge's own extensions of a 0.8.0 contract: each part comes to the place where the engines
+read it, and the written form comes back exactly.
+
+Most of it runs on some hundred made-up contracts with rules about data in every place.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import random
+from typing import Any, Dict, Iterator, List, Tuple
+
+import pytest
+import yaml
+
+from fluid_build import _forge_extensions as ext
+from fluid_build._tool_parts import tool_parts
+
+pytestmark = pytest.mark.unit
+
+PREVIEW = "0.8.0-preview.1"
+RULES = "io.github.agenticstiger.forge.data-rules"
+SEEDS = range(300)
+
+
+def _some(rng: random.Random, most: int) -> range:
+    return range(rng.randint(0, most))
+
+
+def _column(rng: random.Random, name: str, depth: int = 0) -> Dict[str, Any]:
+    column: Dict[str, Any] = {"name": name, "type": rng.choice(["string", "integer", "date"])}
+    if rng.random() < 0.3:
+        column["identifierFormat"] = [{"prefixes": ["LIB-"], "mask": "9999"}]
+    if rng.random() < 0.3:
+        column["sharedAttribute"] = rng.choice(["branch", "city"])
+    if rng.random() < 0.2:
+        column["extensions"] = {"com.example.costs": {"note": name}}
+    if depth < 2 and rng.random() < 0.3:
+        column["fields"] = [_column(rng, f"{name}_{i}", depth + 1) for i in _some(rng, 3)]
+    if depth < 2 and rng.random() < 0.2:
+        column["element"] = _column(rng, f"{name}_item", depth + 1)
+    return column
+
+
+def _rule(rng: random.Random, index: int) -> Dict[str, Any]:
+    rule: Dict[str, Any] = {"id": f"rule_{index}", "severity": rng.choice(["warn", "error"])}
+    if rng.random() < 0.5:
+        return {**rule, "type": "condition", "check": f"loan_id > {index}"}
+    return {**rule, "type": "uniqueness", "selector": "loan_id"}
+
+
+def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
+    shape: Dict[str, Any] = {"schema": [_column(rng, f"c{i}") for i in _some(rng, 4)]}
+    if rng.random() < 0.5:
+        shape["invariants"] = [{"id": f"inv_{i}", "check": "a <= b"} for i in _some(rng, 3)]
+    if rng.random() < 0.7:
+        shape["dq"] = {"rules": [_rule(rng, i) for i in _some(rng, 6)]}
+        if rng.random() < 0.3:
+            shape["dq"]["monitoring"] = {"enabled": True}
+    expose = {
+        "exposeId": name,
+        "kind": "table",
+        "binding": {"platform": "local"},
+        "contract": shape,
+    }
+    if rng.random() < 0.5:
+        entities = [{"name": f"e{i}", "type": "natural"} for i in _some(rng, 3)]
+        ties = [{"name": f"r{i}", "to": "branches"} for i in _some(rng, 3)]
+        for entity in entities:
+            if rng.random() < 0.5:
+                entity["lifecycle"] = {"activation": "opened"}
+        for tie in ties:
+            if rng.random() < 0.5:
+                tie["minChildren"] = rng.randint(0, 2)
+        expose["semantics"] = {"entities": entities, "relationships": ties}
+    return expose
+
+
+def _old(seed: int) -> Dict[str, Any]:
+    """A contract of 0.7.7 with rules about data wherever it takes them."""
+    rng = random.Random(seed)
+    return {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "library.loans",
+        "builds": [{"id": "load"}],
+        "exposes": [_expose(rng, f"out_{i}") for i in range(rng.randint(1, 3))],
+    }
+
+
+def _new(seed: int) -> Dict[str, Any]:
+    moved, left = ext.into_extensions(_old(seed))
+    assert left == []
+    return {**moved, "fluidVersion": PREVIEW}
+
+
+def _without_ours(node: Any) -> Any:
+    """``node`` without the content of Forge's extensions, and without an object that held
+    nothing else."""
+    if isinstance(node, list):
+        return [_without_ours(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _without_ours(value) for key, value in node.items()}
+    held = out.get("extensions")
+    if isinstance(held, dict) and RULES in held:
+        del held[RULES]
+        if not held:
+            del out["extensions"]
+    return out
+
+
+def _leaves(node: Any, path: Tuple[Any, ...] = ()) -> Iterator[Tuple[Tuple[Any, ...], Any]]:
+    """Every value of a contract that is no object and no list, outside of the extensions."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key != "extensions":
+                yield from _leaves(value, (*path, key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from _leaves(value, (*path, index))
+    else:
+        yield path, node
+
+
+def _at(node: Any, path: Tuple[Any, ...]) -> Any:
+    for step in path:
+        node = node[step]
+    return node
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_the_engines_read_what_0_7_7_had_and_the_written_form_comes_back(seed: int) -> None:
+    old, new = _old(seed), _new(seed)
+    before = copy.deepcopy(new)
+
+    read = ext.for_engines(new)
+
+    assert _without_ours(read) == {**old, "fluidVersion": PREVIEW}
+    assert ext.as_written(read) == before == new, "nothing may change the contract that came in"
+    assert tool_parts(new) == [], "a part stayed at its old place"
+    assert (read is new) is (RULES not in json.dumps(new))
+    assert ext.for_engines(read) == read and ext.as_written(new) is new
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_each_value_is_found_where_its_author_wrote_it(seed: int) -> None:
+    new = _new(seed)
+    read = ext.for_engines(new)
+
+    for path, value in _leaves(read):
+        assert _at(new, ext.written_path(read, path)) == value, path
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_piece_of_the_form_for_the_engines_goes_back_too(seed: int) -> None:
+    """A step of a plan repeats an output or a column: no mark and no part may stay in it."""
+    new = _new(seed)
+    read = ext.for_engines(new)
+
+    steps = [{"op": "make", "expose": copy.deepcopy(e), "n": 1} for e in read["exposes"]]
+
+    assert ext.as_written(steps) == [{"op": "make", "expose": e, "n": 1} for e in new["exposes"]]
+    assert ext.READ_MARK not in json.dumps(ext.as_written(steps))
+
+
+def _contract(expose: Dict[str, Any], **more: Any) -> Dict[str, Any]:
+    return {"fluidVersion": PREVIEW, "id": "library.loans", "exposes": [expose], **more}
+
+
+CONDITION = {"id": "ok", "type": "condition", "check": "loan_id > 0"}
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {},
+        {"dq": {}},
+        {"dq": {"rules": []}},
+        {"dq": {"monitoring": {"enabled": True}}},
+        {"schema": []},
+    ],
+    ids=str,
+)
+def test_an_empty_object_of_the_author_stays(shape: Dict[str, Any]) -> None:
+    content = {"conditions": [CONDITION], "invariants": []}
+    for expose in ({"contract": shape}, {} if not shape else {"contract": shape}):
+        new = _contract({**expose, "extensions": {RULES: content}})
+        read = ext.for_engines(new)
+        assert read["exposes"][0]["contract"]["dq"]["rules"] == [CONDITION]
+        assert ext.as_written(read) == new
+
+
+def test_an_object_that_two_outputs_share_is_changed_in_one() -> None:
+    """A YAML alias makes one object of two places; the rules belong to one of them."""
+    new = yaml.safe_load(f"""
+fluidVersion: {PREVIEW}
+exposes:
+  - exposeId: loans
+    contract: &shape {{schema: [{{name: loan_id, type: integer}}], dq: {{rules: []}}}}
+    extensions: {{{RULES}: {{conditions: [{{id: ok, type: condition, check: loan_id > 0}}]}}}}
+  - exposeId: returns
+    contract: *shape
+""")
+    read = ext.for_engines(new)
+    assert [len(e["contract"]["dq"]["rules"]) for e in read["exposes"]] == [1, 0]
+    assert ext.as_written(read) == new
+
+
+def test_places_say_where_each_rule_stands() -> None:
+    core = [{"id": "a", "type": "uniqueness"}, {"id": "b", "type": "uniqueness"}]
+    ours = [{**CONDITION, "id": "x"}, {**CONDITION, "id": "y"}]
+    content = {"conditions": ours, "conditionPositions": [3, 0]}
+    new = _contract({"contract": {"dq": {"rules": core}}, "extensions": {RULES: content}})
+    read = ext.for_engines(new)
+    assert [r["id"] for r in read["exposes"][0]["contract"]["dq"]["rules"]] == ["y", "a", "b", "x"]
+    assert ext.as_written(read) == new
+
+
+def _refused(new: Dict[str, Any]) -> str:
+    with pytest.raises(ext.ExtensionNotRead) as caught:
+        ext.for_engines(new)
+    return str(caught.value)
+
+
+_HERE = f"/exposes/0/extensions/{RULES}"
+
+
+@pytest.mark.parametrize(
+    "content, said",
+    [
+        ([], f"{_HERE}: an extension is an object"),
+        ({"invariant": []}, f"{_HERE}/invariant: this extension has no such member here"),
+        ({"identifierFormat": []}, f"{_HERE}/identifierFormat: this extension has no such member"),
+        ({"conditions": {}}, f"{_HERE}/conditions: this is a list"),
+        ({"conditions": [{"type": "uniqueness"}]}, f"{_HERE}/conditions/0: only entries of type"),
+        ({"conditionPositions": [0]}, f"{_HERE}/conditions: this is a list"),
+        ({"conditions": [CONDITION], "conditionPositions": []}, f"{_HERE}/conditionPositions: "),
+        ({"conditions": [CONDITION], "conditionPositions": [True]}, "a whole number from 0 on"),
+        ({"conditions": [CONDITION], "conditionPositions": [3]}, "the list has only 2 entries"),
+        ({"conditions": [CONDITION] * 2, "conditionPositions": [1, 1]}, "one place for each"),
+        ({"lifecycle": {"member": {}}}, f"{_HERE}/lifecycle/member: no entry has this name"),
+        ({"lifecycle": {"loan": {}}}, f"{_HERE}/lifecycle/loan: 2 entries have this name"),
+        ({"lifecycle": []}, f"{_HERE}/lifecycle: this is an object"),
+        ({"minChildren": {"branch": 1}}, "one at the old place too, semantics.relationships[]"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_what_has_no_place_is_refused(content: Any, said: str) -> None:
+    semantics = {
+        "entities": [{"name": "loan"}, {"name": "loan"}],
+        "relationships": [{"name": "branch", "minChildren": 1}],
+    }
+    shape = {"dq": {"rules": [{"id": "a", "type": "uniqueness"}]}}
+    expose = {"contract": shape, "semantics": semantics, "extensions": {RULES: content}}
+    assert said in _refused(_contract(expose))
+
+
+@pytest.mark.parametrize(
+    "shape", [{"invariants": []}, {"dq": {"rules": [CONDITION]}}], ids=["invariants", "condition"]
+)
+def test_a_part_in_both_places_is_refused(shape: Dict[str, Any]) -> None:
+    content = {"invariants": [], "conditions": [{**CONDITION, "id": "other"}]}
+    said = _refused(_contract({"contract": shape, "extensions": {RULES: content}}))
+    assert "the contract has one at the old place too" in said
+
+
+@pytest.mark.parametrize("shape", [{"dq": None}, {"dq": {"rules": {}}}, {"dq": []}], ids=str)
+def test_a_place_that_cannot_take_the_part_is_refused(shape: Dict[str, Any]) -> None:
+    said = _refused(_contract({"contract": shape, "extensions": {RULES: {"conditions": []}}}))
+    assert "of this output cannot take it" in said
+
+
+OURS: Dict[str, Any] = {"extensions": {RULES: {"invariants": []}}}
+
+
+@pytest.mark.parametrize(
+    "new",
+    [
+        _contract({}, **OURS),
+        _contract({"binding": OURS}),
+        _contract({}, builds=[OURS]),
+        _contract({}, build=OURS),
+        _contract({}, consumes=[OURS]),
+        _contract({}, consumers=[OURS]),
+        _contract({"contract": {"schema": [{"fields": [OURS]}]}}),
+    ],
+    ids=["contract", "binding", "builds", "build", "consumes", "consumers", "column"],
+)
+def test_an_extension_at_the_wrong_place_is_refused(new: Dict[str, Any]) -> None:
+    said = _refused(new)
+    assert "has no meaning at this place" in said or "has no such member here" in said
+
+
+@pytest.mark.parametrize("version", ["0.7.7", "0.7.5", None, "", 7, "soon"], ids=str)
+def test_an_older_contract_is_left_alone(version: Any) -> None:
+    contract = {**_contract({**OURS}), "fluidVersion": version}
+    assert ext.for_engines(contract) is contract
+    assert ext.as_written(contract) is contract
+
+
+@pytest.mark.parametrize("value", [None, [], "text", {"exposes": None}, {"exposes": [None, 3]}])
+def test_what_is_no_contract_passes(value: Any) -> None:
+    for given in (value, {"fluidVersion": PREVIEW, **value} if isinstance(value, dict) else value):
+        assert ext.for_engines(given) == given and ext.as_written(given) == given
+
+
+def test_a_name_that_two_entries_have_keeps_the_part_where_it_is() -> None:
+    entities: List[Dict[str, Any]] = [
+        {"name": "loan", "lifecycle": {"activation": "a"}},
+        {"name": "loan"},
+        {"lifecycle": {"activation": "b"}},
+    ]
+    old = {"fluidVersion": "0.7.7", "exposes": [{"semantics": {"entities": entities}}]}
+    new, left = ext.into_extensions(old)
+    assert new == old
+    assert [where for where, _why in left] == [
+        "/exposes/0/semantics/entities/0/lifecycle",
+        "/exposes/0/semantics/entities/2/lifecycle",
+    ]
