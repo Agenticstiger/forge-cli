@@ -794,6 +794,106 @@ def test_a_password_in_a_url_is_not_printed(
     assert secret not in out + err
 
 
+# ── which files are environments ─────────────────────────────────────────────
+
+#: The invariant of :data:`CONTRACT`, stricter: a part that has to move, in an overlay.
+STRICTER = (
+    "exposes:\n"
+    "  - exposeId: loans\n"
+    "    contract:\n"
+    "      invariants:\n"
+    "        - {id: ends_after_start, check: loan_id > 10}\n"
+)
+
+CARDS = CONTRACT.replace("library.loans", "library.cards")
+
+
+def _invariants(path: Path, env: str) -> Any:
+    got = compose_contract(path, env).document
+    return got["exposes"][0]["extensions"][RULES]["invariants"]
+
+
+class TestAnEnvironmentWithADotInItsName:
+    @pytest.mark.parametrize("name", ["c.fluid.prod.eu.yaml", "overlays/prod.eu.yaml"])
+    def test_its_overlay_is_upgraded_too(self, folder: Path, name: str) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, name, STRICTER)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _invariants(path, "prod.eu") == [{"id": "ends_after_start", "check": "loan_id > 10"}]
+
+
+class TestAnOverlayThatNamesAFile:
+    def test_one_that_is_only_a_ref_is_upgraded(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, "prod.yaml", "$ref: parts/prod.yaml\n")
+        part = _put(folder, "parts/prod.yaml", STRICTER)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert "extensions" in part.read_text(encoding="utf-8")
+        assert _invariants(path, "prod") == [{"id": "ends_after_start", "check": "loan_id > 10"}]
+
+    def test_one_with_a_ref_beside_members_is_upgraded(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT)
+        overlay = _put(folder, "prod.yaml", "$ref: parts/prod.yaml\n" + STRICTER)
+        _put(folder, "parts/prod.yaml", "name: Loans in production\n")
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert "$ref: parts/prod.yaml\n" in overlay.read_text(encoding="utf-8")
+        assert _invariants(path, "prod") == [{"id": "ends_after_start", "check": "loan_id > 10"}]
+
+    def test_a_part_that_it_cannot_take_there_is_not_passed_over(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The part stands in the file of a ``$ref`` that has members beside it."""
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, "prod.yaml", "name: Loans in production\n$ref: parts/prod.yaml\n")
+        _put(folder, "parts/prod.yaml", STRICTER)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+
+        assert "env prod" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+
+class TestAWholeContractBesideIt:
+    def test_under_a_bare_name_it_is_left_alone_and_named(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "loans.yaml", CONTRACT)
+        cards = _put(folder, "cards.yaml", CARDS)
+
+        assert _run("loans.yaml") == 0
+        shown = capsys.readouterr()
+        assert _run("loans.yaml", "--write") == 0
+        err = capsys.readouterr().err
+
+        assert cards.read_text(encoding="utf-8") == CARDS
+        assert "cards.yaml" not in shown.out
+        for said in (shown.err, err):
+            assert said.count("cards.yaml") == 1
+            assert "Left alone" in said and "a call of its own" in said
+
+    def test_one_of_an_older_version_does_not_stop_the_upgrade(self, folder: Path) -> None:
+        _put(folder, "loans.yaml", CONTRACT)
+        _put(folder, "cards.yaml", CARDS.replace('"0.7.7"', '"0.7.5"'))
+
+        assert _run("loans.yaml", "--write") == 0
+
+    @pytest.mark.parametrize("name", ["c.fluid.prod.yaml", "overlays/prod.yaml"])
+    def test_under_a_clear_name_it_is_an_overlay(self, folder: Path, name: str) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, name, CONTRACT.replace("loan_id > 0", "loan_id > 10"))
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _invariants(path, "prod") == [{"id": "ends_after_start", "check": "loan_id > 10"}]
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only
@@ -847,16 +947,31 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
     nights = {"metadata": {"owner": {"team": "nights"}}}
     if seed % 3 == 0:
         _put(tmp_path, "c.fluid.prod.yaml", yaml.safe_dump(nights))
+    old = compose_contract(path).document
+    # Every fifth has an overlay with a part that moves: under a dotted name, or as a $ref.
+    strict = {"id": old["exposes"][0]["contract"]["invariants"][0]["id"], "check": "loan_id > 9"}
+    stricter = yaml.safe_dump(
+        {"exposes": [{"exposeId": "out_0", "contract": {"invariants": [strict]}}]}
+    )
+    env = {1: "live.eu", 2: "night"}.get(seed % 5)
+    if env == "live.eu":
+        _put(tmp_path, "c.fluid.live.eu.yaml", stricter)
+    elif env == "night":
+        _put(tmp_path, "night.yaml", "$ref: parts/night.yaml\n")
+        _put(tmp_path, "parts/night.yaml", stricter)
+    chosen_before = compose_contract(path, env).document if env else None
 
     upgrade = plan_upgrade(path)
 
     assert upgrade is not None
-    old = compose_contract(path).document
     change = next(iter(upgrade.changes), None)
     assert change is not None
     new_text = change.new.decode("utf-8")
     upgrade.write()
     assert compose_contract(path).document == _expected(old)
+    if env:
+        chosen_before = {k: v for k, v in chosen_before.items() if k != "environments"}
+        assert compose_contract(path, env).document == _expected(chosen_before)
     for env, entry in old.get("environments", {}).items():
         base = {key: value for key, value in old.items() if key != "environments"}
         overlay = nights if seed % 3 == 0 and env == "prod" else {}

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import functools
 import json
 import logging
 import os
@@ -32,7 +33,17 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Collection, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+)
 
 from fluid_build import _forge_extensions as ext
 from fluid_build._console import shown_error
@@ -64,6 +75,9 @@ FROM = ext.moved_from()
 #: What differs in a composed contract by the version alone: an environment that is chosen has no
 #: block left.
 _OF_A_VERSION = ("fluidVersion", "environments")
+
+#: A file with all of these members is a contract of its own.
+_WHOLE = frozenset({"fluidVersion", "kind", "id", "exposes"})
 
 
 class UpgradeRefused(Exception):
@@ -104,6 +118,8 @@ class Upgrade:
     #: The places that the contract's own ``environments`` block changes, by the environment:
     #: nothing did before.
     in_force: Dict[str, List[str]]
+    #: The whole contracts beside it under a bare name, which are not touched.
+    left: List[Path]
 
     def write(self) -> None:
         """Write every file, or none: see :func:`_replace_all`."""
@@ -317,37 +333,76 @@ def _new_bytes(file: _File, new: Any, moves: List[Move]) -> Tuple[bytes, List[st
 # ── the environments ─────────────────────────────────────────────────────────
 
 
-def _is_overlay(path: Path) -> bool:
-    """Whether the file ``<env>.yaml`` at ``path`` can be what an environment changes: it holds
-    members of a contract and nothing else, and is not by its name and content a contract of its
-    own, such as ``cards.fluid.yaml`` beside ``loans.fluid.yaml``."""
+@functools.lru_cache(maxsize=None)
+def _members() -> FrozenSet[str]:
+    """The members that a contract of :data:`FROM` can have."""
+    schema = Path(ext.__file__).parent / "schemas" / f"fluid-schema-{FROM}.json"
+    return frozenset(json.loads(schema.read_text(encoding="utf-8"))["properties"])
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_overlay(path: Path, stamp: Tuple[int, int, int]) -> Optional[bool]:
+    """Whether the file at ``path`` can be what an environment changes: ``True`` when it holds
+    members of a contract or a ``$ref`` and nothing else, ``False`` when it is a whole contract,
+    ``None`` for any other file."""
     from fluid_build.loader import _parse_file
 
     try:
-        read = _parse_file(path)
-    except Exception:  # noqa: BLE001 - what cannot be read as an object is no overlay
+        keys = frozenset(_parse_file(path))
+    except Exception:  # noqa: BLE001 - what cannot be read as an object is neither
+        return None
+    if _WHOLE <= keys:
         return False
-    schema = Path(ext.__file__).parent / "schemas" / f"fluid-schema-{FROM}.json"
-    members = set(json.loads(schema.read_text(encoding="utf-8"))["properties"])
-    if not read or not set(read) <= members:
-        return False
-    whole = {"fluidVersion", "kind", "id", "exposes"} <= set(read)
-    return not (whole and path.stem.endswith((".fluid", ".contract")))
+    return True if keys and keys <= _members() | {"$ref"} else None
+
+
+def _kind(path: Path) -> Optional[bool]:
+    """:func:`_is_overlay` of the file as it is now."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return _is_overlay(path, (found.st_ino, found.st_mtime_ns, found.st_size))
+
+
+def _beside_it(contract: Path) -> List[Path]:
+    """Each other YAML or JSON file in the folder of ``contract``."""
+    from fluid_build.loader import _OVERLAY_SUFFIXES
+
+    if not contract.parent.is_dir():
+        return []
+    return [
+        file
+        for file in sorted(contract.parent.iterdir())
+        if file != contract and file.suffix.lower() in _OVERLAY_SUFFIXES and file.is_file()
+    ]
 
 
 def _environments(contract: Path) -> List[str]:
-    """Every environment that ``--env`` would find an overlay for beside ``contract``. A file
-    ``<env>.yaml`` beside it counts when it can be one (:func:`_is_overlay`)."""
-    from fluid_build.loader import _OVERLAY_SUFFIXES, available_overlay_envs
+    """Every environment that ``--env`` would find an overlay for beside ``contract``: each
+    ``overlays/<env>.yaml``, each ``<contract>.<env>.yaml``, with a dot in ``<env>`` too, and
+    each file ``<env>.yaml`` that can be one (:func:`_is_overlay`), such as not ``cards.yaml``,
+    a whole contract, beside ``loans.yaml``."""
+    from fluid_build.loader import _is_env_component, available_overlay_envs
 
     found = dict.fromkeys(available_overlay_envs(contract))
     prefix = f"{contract.stem}."
-    for file in sorted(contract.parent.iterdir()) if contract.parent.is_dir() else []:
-        if file == contract or file.suffix.lower() not in _OVERLAY_SUFFIXES:
-            continue
-        if not file.stem.startswith(prefix) and file.is_file() and _is_overlay(file):
+    for file in _beside_it(contract):
+        if file.stem.startswith(prefix):
+            found.setdefault(file.stem[len(prefix) :])
+        elif _kind(file):
             found.setdefault(file.stem)
-    return list(found)
+    return [name for name in found if _is_env_component(name)]
+
+
+def _left_alone(contract: Path) -> List[Path]:
+    """The whole contracts beside ``contract`` under a bare name: none of them is an overlay."""
+    prefix = f"{contract.stem}."
+    return [
+        file
+        for file in _beside_it(contract)
+        if not file.stem.startswith(prefix) and _kind(file) is False
+    ]
 
 
 def _declared(document: Any, version: str) -> List[str]:
@@ -638,7 +693,9 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
         for env, document in said.items()
         if env
     }
-    return Upgrade(contract, target, version, ordered, moves, expected, unchecked, in_force)
+    # One that an environment of the block names is read as its overlay all the same.
+    left = [file for file in _left_alone(contract) if file not in overlays]
+    return Upgrade(contract, target, version, ordered, moves, expected, unchecked, in_force, left)
 
 
 def _check_says_the_same(
@@ -750,6 +807,15 @@ def _shown_file(upgrade: Upgrade, path: Path) -> str:
     return os.path.relpath(path, upgrade.contract.parent)
 
 
+def _say_left(upgrade: Upgrade) -> None:
+    if upgrade.left:
+        names = ", ".join(_shown_file(upgrade, path) for path in upgrade.left)
+        _say(
+            f"Left alone, as each is a whole contract of its own: {names}. Upgrade each by a "
+            "call of its own."
+        )
+
+
 def _diff(upgrade: Upgrade) -> str:
     lines: List[str] = []
     for change in upgrade.changes:
@@ -824,6 +890,7 @@ def run(args: Any, logger: logging.Logger) -> int:
         if shown != diff:
             _say("What looks like a credential is masked in the lines above.")
         _say("Nothing was written. Run with --write to change the files.")
+        _say_left(upgrade)
         return 0
     try:
         upgrade.write()
@@ -833,5 +900,6 @@ def run(args: Any, logger: logging.Logger) -> int:
     _summary(upgrade)
     for change in upgrade.changes:
         _say(f"Written: {os.path.relpath(change.path)}")
+    _say_left(upgrade)
     logger.info("contract_upgrade_complete", extra={"files": len(upgrade.changes)})
     return 0
