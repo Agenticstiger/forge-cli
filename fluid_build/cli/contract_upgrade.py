@@ -140,9 +140,9 @@ class Upgrade:
     #: What could not be looked at.
     notes: List[str]
 
-    def write(self) -> None:
+    def write(self) -> List[Tuple[Path, BaseException]]:
         """Write every file, or none: see :func:`_replace_all`."""
-        _replace_all(self)
+        return _replace_all(self)
 
 
 def target_version() -> str:
@@ -765,6 +765,20 @@ def _check_version(found: Any, version: str) -> bool:
     raise UpgradeRefused(why_preview_replaced(found) or why_no_schema(str(found)[:64]))
 
 
+def _check_format(contract: Path, target: Path) -> None:
+    """Refuse a ``--out`` name of another format than the contract's."""
+    suffix = target.suffix.lower()
+    if suffix not in (".json", ".yaml", ".yml"):
+        return
+    is_json = _read(contract, ()).is_json
+    if is_json != (suffix == ".json"):
+        have, want = ("JSON", "YAML") if is_json else ("YAML", "JSON")
+        raise UpgradeRefused(
+            f"the contract is {have} and {_one(target.name)} names a {want} file; upgrade does "
+            f"not change the format. Give --out a name that ends in .{have.lower()}"
+        )
+
+
 def _check_newest(contract: Path, base: Any, version: str) -> None:
     """Refuse a contract on ``version`` already, which composes to ``base``, that does not pass
     what a contract that was upgraded passes."""
@@ -813,6 +827,8 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
             f"{target} already exists; upgrade writes over no other file. To change the "
             "contract itself, use --write"
         )
+    if out:
+        _check_format(contract, target)
 
     # Every environment, what it composes to now, and the files it reads.
     found = list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
@@ -879,7 +895,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     except Exception as exc:  # noqa: BLE001 - reported; nothing is written
         raise UpgradeRefused(f"the new contract would not compose: {exc}") from exc
     for env, wanted in expected.items():
-        _check_says_the_same(env, said[env], wanted, built[env], contract, origins.get(env))
+        _check_says_the_same(env, said[env], wanted, built[env], contract, target, origins.get(env))
     manager = FluidSchemaManager()
     for env, document in built.items():
         errors = _schema_errors(manager, document)
@@ -917,6 +933,7 @@ def _check_says_the_same(
     wanted: Any,
     got: Any,
     contract: Path,
+    target: Path,
     origins: Any,
 ) -> None:
     difference = first_difference(got, wanted)
@@ -927,9 +944,15 @@ def _check_says_the_same(
             difference = exc.path
     if difference is None:
         return
+    overlay = _overlay_of(contract, env) if env else None
+    if env and overlay and _overlay_of(target, env) != overlay:  # --out under another name
+        raise UpgradeRefused(
+            f"for env {_one(env)}, {_one(overlay)} belongs to the name {_one(contract.name)}: "
+            f"{_one(target.name)} would not have it, and --env {_one(env)} of the new file would "
+            "not say the same. Use --write to change the contract itself"
+        )
     found = origins.locate(difference) if origins is not None else None
     file = found[0] if found else contract
-    overlay = _overlay_of(contract, env) if env else None
     where = f"for env {env} ({overlay}) " if env else ""
     raise UpgradeRefused(
         f"{where}the new contract would not say the same as the old one: first difference at "
@@ -944,12 +967,26 @@ def _beside(path: Path, kind: str) -> Path:
     return path.with_name(f".{path.name[:80]}.{secrets.token_hex(6)}.{kind}")
 
 
-def _replace_all(upgrade: Upgrade) -> None:
+def _removed(places: List[Path]) -> List[Tuple[Path, BaseException]]:
+    """Remove the files that were written beside the others; those that are left, each with
+    what stopped it."""
+    left: List[Tuple[Path, BaseException]] = []
+    for place in places:
+        try:
+            place.unlink(missing_ok=True)
+        except (OSError, KeyboardInterrupt) as exc:
+            if os.path.lexists(place):
+                left.append((place, exc))
+    return left
+
+
+def _replace_all(upgrade: Upgrade) -> List[Tuple[Path, BaseException]]:
     """Write every file of ``upgrade``, or none.
 
     Each new text, and a copy of each old one, is written beside its file first, so a full
     disk stops it before anything changes. Then each file is renamed over, the contract last,
-    and the result is read back. An error or an interrupt renames the old texts back.
+    and the result is read back. An error or an interrupt renames the old texts back. After
+    that the upgrade is done, and the copies that cannot be removed are returned.
     """
     from fluid_build.util.own_files import write_bytes
 
@@ -992,10 +1029,10 @@ def _replace_all(upgrade: Upgrade) -> None:
                 if kept is not None:
                     made.remove(kept)  # the one copy of the old text stays
                 _say(f"Could not put back {change.path}, its old text is in {kept}: {exc}")
+        for place, why in _removed(made):
+            _say(f"Could not remove {_one(place)}: {why}")
         raise
-    finally:
-        for place in made:
-            place.unlink(missing_ok=True)
+    return _removed(made)
 
 
 def _read_back(upgrade: Upgrade) -> None:
@@ -1112,13 +1149,19 @@ def run(args: Any, logger: logging.Logger) -> int:
         _say_left(upgrade)
         return 0
     try:
-        upgrade.write()
-    except (OSError, ValueError, RefResolutionError) as exc:
+        copies = upgrade.write()
+    except (OSError, RuntimeError, ValueError, RefResolutionError) as exc:
         _say(f"Not upgraded: {exc}. The files are as they were.")
         return 1
     _summary(upgrade)
     for change in upgrade.changes:
         _say(f"Written: {os.path.relpath(change.path)}")
+    for place, why in copies:
+        reason = "interrupted" if isinstance(why, KeyboardInterrupt) else why
+        _say(
+            f"The upgrade is done. A copy of an old text could not be removed ({reason}), "
+            f"delete it: {_one(os.path.relpath(place))}"
+        )
     _say_left(upgrade)
     logger.info("contract_upgrade_complete", extra={"files": len(upgrade.changes)})
     return 0

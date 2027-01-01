@@ -1094,6 +1094,84 @@ class TestAContractOnTheNewestVersionAlready:
         assert "nothing to change" in capsys.readouterr().err
 
 
+class TestACopyThatCannotBeRemoved:
+    @pytest.mark.parametrize(
+        "error", [OSError(13, "Permission denied"), KeyboardInterrupt()], ids=["error", "interrupt"]
+    )
+    def test_the_upgrade_is_done_and_the_copy_is_named(
+        self,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        error: BaseException,
+    ) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT)
+        real = Path.unlink
+
+        def unlink(self: Path, missing_ok: bool = False) -> None:
+            if self.name.endswith(".old"):
+                raise error
+            real(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        monkeypatch.setattr(Path, "unlink", real)
+        err = capsys.readouterr().err
+        (copy,) = folder.glob(".c.fluid.yaml.*.old")
+        assert "The upgrade is done" in err and copy.name in err
+        assert "Not upgraded" not in err and path.read_text(encoding="utf-8") == EXPECTED
+
+
+class TestOut:
+    @pytest.mark.parametrize(
+        "name, out",
+        [("c.fluid.yaml", "new.json"), ("c.fluid.json", "new.yaml"), ("c.fluid.json", "new.yml")],
+    )
+    def test_another_format_is_refused(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], name: str, out: str
+    ) -> None:
+        json_too = name.endswith(".json")
+        _put(folder, name, json.dumps(yaml.safe_load(CONTRACT), indent=2) if json_too else CONTRACT)
+        before = _tree(folder)
+
+        assert _run(name, "--out", out) == 1
+
+        assert "does not change the format" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+    def test_an_overlay_of_the_old_name_is_named(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, "c.fluid.prod.yaml", "name: Loans in production\n")
+
+        assert _run("c.fluid.yaml", "--out", "new.fluid.yaml") == 1
+
+        err = capsys.readouterr().err
+        assert "c.fluid.prod.yaml belongs to the name c.fluid.yaml" in err
+        assert "new.fluid.yaml would not have it" in err and "--write" in err
+        assert "by hand" not in err
+
+    def test_an_error_that_is_no_value_error_is_not_unexpected(
+        self, folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from fluid_build.cli import contract_upgrade
+
+        def read_back(upgrade: Any) -> None:
+            raise RuntimeError("the new file cannot be read")
+
+        monkeypatch.setattr(contract_upgrade, "_read_back", read_back)
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--out", "new.fluid.yaml") == 1
+
+        assert "Not upgraded: the new file cannot be read" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only
