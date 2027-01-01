@@ -96,8 +96,23 @@ class TestWhatAnExtensionLetsAct:
         found = why_not_act(contract)
 
         assert found is not None and found[0] == "contract_required_extension_unknown"
-        assert "requiredExtensions 'com.example.costs', and" in found[1]
-        assert f"reads {RULES}." in found[1] and f"'{RULES}'" not in found[1]
+        assert (
+            "requiredExtensions 'com.example.costs', which this data-product-forge does not "
+            f"know. It knows the extensions {RULES} and FLUID 0.7.1, "
+        ) in found[1]
+        assert f"'{RULES}'" not in found[1]
+
+    def test_before_0_8_the_words_stay(self) -> None:
+        found = why_not_act({**old_product(), "requiredExtensions": [RULES]})
+
+        assert (
+            found is not None
+            and (
+                f"requiredExtensions '{RULES}', and this data-product-forge does not know any "
+                "required extension. It knows FLUID 0.7.1, "
+            )
+            in found[1]
+        )
 
     def test_the_form_for_the_engines_may_act_too(self) -> None:
         assert why_not_act(ext.for_engines(new_product())) is None

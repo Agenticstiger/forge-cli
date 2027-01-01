@@ -4,11 +4,10 @@
 """The parts of FLUID 0.7.7 that are tools, where a 0.8.0 contract still writes them.
 
 In 0.8.0 such a part belongs into an extension; this package reads those of
-:mod:`fluid_build._forge_extensions`. Most of the
-old places are refused by the 0.8.0 schema. A few stand in objects that take any member, so the
-schema accepts them and Forge would act on them. Both kinds are refused here, in the same words.
-Standard library only, as :mod:`fluid_build._schema_versions`, which asks this module for a
-contract of 0.8.0.
+:mod:`fluid_build._forge_extensions`. Most of the old places are refused by the 0.8.0 schema. A
+few stand in objects that take any member, so the schema accepts them and Forge would act on
+them. Both kinds are refused here, in the same words. Standard library only, as
+:mod:`fluid_build._schema_versions`, which asks this module for a contract of 0.8.0.
 """
 
 from __future__ import annotations

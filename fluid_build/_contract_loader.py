@@ -495,8 +495,8 @@ def load_contract_with_overlay(
     (:func:`contract_for_engines`). A command that only reads and reports passes
     ``acts=False`` and gets the contract as written; one that builds, publishes, serves, gives
     access, deletes or gives a verdict does not. ``names=False`` lets a contract through that
-    names something unknown, for a command that writes a document about it for somebody else (and leaves the content of its
-    extensions out, ``_extension_content.py``).
+    names something unknown, for a command that writes a document about it for somebody else
+    (and leaves the content of its extensions out, ``_extension_content.py``).
     """
     # Bundle (.tgz / .tar.gz) input — extract the resolved contract from
     # inside the archive instead of handing gzip bytes to the text loader.

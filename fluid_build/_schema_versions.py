@@ -178,9 +178,9 @@ def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
     A version this package bundles no schema for, and a ``requiredExtensions`` entry that is no
     extension of Forge (:mod:`fluid_build._forge_extensions`), mean a part of the contract would
     be ignored without anybody knowing what it says. Either form of a contract is judged as it
-    is written. A contract without a ``fluidVersion``, or of a line before 0.7, is left to the checks that have
-    always judged it. So do an earlier preview, and a tool part at its old place in a contract
-    of 0.8.0 (:mod:`fluid_build._tool_parts`).
+    is written. A contract without a ``fluidVersion``, or of a line before 0.7, is left to the
+    checks that have always judged it. So do an earlier preview, and a tool part at its old
+    place in a contract of 0.8.0 (:mod:`fluid_build._tool_parts`).
     """
     if not isinstance(contract, Mapping):
         return None
@@ -205,13 +205,20 @@ def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
     listed = [] if required is None else required if isinstance(required, list) else [required]
     unread = [name for name in listed if not (isinstance(name, str) and name in read_here)]
     if unread:
-        said = "and this data-product-forge does not know any required extension"
-        if read_here:  # it names those it does not read alone, and says which it reads
-            said = f"{said} among them. It reads {', '.join(sorted(read_here))}"
+        known = f"FLUID {', '.join(BUNDLED_VERSIONS)}."
+        if read_here:  # from 0.8 on: only those it does not know are named, beside those it does
+            said = (
+                "which this data-product-forge does not know. It knows the extensions "
+                f"{', '.join(sorted(read_here))} and {known}"
+            )
+        else:
+            said = (
+                "and this data-product-forge does not know any required extension. "
+                f"It knows {known}"
+            )
         return (
             "contract_required_extension_unknown",
-            f"The contract lists requiredExtensions {', '.join(map(_shown, unread[:5]))}, "
-            f"{said}. It knows FLUID {', '.join(BUNDLED_VERSIONS)}.",
+            f"The contract lists requiredExtensions {', '.join(map(_shown, unread[:5]))}, {said}",
         )
     from ._column_type_gate import why_not_act as why_type  # it asks this module too
     from ._tool_parts import refusal  # it asks this module for the version

@@ -134,7 +134,7 @@ class TestARequiredExtensionNobodyKnows:
         assert [(i["severity"], i["pointer"]) for i in found] == [
             ("error", "/requiredExtensions/0")
         ]
-        assert "does not know any required extension" in found[0]["message"]
+        assert "which this data-product-forge does not know." in found[0]["message"]
 
     def test_spec_only_goes_on(self, work: Path, capsys) -> None:
         write(self._document(PREVIEW))
