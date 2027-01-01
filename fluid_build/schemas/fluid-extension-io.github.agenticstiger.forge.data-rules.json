@@ -1,0 +1,1080 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.data-rules, edition 1",
+  "description": "Rules about valid data. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.data-rules": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.data-rules": {
+                "$ref": "#/$defs/ofOutput"
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.data-rules": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.data-rules": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.data-rules": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.data-rules": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.data-rules": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.data-rules": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.data-rules": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.data-rules": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "$defs": {
+    "columnValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "column",
+        "value"
+      ],
+      "description": "A column of the expose and a literal of its type.",
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        }
+      }
+    },
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.data-rules": {
+              "$ref": "#/$defs/ofColumn"
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "dqGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "summaries"
+      ],
+      "description": "The groups a condition reads (RFC-data-rules.md section 1.7). The member rows of a group are the rows of the expose whose by and orderBy columns are all non-NULL and equal in by; any other row is in no group and is not judged. Each summary is computed for every row over the rows of its group, and check reads it by its name as a column of the row.",
+      "properties": {
+        "by": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The columns that make the group: rows that agree on all of them are one group. Plain scalar columns of the expose."
+        },
+        "orderBy": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 6,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The columns that order the rows of a group, ascending (number, date and timestamp columns). A summary with rows before reads the rows that sort earlier. Rows tied on every orderBy column come in either order, so a verdict that depends on it needs enough columns to make the order total."
+        },
+        "summaries": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 8,
+          "propertyNames": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/dqSummary"
+          },
+          "description": "The values check reads besides the row's own columns, by name. A name is a letter, then at most 63 letters, digits or underscores, and is never a column of the expose."
+        }
+      }
+    },
+    "dqRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "severity"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "freshness",
+            "completeness",
+            "uniqueness",
+            "valid_values",
+            "accuracy",
+            "schema",
+            "anomaly_detection",
+            "drift_detection",
+            "condition"
+          ],
+          "description": "The kind of rule. condition, a FLUID SQL/1 predicate (check) that each covered row, or each row against the rows of its group, must satisfy, and a share of satisfying rows (threshold, operator) that must hold (RFC-data-rules.md section 1.7)."
+        },
+        "selector": {
+          "type": "string"
+        },
+        "threshold": {
+          "type": "number",
+          "description": "The bound the rule measures against. For a condition: the share of covered rows that satisfy check, from 0 to 1 (default 1.0: every covered row), read as an exact decimal from its text; the percentage of violating rows it allows (100 times 1 minus the threshold) has at most 15 significant digits."
+        },
+        "operator": {
+          "type": "string",
+          "enum": [
+            ">=",
+            ">",
+            "<=",
+            "<",
+            "==",
+            "!="
+          ]
+        },
+        "window": {
+          "$ref": "#/$defs/isoDuration"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "info",
+            "warn",
+            "error",
+            "critical"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "tags": {
+          "$ref": "#/$defs/tags",
+          "description": "DQ rule tags for categorization and automation."
+        },
+        "labels": {
+          "$ref": "#/$defs/labels",
+          "description": "DQ rule labels for metadata and routing."
+        },
+        "check": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "Only on type condition, and required there. A FLUID SQL/1 predicate over the row (and the summaries of group, by name): a covered row satisfies the rule when it is TRUE, and FALSE and NULL violate it."
+        },
+        "when": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "Only on type condition. A FLUID SQL/1 predicate over the row (no summary name): the rows the rule covers, every row of a group without it. A row on which a compared value is NULL is covered and violates the rule; write when to leave such rows out."
+        },
+        "group": {
+          "$ref": "#/$defs/dqGroup"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "condition"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "check"
+            ],
+            "properties": {
+              "id": {
+                "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+                "maxLength": 128,
+                "description": "A condition id is a letter, then at most 127 letters, digits and underscores: reports, dbt tests and ODCS rules are keyed by it."
+              },
+              "threshold": {
+                "minimum": 0,
+                "maximum": 1
+              },
+              "operator": {
+                "enum": [
+                  ">=",
+                  ">",
+                  "<=",
+                  "<",
+                  "=="
+                ]
+              }
+            },
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "selector"
+                  ]
+                },
+                "description": "A condition names its columns in check, when and group, so selector is not allowed on it."
+              },
+              {
+                "not": {
+                  "required": [
+                    "window"
+                  ]
+                },
+                "description": "A condition has no time window, so window is not allowed on it."
+              }
+            ]
+          },
+          "else": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "check"
+                  ]
+                },
+                "description": "check is a field of type condition only."
+              },
+              {
+                "not": {
+                  "required": [
+                    "when"
+                  ]
+                },
+                "description": "when is a field of type condition only."
+              },
+              {
+                "not": {
+                  "required": [
+                    "group"
+                  ]
+                },
+                "description": "group is a field of type condition only."
+              }
+            ]
+          }
+        }
+      ],
+      "examples": [
+        {
+          "id": "bookings_do_not_overlap",
+          "type": "condition",
+          "severity": "error",
+          "group": {
+            "by": [
+              "room_id"
+            ],
+            "orderBy": [
+              "booked_from",
+              "booked_to"
+            ],
+            "summaries": {
+              "earlier_end": {
+                "function": "max",
+                "column": "booked_to",
+                "rows": "before"
+              }
+            }
+          },
+          "check": "earlier_end IS NULL OR booked_from >= earlier_end"
+        },
+        {
+          "id": "at_most_one_current_approved_version",
+          "type": "condition",
+          "severity": "error",
+          "group": {
+            "by": [
+              "doc_key"
+            ],
+            "summaries": {
+              "approved_current": {
+                "function": "count",
+                "filter": "status = 'APPROVED' AND is_current"
+              }
+            }
+          },
+          "when": "status = 'APPROVED' AND is_current",
+          "check": "approved_current <= 1"
+        },
+        {
+          "id": "refund_within_booking",
+          "type": "condition",
+          "severity": "warn",
+          "check": "refunded_minutes <= booked_minutes AND (refund_class <> 'NONE' OR refunded_minutes = 0)",
+          "threshold": 0.995
+        }
+      ]
+    },
+    "dqSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "function"
+      ],
+      "description": "One value over the rows of a group: SQL's aggregate, with SQL's null rules, over the group rows for which filter is TRUE. count has scale 0, sum its column's number type, min and max their column's type; sum, min and max of no row are NULL.",
+      "properties": {
+        "function": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum",
+            "min",
+            "max"
+          ]
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The column summarized: none for count, a number of bounded scale for sum, a number, string, date or timestamp column for min and max."
+        },
+        "filter": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "A FLUID SQL/1 predicate over the group row (no summary name): only rows for which it is TRUE count. All rows count without it."
+        },
+        "rows": {
+          "type": "string",
+          "enum": [
+            "all",
+            "before"
+          ],
+          "default": "all",
+          "description": "all reads the whole group, the row itself included. before reads the rows that sort earlier in orderBy, the row excluded, and needs orderBy; rows tied with the row on every orderBy column come in either order, so each of them may or may not count as before: list enough orderBy columns to make the order total when the verdict depends on it."
+        }
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.data-rules": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "fluidSqlText": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A FLUID SQL/1 text (RFC-data-rules.md section 2): a closed SQL expression subset, with exact numbers and two-valued truth, at most 4,096 code points and 64 levels deep. DATE(ts) gives the calendar date of a timestamp without a time zone. fluid validate parses and type-checks it against the expose; SQL outside the subset can go in contract.quality[], which the simulator does not read."
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_]$|^[A-Za-z0-9_]$",
+      "description": "Unified identifier pattern: starts/ends with alphanumeric or underscore, allows dots and hyphens in middle. Both casing conventions accepted (snake_case / dotted lowercase / PascalCase / UPPER) so existing catalog ids round-trip unchanged."
+    },
+    "invariant": {
+      "type": "object",
+      "description": "A rule about valid data (RFC-data-rules.md section 1). Exactly one form: check, a predicate every covered row satisfies; derive with expr, the column's value from the row and the rows its links reach (a generated column in PostgreSQL's sense); derive with aggregate, the column's value as a summary over child rows; or dependency, equal from values meaning equal to values. when narrows the rows it covers. One mustBe* operator with unit bounds the violating rows, as ODCS writes it; without one the invariant holds only with no violating row (mustBe: 0). A covered row violates a check when the predicate is not TRUE, and a derive when the column IS DISTINCT FROM the value.",
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$",
+          "description": "Unique within the contract, across every expose and kind, and against dq.rules[].id and contract.quality[].rule: reports, tests, ODCS rules and FLUX's seed streams are keyed by it."
+        },
+        "description": {
+          "type": "string"
+        },
+        "check": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "A FLUID SQL/1 predicate over the row."
+        },
+        "derive": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The column this invariant determines, with exactly one of expr and aggregate. Several derives of one column, each with its own when, cover a row in declaration order, as SQL's CASE WHEN does."
+        },
+        "expr": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "With derive: the column's value, a FLUID SQL/1 expression of the column's type whose static scale fits the column's (wrap a product or a quotient in ROUND(x, s))."
+        },
+        "aggregate": {
+          "$ref": "#/$defs/invariantAggregate"
+        },
+        "dependency": {
+          "$ref": "#/$defs/invariantDependency"
+        },
+        "when": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "A FLUID SQL/1 predicate: the rows the invariant covers (every row without it). A row on which a compared value is NULL is covered and usually violates the invariant; write when to leave such rows out. Not on a dependency in v1."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warning",
+            "info"
+          ],
+          "default": "error",
+          "description": "How a consumer reports a violation, in contract.quality[]'s words."
+        },
+        "mustBe": {
+          "$ref": "#/$defs/violationBound",
+          "description": "Exactly this many violating rows."
+        },
+        "mustBeLessThan": {
+          "$ref": "#/$defs/violationBound",
+          "description": "Fewer violating rows than this."
+        },
+        "mustBeLessOrEqualTo": {
+          "$ref": "#/$defs/violationBound",
+          "description": "At most this many violating rows."
+        },
+        "mustBeGreaterThan": {
+          "$ref": "#/$defs/violationBound",
+          "description": "More violating rows than this."
+        },
+        "mustBeGreaterOrEqualTo": {
+          "$ref": "#/$defs/violationBound",
+          "description": "At least this many violating rows."
+        },
+        "mustBeBetween": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/violationBound"
+          },
+          "description": "From lo to hi violating rows, both included, with lo below hi."
+        },
+        "unit": {
+          "type": "string",
+          "enum": [
+            "rows",
+            "percent"
+          ],
+          "default": "rows",
+          "description": "rows counts violating rows; percent is violating rows times 100 divided by covered rows, and 0 when no row is covered."
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "check"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "derive"
+                ]
+              },
+              {
+                "required": [
+                  "expr"
+                ]
+              },
+              {
+                "required": [
+                  "aggregate"
+                ]
+              },
+              {
+                "required": [
+                  "dependency"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "derive",
+            "expr"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "check"
+                ]
+              },
+              {
+                "required": [
+                  "aggregate"
+                ]
+              },
+              {
+                "required": [
+                  "dependency"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "derive",
+            "aggregate"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "check"
+                ]
+              },
+              {
+                "required": [
+                  "expr"
+                ]
+              },
+              {
+                "required": [
+                  "dependency"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "required": [
+            "dependency"
+          ],
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "check"
+                ]
+              },
+              {
+                "required": [
+                  "derive"
+                ]
+              },
+              {
+                "required": [
+                  "expr"
+                ]
+              },
+              {
+                "required": [
+                  "aggregate"
+                ]
+              },
+              {
+                "required": [
+                  "when"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "examples": [
+        {
+          "id": "gross_from_net",
+          "derive": "gross",
+          "expr": "ROUND(net * (1 + tax_rate), 2)"
+        },
+        {
+          "id": "due_after_issue",
+          "check": "issue_date <= due_date",
+          "mustBeLessOrEqualTo": 0.5,
+          "unit": "percent"
+        },
+        {
+          "id": "billed_base_fee_from_lines",
+          "derive": "billed_base_fee",
+          "aggregate": {
+            "function": "sum",
+            "column": "amount",
+            "from": "invoice_lines",
+            "via": "invoice",
+            "filter": "kind = 'base_fee'",
+            "ifNone": 0
+          }
+        },
+        {
+          "id": "group_name_by_id",
+          "dependency": {
+            "from": [
+              "group_id"
+            ],
+            "to": [
+              "group_name"
+            ],
+            "bothWays": true
+          }
+        }
+      ]
+    },
+    "invariantAggregate": {
+      "type": "object",
+      "description": "A summary over child rows (RFC-data-rules.md section 1.2): SQL's aggregate, with SQL's null rules and its FILTER clause, declared on the parent expose. count has scale 0, sum its column's scale, min and max their column's type.",
+      "additionalProperties": false,
+      "required": [
+        "function",
+        "from",
+        "via"
+      ],
+      "properties": {
+        "function": {
+          "type": "string",
+          "enum": [
+            "count",
+            "sum",
+            "min",
+            "max"
+          ]
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The child column summarized: none for count, a number of bounded scale for sum, any orderable type for min and max."
+        },
+        "from": {
+          "$ref": "#/$defs/identifier",
+          "description": "The child expose, an exposeId of this contract."
+        },
+        "via": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A relationship the child declares (its semantics.relationships[].name) whose to is this expose."
+        },
+        "filter": {
+          "$ref": "#/$defs/fluidSqlText",
+          "description": "A FLUID SQL/1 predicate over the child row: only children for which it is TRUE count, as in SUM(x) FILTER (WHERE ...)."
+        },
+        "ifNone": {
+          "type": [
+            "string",
+            "number"
+          ],
+          "description": "A literal of the summary's type that replaces a NULL summary, as COALESCE would: when no child counts, or every counted child's column is NULL. A date is written 'YYYY-MM-DD', quoted. Without it, sum, min and max of nothing are NULL and count is 0."
+        }
+      }
+    },
+    "invariantDependency": {
+      "type": "object",
+      "description": "A functional dependency (RFC-data-rules.md section 1.2): equal values in from mean equal values in to. A row with a NULL from column is not covered; a NULL to value is a value. A key's violating rows are its covered rows minus those that carry its most common to values (the g3 measure). bothWays adds the reverse dependency, counted on its own, and takes one column a side.",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "to": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "bothWays": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "isoDuration": {
+      "type": "string",
+      "pattern": "^P(?!$)(\\d+Y)?(\\d+M)?(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+      "description": "ISO-8601 duration (e.g., P1D, PT15M, P2Y6M)."
+    },
+    "labels": {
+      "type": "object",
+      "description": "Key-value labels for structured metadata and automation. Consistent pattern used throughout FLUID objects.",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Label values are always strings for consistency and tooling compatibility."
+      },
+      "examples": [
+        {
+          "team": "customer-analytics",
+          "criticality": "high",
+          "cost-center": "engineering",
+          "retention": "7-years",
+          "region": "us-central1",
+          "business-name": "Customer Profiles",
+          "data-category": "analytical"
+        }
+      ]
+    },
+    "ofColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Rules about valid data. At the column.",
+      "properties": {
+        "identifierFormat": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The identifier formats of this string column (RFC-data-rules.md section 3), a list of alternatives. A value has the format when it is one of an alternative's prefixes followed by a string its mask matches. Alternatives must not overlap, a foreign-key column repeats its target column's format or declares none, and placeholders are exempt. Consumers match one anchored regex compiled from it; uniqueness comes from the column's key, not from the format.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mask"
+            ],
+            "properties": {
+              "prefixes": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[ -~]*$"
+                },
+                "description": "Literal prefixes, printable ASCII. One empty prefix when left out."
+              },
+              "mask": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "COBOL PICTURE style: 9 is a digit, A an upper-case ASCII letter, X an upper-case ASCII letter or a digit; a backslash makes the next character literal (\\A), and every other printable ASCII character stands for itself. At least one symbol; no repeat counts (write 99999, not 9(5))."
+              }
+            }
+          },
+          "examples": [
+            [
+              {
+                "prefixes": [
+                  "MSC",
+                  "TWR"
+                ],
+                "mask": "99999"
+              },
+              {
+                "prefixes": [
+                  "LEGACY-"
+                ],
+                "mask": "A9-99AA"
+              }
+            ]
+          ]
+        },
+        "sharedAttribute": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+          "description": "The attribute this column carries with every other column of the contract that names the same one (RFC-data-rules.md section 5). The owner is the member that every other member reaches through relationships, following to, on exactly one path; on every row whose path reaches an owner row, a member IS NOT DISTINCT FROM the owner. Never inferred from column names, and not semanticType, which stays a kind of value such as email."
+        }
+      }
+    },
+    "ofOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Rules about valid data. At the output.",
+      "properties": {
+        "invariants": {
+          "type": "array",
+          "description": "Rules about valid data (RFC-data-rules.md): checks, derived columns, summaries over child rows and functional dependencies, written in FLUID SQL/1, each with a band of violating rows. dbt, ODCS and FLUX consumers read them alike. contract.quality[] keeps free SQL in the warehouse's dialect, which FLUX never reads.",
+          "items": {
+            "$ref": "#/$defs/invariant"
+          }
+        },
+        "conditions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/dqRule"
+              },
+              {
+                "required": [
+                  "type"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "condition"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "conditionPositions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Where each entry stood in its list in 0.7.7. Without it, the entries stood at the end."
+        },
+        "lifecycle": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "description": "How the versions of this natural entity begin and end. Only on the natural entity of a model that declares a validity window.",
+            "properties": {
+              "activation": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A column of the expose, of the window's type, that holds the same value on every version of an entity: the start of its first version."
+              },
+              "endMarker": {
+                "$ref": "#/$defs/columnValue",
+                "description": "The entity ends with a final version that holds value in column; that version's start is the entity's end, and no earlier version holds the value (dbt's hard_deletes: new_record)."
+              },
+              "currentFlag": {
+                "$ref": "#/$defs/columnValue",
+                "description": "The column holds value on exactly one version of each entity: its last one (a current-row indicator)."
+              },
+              "transitions": {
+                "type": "array",
+                "minItems": 1,
+                "description": "The moves a tracked categorical column may make from one version of an entity to the next, as allowed (from, to) pairs. A column named here moves only along a listed pair between consecutive versions, and staying at its value is always allowed. Every level named is a value of the column's enum, and each move is listed once.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "column",
+                    "from",
+                    "to"
+                  ],
+                  "properties": {
+                    "column": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "A column of the expose that declares an enum."
+                    },
+                    "from": {
+                      "type": "string",
+                      "description": "A value of the column's enum: the level it holds on a version."
+                    },
+                    "to": {
+                      "type": "string",
+                      "description": "A value of the column's enum: the level it may hold on the next version."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "minChildren": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "The least number of rows of the declaring expose (the many side) that each row of the target expose has. 0 (the default) allows a target row with none, 1 says every target row has at least one (every parent has a child). Against a target with a validity window the count is over the declaring rows linked to the entity. A one_to_one relationship takes at most 1."
+          }
+        }
+      },
+      "dependentRequired": {
+        "conditionPositions": [
+          "conditions"
+        ]
+      }
+    },
+    "tags": {
+      "type": "array",
+      "description": "Simple string tags for categorization, discovery, and automation. Consistent pattern used throughout FLUID objects.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$",
+        "description": "Tag format: lowercase alphanumeric with hyphens, e.g., 'customer-data', 'pii', 'real-time'"
+      },
+      "uniqueItems": true
+    },
+    "violationBound": {
+      "type": "number",
+      "minimum": 0,
+      "description": "A number of rows, or a percentage (unit), read as an exact decimal from its text: at most 15 significant digits, so the text survives a round trip through a double."
+    }
+  }
+}

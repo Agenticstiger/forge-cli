@@ -448,6 +448,14 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "schema-evolution",
     ),
+    "contract_extension_not_read": (
+        [
+            "Write the part the message names as the extension's schema says: its place is the "
+            + "JSON Pointer in the message",
+            "Write each part once, in the extension, not at its place of FLUID 0.7.7 as well",
+        ],
+        "schema-evolution",
+    ),
     "contract_required_extension_unknown": (
         [
             "Upgrade data-product-forge to a version that knows the extension",
@@ -2809,6 +2817,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_version_unknown": "fluidVersion: {FLUID_VERSION}\n",
     "contract_preview_replaced": "fluidVersion: {FLUID_VERSION}\n",
     "contract_tool_part_not_read": "fluid validate contract.fluid.yaml --offline",
+    "contract_extension_not_read": "fluid validate contract.fluid.yaml --offline",
     "contract_inconsistent": "fluid validate contract.fluid.yaml --spec-only",
     "contract_advice": _VERBOSE,
     "contract_location_field_not_read": "fluid validate contract.fluid.yaml --offline",

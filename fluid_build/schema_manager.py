@@ -31,11 +31,20 @@ from typing import (
     Sequence,
     Tuple,
     Union,
+    cast,
 )
 
 import yaml
 
-from . import _schema_versions, _spec_results, _tool_parts
+from . import _schema_versions, _spec_results, _tool_parts, _written_places
+from ._forge_extensions import (
+    NO_PLACE,
+    ExtensionNotRead,
+    as_written,
+    for_engines,
+    refuse_mark,
+    used,
+)
 from ._linear_patterns import linear_equivalent
 from ._schema_versions import SCHEMA_FILE_PATTERN
 from ._validation_issues import json_pointer, message_pointer
@@ -1029,6 +1038,50 @@ def _monitored_window(engine: Any, expose: Any, rule: Any) -> bool:
         return False
 
 
+def _written_form(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """``contract``, in either form, as it is written."""
+    if not _schema_versions.from_08_on(contract.get("fluidVersion")):
+        return contract
+    return cast(Dict[str, Any], as_written(contract))
+
+
+def _check_forge_extensions(
+    contract: Dict[str, Any],
+    result: ValidationResult,
+    locate: Optional[Callable[..., Optional[str]]] = None,
+) -> Tuple[Dict[str, Any], bool]:
+    """Forge's extensions of ``contract``, a written one: an error for each thing their
+    schemas refuse, at its JSON Pointer, and else for what cannot be read. Gives the form
+    for the engines (``contract`` itself when it cannot be read) and whether there was no
+    error."""
+    if not _schema_versions.from_08_on(contract.get("fluidVersion")):
+        return contract, True
+    found = []
+    for name in sorted(used(contract)):
+        path = Path(__file__).parent / "schemas" / f"fluid-extension-{name}.json"
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        errors = schema_validator(schema).iter_errors(contract)
+        found.extend(sorted(errors, key=lambda e: [str(step) for step in e.absolute_path]))
+    for error in found:
+        at = schema_error_pointer(error)
+        where = _locate_error(error, locate) if locate is not None else None
+        # ``not: {}`` is how the schema says that the extension does not belong there.
+        elsewhere = error.validator == "not" and error.validator_value == {}
+        said = NO_PLACE if elsewhere else format_schema_error(error)
+        result.add_error(
+            f"{where} ({at}): {said}" if where else f"{at}: {said}",
+            event=schema_error_event(error),
+            pointer=at,
+        )
+    try:
+        refuse_mark(contract)
+        return for_engines(contract), not found
+    except ExtensionNotRead as exc:
+        if not found:  # else the schema has said it
+            result.add_error(str(exc), event="contract_extension_not_read", pointer=exc.pointer)
+        return contract, False
+
+
 class FluidSchemaManager:
     """
     Enhanced FLUID Schema Manager with dynamic fetching, caching, and validation.
@@ -1328,10 +1381,16 @@ class FluidSchemaManager:
         # Perform validation
         try:
             if JSONSCHEMA_AVAILABLE and "$schema" in schema:
-                # Use JSON Schema validation
-                schema_valid = self._validate_with_jsonschema(contract, schema, result, locate)
+                # Use JSON Schema validation, of the contract as written
+                schema_valid = self._validate_with_jsonschema(
+                    _written_form(contract), schema, result, locate
+                )
                 is_valid = self.check_whole_contract(
-                    contract, result, schema_valid=schema_valid, served_only=served_only
+                    contract,
+                    result,
+                    schema_valid=schema_valid,
+                    served_only=served_only,
+                    locate=locate,
                 )
                 is_valid = is_valid and schema_valid
             else:
@@ -1366,11 +1425,13 @@ class FluidSchemaManager:
         *,
         schema_valid: bool,
         served_only: bool = False,
+        locate: Optional[Callable[..., Optional[str]]] = None,
     ) -> bool:
         """The checks of a whole contract that JSON Schema cannot express, added to ``result``:
-        managed streaming (only when ``schema_valid``: it reads shapes the schema has checked),
-        repeated build and expose ids, builds that share a Kafka Connect connector, an expose's ``producer`` marker, and quality rules that cannot
-        run. ``False`` when one of them found an error.
+        the extensions of Forge (:func:`_check_forge_extensions`), managed streaming (only when
+        ``schema_valid``: it reads shapes the schema has checked), repeated build and expose ids,
+        builds that share a Kafka Connect connector, an expose's ``producer`` marker, and quality
+        rules that cannot run. ``False`` when one of them found an error.
 
         The one list of these checks for both reports of ``fluid validate``: a contract file's
         (:meth:`validate_contract`) and a bundle's (``cli/validate.py``, which pipeline stage 2
@@ -1383,11 +1444,16 @@ class FluidSchemaManager:
         try:
             if served_only:
                 return self._validate_unique_expose_ids(contract, result)
+            contract = _written_form(contract)
             # The contract stops here: nothing below may act on what it asks for.
             if self._refuse_earlier_preview_or_tool_parts(contract, result):
                 return False
             # What is left of them has no meaning in 0.8.0: the checks below judge the rest.
             contract = _tool_parts.without_tool_parts(contract)
+            # From here on the checks read the form for the engines; their findings name the
+            # places of the written one.
+            contract, read = _check_forge_extensions(contract, result, locate)
+            since = _written_places.so_far(result)
             valid = self._validate_managed_streaming(contract, result) if schema_valid else True
             # From 0.8 on, FLUID has five rules of consistency, the two id rules among them.
             if schema_valid and _spec_results.has_rules(contract):
@@ -1408,6 +1474,8 @@ class FluidSchemaManager:
             valid = self._validate_image_signatures(contract, result) and valid
             self._warn_unexecuted_dq_rules(contract, result)
             self._warn_unenforced_topic_grants(contract, result)
+            _written_places.as_the_author_wrote(result, contract, since)
+            valid = valid and read
         except Exception as e:
             result.add_error(
                 f"Validation failed with error: {str(e)}", event="validation_error", pointer=""

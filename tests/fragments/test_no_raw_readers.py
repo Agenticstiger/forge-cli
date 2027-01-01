@@ -393,6 +393,11 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
     ),
     **_register(
         NOT_A_CONTRACT,
+        "the JSON Schema of an extension of Forge, a file of the package itself",
+        *_site("schema_manager.py", "_check_forge_extensions"),
+    ),
+    **_register(
+        NOT_A_CONTRACT,
         "a plan.json (its contract was composed when it was planned) or a tofu state file",
         *_site("cli/_apply_cc_report.py", "_base_contract_facts"),
         *_site(

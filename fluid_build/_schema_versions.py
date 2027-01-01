@@ -175,15 +175,21 @@ def why_no_schema(version: object) -> str:
 def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
     """Why no command may act on ``contract``: ``(the error's event, the reason)``, or ``None``.
 
-    A version this package bundles no schema for, and any ``requiredExtensions`` entry, mean a
-    part of the contract would be ignored without anybody knowing what it says. A contract
-    without a ``fluidVersion``, or of a line before 0.7, is left to the checks that have
+    A version this package bundles no schema for, and a ``requiredExtensions`` entry that is no
+    extension of Forge (:mod:`fluid_build._forge_extensions`), mean a part of the contract would
+    be ignored without anybody knowing what it says. Either form of a contract is judged as it
+    is written. A contract without a ``fluidVersion``, or of a line before 0.7, is left to the checks that have
     always judged it. So do an earlier preview, and a tool part at its old place in a contract
     of 0.8.0 (:mod:`fluid_build._tool_parts`).
     """
     if not isinstance(contract, Mapping):
         return None
     version = contract.get("fluidVersion")
+    read_here: FrozenSet[str] = frozenset()
+    if from_08_on(version):
+        from ._forge_extensions import as_written, names  # it asks this module for the version
+
+        contract, read_here = as_written(contract), names()
     key = order_key(version)
     before_07 = of_a_removed_line(version) or (key is not None and key[:2] < (0, 7))
     replaced = why_preview_replaced(version)
@@ -196,13 +202,16 @@ def why_not_act(contract: object) -> Optional[Tuple[str, str]]:
             f"does not know. It knows {', '.join(BUNDLED_VERSIONS)}.",
         )
     required = contract.get("requiredExtensions")
-    if required not in (None, []):
-        names = required if isinstance(required, list) else [required]
+    listed = [] if required is None else required if isinstance(required, list) else [required]
+    unread = [name for name in listed if not (isinstance(name, str) and name in read_here)]
+    if unread:
+        said = "and this data-product-forge does not know any required extension"
+        if read_here:  # it names those it does not read alone, and says which it reads
+            said = f"{said} among them. It reads {', '.join(sorted(read_here))}"
         return (
             "contract_required_extension_unknown",
-            f"The contract lists requiredExtensions {', '.join(map(_shown, names[:5]))}, and "
-            "this data-product-forge does not know any required extension. It knows FLUID "
-            f"{', '.join(BUNDLED_VERSIONS)}.",
+            f"The contract lists requiredExtensions {', '.join(map(_shown, unread[:5]))}, "
+            f"{said}. It knows FLUID {', '.join(BUNDLED_VERSIONS)}.",
         )
     from ._column_type_gate import why_not_act as why_type  # it asks this module too
     from ._tool_parts import refusal  # it asks this module for the version

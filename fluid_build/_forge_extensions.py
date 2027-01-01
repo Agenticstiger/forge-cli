@@ -44,6 +44,9 @@ from ._schema_versions import at_least
 #: The first version whose contracts keep these parts in extensions.
 SINCE = "0.8.0-preview"
 
+#: The extension of the rules about valid data.
+DATA_RULES = "io.github.agenticstiger.forge.data-rules"
+
 #: Beside the content of an extension in the form for the engines: how to take it out again. The
 #: schemas of the extensions refuse a member of this name, so no author can write one.
 READ_MARK = "x-forge-read"
@@ -53,7 +56,7 @@ _TABLE = Path(__file__).parent / "schemas" / "forge-extensions.json"
 Steps = Tuple[Any, ...]
 
 _TWICE = "the contract has one at the old place too, {}."
-_NO_PLACE = "this extension has no meaning at this place."
+NO_PLACE = "this extension has no meaning at this place."
 _TOO_DEEP = "the contract is nested too deeply to be read"
 
 #: What :func:`_get` finds where nothing stands, a ``null`` being something.
@@ -538,7 +541,7 @@ def for_engines(contract: Any) -> Any:
     chosen = {key: value for key, value in read.items() if key != "environments"}
     for path, content in _ours(chosen):  # one that nothing read is never passed over
         if not _marked(content):
-            raise ExtensionNotRead(written_path(read, path), _NO_PLACE)
+            raise ExtensionNotRead(written_path(read, path), NO_PLACE)
     return read
 
 
@@ -551,7 +554,7 @@ def _read(kind: str, node: Any, path: Steps) -> Any:
         content, here = extensions[name], (*path, "extensions", name)
         parts = _table()[name].get(kind)
         if parts is None:
-            raise ExtensionNotRead(here, _NO_PLACE)
+            raise ExtensionNotRead(here, NO_PLACE)
         if not isinstance(content, Mapping):
             raise ExtensionNotRead(here, "an extension is an object.")
         if READ_MARK in content:
@@ -651,6 +654,34 @@ def written_path(contract: Any, path: Steps) -> Steps:
         except (KeyError, IndexError, TypeError):
             break
     return path
+
+
+def used(contract: Any) -> FrozenSet[str]:
+    """The extensions of Forge that stand anywhere in ``contract``."""
+    return frozenset(path[-1] for path, _content in _ours(contract))
+
+
+def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]]:
+    """``(the extension, the place in it)`` of what stands at ``path`` of ``contract``, a
+    place of 0.7.7, when this version of Forge reads it from that extension; else ``None``."""
+    path = tuple(path)
+    for end in range(len(path) - 1, 1, -1):  # the object that takes the extension
+        kind = None
+        if path[0] == "exposes" and end == 2:
+            kind = "exposes/*"
+        elif path[0] == "exposes" and end > 4 and path[2:4] == ("contract", "schema"):
+            kind = "column"
+        if kind is None:
+            continue
+        node = contract
+        for step in path[:end]:
+            node = node[step]
+        for name, kinds in _table().items():
+            for part in kinds.get(kind, []):
+                found = part.written(node, path[end:])
+                if found is not None and found[0] is not _ABOVE and None not in found:
+                    return name, (*path[:end], "extensions", name, *found)
+    return None
 
 
 # ── from 0.7.7 into the extensions ────────────────────────────────────────────
