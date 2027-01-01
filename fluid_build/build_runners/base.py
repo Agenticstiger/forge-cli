@@ -108,9 +108,9 @@ def _report_externally_run_build(
     A build that opts in with ``parameters.flink``, in a ``contract`` whose
     schema has the managed lane, is reported as deployed by ``fluid apply``.
     """
-    from fluid_build.streaming.compiler import managed_config, managed_lane_enabled
+    from fluid_build.streaming.compiler import lane_config
 
-    cfg = managed_config(build) if managed_lane_enabled(contract) else None
+    cfg = lane_config(contract, build)
     if cfg is not None:
         where = (
             "through a Flink SQL Gateway"

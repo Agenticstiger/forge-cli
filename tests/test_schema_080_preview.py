@@ -495,7 +495,7 @@ def test_a_topic_without_settings_is_not_asked_for_what_the_version_lacks(versio
     (refused,) = contract_refusals(contract)
     said = f"{refused} {refused.remediation}"
     if version == PREVIEW:
-        assert "keep the contract on fluidVersion 0.7.7" in said
+        assert f"binding.extensions.{KAFKA}.topic" in said
         assert "Declare binding.properties.topic" not in said
     else:
         assert "Declare binding.properties.topic" in said

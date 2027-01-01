@@ -35,6 +35,7 @@ import re
 import socket
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from ..._forge_extensions import KAFKA
 from ..._schema_versions import at_least
 from ..._tool_parts import SINCE
 from ...policy._common import mapping_at
@@ -194,12 +195,11 @@ def contract_refusals(contract: Mapping[str, Any]) -> List[UnsupportedBindingErr
             found.append(
                 _refusal(
                     "topic-block-missing",
-                    f"{spec.where}.binding.properties.topic: fluid apply creates no Kafka topic "
-                    f"for fluidVersion {str(contract.get('fluidVersion'))[:64]}, because the "
-                    "settings of a topic come back as an extension of Forge, which this "
-                    "version does not read yet.",
-                    f"To have fluid apply create topic {spec.name!r}, keep the contract on "
-                    "fluidVersion 0.7.7 and declare the settings there.",
+                    f"{spec.where}.binding.extensions.{KAFKA}.topic: fluid apply creates no "
+                    f"Kafka topic without its settings, and this contract of fluidVersion "
+                    f"{str(contract.get('fluidVersion'))[:64]} declares none.",
+                    f"To have fluid apply create topic {spec.name!r}, declare its settings "
+                    "there, partitions at least.",
                 )
             )
         elif spec.block is None:

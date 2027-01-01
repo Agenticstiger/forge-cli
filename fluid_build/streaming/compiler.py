@@ -19,8 +19,7 @@ from urllib.parse import urlsplit
 
 import jsonschema
 
-from fluid_build._schema_versions import older_than
-from fluid_build._tool_parts import SINCE as TOOL_PARTS_LEFT
+from fluid_build._schema_versions import from_08_on
 from fluid_build.providers._iceberg_catalog import (
     catalog_kind_info,
     resolve_iceberg_catalog,
@@ -240,6 +239,25 @@ def client_region(cfg: Mapping[str, Any], binding_region: Any = None) -> Any:
     return own or binding_region
 
 
+def lane_config(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """``parameters.flink`` of a build that opts in to the managed lane of ``contract``, which has
+    the form for the engines; ``None`` for any other build.
+
+    Before 0.8.0 the block itself opts in (:func:`managed_config`). From 0.8.0 ``parameters`` takes
+    any setting of any tool, and only ``flinkManagement`` of Forge's streams extension does:
+    :func:`fluid_build._forge_extensions.for_engines` puts it at ``parameters.flink.management``,
+    which the contract itself may not write."""
+    if not managed_lane_enabled(contract):
+        return None
+    if from_08_on(contract.get("fluidVersion")):
+        props = build.get("properties")
+        parameters = props.get("parameters") if isinstance(props, Mapping) else None
+        flink = parameters.get("flink") if isinstance(parameters, Mapping) else None
+        if not isinstance(flink, Mapping) or "management" not in flink:
+            return None
+    return managed_config(build)
+
+
 def managed_lane_enabled(contract: Mapping[str, Any]) -> bool:
     """Whether the contract declares a bundled schema that has the managed lane.
 
@@ -254,9 +272,8 @@ def managed_lane_enabled(contract: Mapping[str, Any]) -> bool:
     version = contract.get("fluidVersion")
     if not isinstance(version, str) or version not in FluidSchemaManager.BUNDLED_VERSIONS:
         return False
-    # 0.8.0 has no managed lane: it is a tool part (:mod:`fluid_build._tool_parts`).
-    since = SchemaVersion.parse(_MANAGED_SINCE)
-    return since <= SchemaVersion.parse(version) and older_than(version, TOOL_PARTS_LEFT)
+    # From 0.8.0 the parts of the lane reach it through Forge's streams extension.
+    return SchemaVersion.parse(_MANAGED_SINCE) <= SchemaVersion.parse(version)
 
 
 def managed_builds(contract: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -265,7 +282,7 @@ def managed_builds(contract: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [
         build
         for build in contract.get("builds") or []
-        if isinstance(build, Mapping) and managed_config(build) is not None
+        if isinstance(build, Mapping) and lane_config(contract, build) is not None
     ]
 
 
