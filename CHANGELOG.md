@@ -10,6 +10,194 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.59.0] - 2027-01-01
+
+### Changed
+
+- **Breaking: `fluid import airbyte`, `singer` and `meltano` write a password as `secretRef`, and
+  the contract does not validate until you allow the secret.** An import now declares FLUID
+  0.7.7, which holds no password in the contract: it writes `secretRef: env://PASSWORD` where it
+  wrote `password: '{{ env.PASSWORD }}'`. For a host other than this machine, `fluid validate`
+  then fails until the operator allows that secret to be sent to that host. A script that runs an
+  import and then `fluid validate` or `fluid apply` now stops: set
+  `FLUID_ACQUISITION_SECRET_REF_ALLOWLIST` to the line the import prints.
+- `fluid import` over a contract that is there keeps the FLUID version that contract names; in a
+  new contract, `airflow` and `pyspark` now record a DAG id and a task id as Airflow spells them.
+- **FLUID 0.7.7 is the default version.** It is no longer a preview. `fluid init`, `fluid forge`,
+  the templates and blueprints, `fluid market --instantiate`, `fluid product-new`, `fluid demo`
+  and `fluid import` now write `fluidVersion: 0.7.7`, and `fluid version` shows it as the default.
+  The example in the errors of `fluid validate --format json` and the contract reference of the
+  bundled authoring skill name it too.
+- **A new contract whose quality gates name no `onError` now lets the run go on.** From 0.7.7 on
+  such a DuckDB build writes the record that fails a gate of severity `error` to the dead-letter
+  file and ends with exit code 0. In a contract of 0.7.6 the same build ends with exit code 1.
+  Set `onError` to have the same result in every version.
+- `fluid odcs import` of a contract that records no FLUID version declares 0.7.7, and writes the
+  source's version as the contract's own `version` too.
+
+### Fixed
+
+- **A file source that names no `reader.format` is read by the ending of its file name.** A
+  DuckDB or dlt build read such a file as a CSV, so a JSON file landed no usable row and
+  `fluid apply` and `fluid verify` still ended with success. `.json`, `.ndjson` and `.jsonl` are
+  now read as JSON, `.parquet` and `.pq` as Parquet, and `.csv`, `.tsv` and `.txt` as CSV. A
+  `.gz`, `.zst` or `.bz2` after the ending is skipped, case does not matter, and the query of an
+  http(s) address does not count. Each stream is decided on its own. With
+  `source.connection.uri`, the ending of that address decides. `reader.format`, where the
+  contract names it, wins.
+- **A dlt build reads a JSON list as rows.** A file that is JSON, by the ending `.json` or by
+  `reader: {format: json}`, and begins with `[` landed as one row with the items in a child
+  table, or stopped the build where the list went over several lines. One object stays one row,
+  also over several lines.
+- **The run record of a dlt build of a file source says how many rows it loaded.** It said 0.
+- **A name that does not say the format is warned of.** A file with no ending, or with an
+  unknown one such as `.dat`, is read as a CSV as before.
+- **`source.connection.format` on a file source is no longer passed over without a word.** The
+  build warns that the format belongs in `source.reader.format`. Where the file name ends in a
+  format that is read, the name still decides.
+- **A file of which no row landed is warned of,** where the file is not empty. The build still
+  succeeds. A DuckDB build says it on a full_refresh and on an incremental run that has no
+  earlier position, not where the rows were rejected. A dlt build says it on a full_refresh.
+- **`fluid test` and `fluid contract-validation` quote a `{{ env.NAME }}` as the contract writes
+  it** when what the variable holds does not fit the schema, or is no known platform, layer or
+  column type. The message showed the value. `fluid validate` does it already.
+- **A first load no longer stops with "source schema drift detected" where the file holds what
+  the contract declares.** In a contract before FLUID 0.8, a DuckDB build now reads a column of a
+  CSV file, a JSON file or an SQLite table with its declared type where the guess would stop the
+  run: a decimal amount, a postal code declared `string`, a `double` of whole numbers, an
+  `integer` under `schemaPolicy: strict`, and `int64`, `float64`, `uuid` and `json`. Every other
+  column, and every load that succeeded before, is read as before.
+- **A contract of the FLUID 0.8.0 preview reads JSON files and SQLite tables with the declared
+  types,** as it already read CSV files.
+- **A value the declared type would change stops the stream,** such as `3.7` in a column of whole
+  numbers (also `smallint` and `tinyint` in a CSV file), a number too large for it, or a whole
+  number that a `double` does not hold exactly. The message names the column and shows no value.
+- **An incremental load no longer leaves out rows without a word when its `cursor_field` is
+  text.** As text, `10` comes before `9`. Where the contract declares the cursor as text and the
+  source holds numbers, or dates that sort otherwise as text, the load stops and says which type
+  to declare. Where the source itself holds the numbers as text, the load goes on as before, and a
+  warning counts the rows it leaves out.
+- **With DuckDB 1.5.0, an incremental load of a text cursor kept only the first eight characters
+  of its position,** and the next load could bring rows in twice. It keeps the whole text now.
+- **A decimal with more places than declared is rounded, and the run now says how many values
+  were.**
+- **`schemaPolicy: evolve_all` before 0.8 still lands the guessed types, and now warns** which
+  columns did not land with their declared type.
+- **`fluid apply` follows `builds[].dependencies`.** It ran the builds in the order of the
+  contract and read no condition, so a build ran, and wrote its table, after the build it waits
+  for had failed. Now a build runs when the builds it waits for have ended and their files are
+  written. With `condition: success`, or no condition, it is skipped when one of them failed or
+  was not run: it writes nothing, an older table stays as it is, and the run says which build it
+  waited for. With `completion` it runs when the other build has ended, with `always` it does not
+  wait.
+- **A plain local apply no longer reads the file of the last run.** It wrote all files after all
+  builds, so a build that read the file of another one got the older rows, without a word. With a
+  dependency on that build it reads the new ones.
+- **`fluid validate` notes a `buildId` that names no build, and dependencies that form a cycle.**
+  Such entries are passed over when the contract is applied. The exit code stays.
+- **A plain local `fluid apply` fills in `{{ env.NAME }}` in the SQL of a build,** as
+  `--mode amend-and-build` does. It wrote the placeholder into the data and ended with success. A
+  saved plan keeps the placeholder, and the value is filled in when the plan is applied.
+- **An error in such a run quotes `{{ env.NAME }}` and not the value,** in both modes. Where
+  DuckDB's own words hold a part of the value, they are left out and the statement is shown as the
+  contract writes it.
+- **On Databricks, an apply without its earlier state takes over the dbt job and the owner
+  alert.** A new checkout or a rebuilt CI agent adopted the tables, grants and tags. Then it made
+  a second job of the same name, and stopped part way at the alert. `fluid apply` and
+  `fluid plan --tofu` now find both by their names, say which ones, and change those.
+- **Tests of a rule the contract no longer has leave the uploaded dbt project.** After a lost
+  state they stayed in the workspace, and `dbt build` went on running them.
+- **`fluid verify` on Databricks reads the list of jobs to its end.** It read the first page only.
+- **`fluid validate` no longer calls a contract invalid for what the machine lacks.** An
+  unset `DATABRICKS_WAREHOUSE_ID`, a run-as account that the operator has not listed and a
+  dbt `repository` whose folder is not there are now warnings, with codes of their own in
+  `--format json`. `fluid plan`, `fluid apply` and `fluid generate iac` refuse them as before.
+  A service that holds only the text of a contract can also check it with `--spec-only`, which
+  asks nothing but the rules of FLUID.
+- **An import that replaces a contract and does not keep its `fluidVersion` says so**, for a
+  preview, an unknown version or one with no place for what the source says.
+- **In a contract of FLUID 0.8.0, a quality rule whose `selector` is an expression, or names a
+  column the output does not have, is reported as not checked.** It no longer fails `fluid test`,
+  and `fluid validate` says so.
+
+### Upgrade notes
+
+- A file whose name ends in `.avro`, `.orc` or `.xlsx`, with no `reader.format`, now stops the
+  build before anything lands, where it was read as a CSV. If it holds CSV, write
+  `reader: {format: csv}`.
+- A file with no ending, or with an unknown one, whose source has a `connection.format` other
+  than csv, tsv or txt (json or parquet, for example) and no `reader.format`, now stops the
+  build before anything lands. Name the format in `source.reader.format`.
+- A file that holds CSV under a JSON or Parquet name was read as a CSV. It now needs
+  `reader: {format: csv}`.
+- A Parquet file that had no `reader.format` is now read with its own types. Where they differ
+  from the declared schema, the first load stops with "source schema drift detected". Declare the
+  types the file holds.
+- A dlt build that named `reader: {format: json}` for a list in one line wrote its items into
+  the table `_read_jsonl__value`. They are now the rows of `_read_jsonl`. The next run does not
+  fill the child table.
+- **A run with `incremental_append` to a Parquet file can stop** where an earlier run wrote a
+  column with a guessed type and it is now read with the declared one. Nothing is written. Move
+  the file aside and load it again, or declare the type the file holds.
+- In a contract of the FLUID 0.8.0 preview, a JSON file or an SQLite table can now stop at a value
+  that its declared type does not hold, and a masked column is masked from the text of the value.
+- In a contract of the FLUID 0.8.0 preview, an incremental load of a CSV file whose `cursor_field`
+  is declared as text and holds numbers now stops. Declare it with a number type, such as `bigint`.
+- A JSON file and an SQLite table give a number with a fraction as a double. Where it has more
+  digits than a double holds, for a `decimal(38,2)` column from about 90 trillion on, the load
+  stops. In a JSON file, write such a number as text, in quotes.
+- A build with `dependencies` that ran after a failed build, or after one that was not run because
+  its script or its dbt project is missing, is now skipped, and the run ends with exit code 1. Write
+  `condition: completion` where it should run all the same. With `--allow-skipped-builds`, a build
+  that was not run holds no other one up.
+- Builds run in another order where the contract lists a build before one it waits for.
+- A plain local apply runs SQL builds only. Where one of them waits for a dbt or a Python build, it
+  runs as before and now warns that it reads what the other build left in an earlier run.
+- A plain local apply puts the value of a `{{ env.NAME }}` into the SQL of a build as it is. Write an
+  apostrophe in the value twice, as in SQL: a single one now stops the statement.
+- On Databricks, an apply whose state does not hold the job or the alert can now stop where it
+  went on before. It stops when this run's identity made several of that name, when only another
+  identity made one, when the job lacks the tags of this product and build, when the alert was
+  made for another product that watches the same table, or when the workspace does not answer.
+  Nothing is changed then, and the message names the ids and the way on.
+- A hand-over from one identity to another needs the state, as a job or an alert is taken over
+  only by the identity that made it.
+- Every apply now deletes each file in the workspace folder `<test path>/fluid_dq/` of an uploaded
+  dbt project that the contract does not write, and names it. forge-cli makes that folder. A
+  file that somebody put there by hand in the workspace goes too. Files that the dbt project
+  itself brings along stay.
+- The look-up by name and the removal of old test files need the extra
+  `data-product-forge[databricks]`. Without it, a run that would look for a job or an alert says so
+  and goes on as before, and no file is deleted.
+- A mistyped `repository` now passes a plain `fluid validate` with a warning. `--strict`,
+  `fluid plan` and `fluid apply` still stop.
+- Contracts that name a version keep it and are read as before. A contract without
+  `fluidVersion` is refused by `fluid validate`, `plan` and `apply` as before.
+- To stay on 0.7.6, write `fluidVersion: 0.7.6` in the contract. In a contract from
+  `fluid import airbyte`, `singer` or `meltano`, also replace `secretRef: env://PASSWORD` with
+  `password: '{{ env.PASSWORD }}'`: with `secretRef`, 0.7.6 asks for the same allowlist entry.
+
+### Known issues
+
+- The known issues of 0.58.0 hold here too, except the ones this version repairs: a CSV or JSON file
+  that is read with guessed types, a JSON file that is read as a CSV, and a quality rule whose
+  `selector` is an expression.
+- **An incremental DuckDB load keeps one position for a build, not one for each environment or
+  place.** A second environment in the same folder, or a new place for the output, gets only the
+  rows that came after the last load, and the run ends with success. The same holds for a Meltano
+  build with a Singer target. Earlier versions do this too. Load each environment from a folder of
+  its own, such as a second checkout. When one environment gets a new place, delete
+  `.fluid/runs/<product id>/<build id>/cursors/` beside the contract once, before the first load
+  into it: that run reads the whole source. If such an output has some rows already, empty it
+  first, or they are there twice.
+- **A whole number above 2^53 can still change without a word where DuckDB reads its column as a
+  double:** in a JSON file when one number of the column is above 2^63, and in an SQLite column of the
+  table type `NUMERIC`. Write such numbers as text in the file.
+- **A column that a folder names, such as `year=2026/`, and that DuckDB reads as a number or a date
+  keeps that type,** also where the contract declares text.
+- **A plain local apply does not fill in `{{ env.NAME }}` in `properties.parameters.inputs[].path`.**
+  The run stops with "Input file not found". Use `--mode amend-and-build`, which fills it in.
+
 ## [0.58.0] - 2026-12-31
 
 ### Added
