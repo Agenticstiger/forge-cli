@@ -1072,19 +1072,19 @@ def _local_sql_actions(
         _bind_embedded_sql_io(actions, io)
     written = as_written or contract
     _identify_publishes(actions, written, build)
-    names = _env_names(written, build.get("id"))
+    names = _env_names(written)
     for action in actions:
         if names and action.get("sql"):
             action["env_names"] = names  # an error quotes them, not what they hold
     return mini_contract, actions
 
 
-def _env_names(as_written: Dict[str, Any], build_id: Any) -> List[str]:
-    """The variables that the build ``build_id`` names in the contract ``as_written``."""
+def _env_names(as_written: Dict[str, Any]) -> List[str]:
+    """The variables that any build of the contract ``as_written`` names: what one build wrote
+    can hold a value of its own, and an error of the build that reads it would show that."""
     from fluid_build.util.env_templates import placeholder_names
 
-    builds = [b for b in as_written.get("builds") or [] if isinstance(b, dict)]
-    return placeholder_names([b for b in builds if b.get("id") == build_id])
+    return placeholder_names(as_written.get("builds"))
 
 
 def _identify_publishes(

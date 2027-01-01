@@ -186,6 +186,23 @@ def test_nor_where_a_later_statement_reads_it(way, monkeypatch, capfd, caplog) -
 
 
 @pytest.mark.parametrize("way", ["plain", "plan", "amend-and-build"])
+def test_nor_where_a_later_build_reads_it(way, monkeypatch, capfd, caplog) -> None:
+    contract = _contract(SELECT)
+    numbers = _contract("select cast(plant as integer) as plant from read_csv('out/plants.csv')")
+    build, expose = numbers["builds"][0], numbers["exposes"][0]
+    build.update(id="numbers", outputs=["numbers"], dependencies=[{"buildId": "plants"}])
+    expose["exposeId"] = "numbers"
+    expose["binding"]["location"]["path"] = "out/numbers.csv"
+    contract["builds"].append(build)
+    contract["exposes"].append(expose)
+
+    shown = _refused(contract, WORD, way, monkeypatch, capfd, caplog)
+    assert "{{ env.GARDEN_WORD }}" in shown
+    assert WORD not in shown.lower()
+    assert _holding(WORD) == ["out/plants.csv"]  # the rows, and nothing beside them
+
+
+@pytest.mark.parametrize("way", ["plain", "plan", "amend-and-build"])
 def test_other_words_of_duckdb_stay(way, monkeypatch, capfd, caplog) -> None:
     sql = "select '{{ env.GARDEN_WORD }}' as plant from no_such_table"
     shown = _refused(sql, WORD, way, monkeypatch, capfd, caplog)
