@@ -774,8 +774,9 @@ def _where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) ->
     if not sqlite and any(c in source for c in "*?["):
         return source
     column = quote_identifier_for("duckdb", name)
+    number = quote_identifier_for("duckdb", f"{name} row")  # no name that the column can have
     row = con.execute(  # nosec B608
-        f"SELECT n FROM (SELECT row_number() OVER () AS n, {column} FROM ({read})) "
+        f"SELECT {number} FROM (SELECT row_number() OVER () AS {number}, {column} FROM ({read})) "
         f"WHERE {unfit} LIMIT 1"
     ).fetchall()[0][0]
     return f"{source}, {'row' if sqlite else 'data row'} {row}"

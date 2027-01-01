@@ -251,6 +251,22 @@ class TestAValueTheTypeWouldChangeStops:
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("kind", KINDS)
+    def test_a_column_called_n(self, work: Path, capsys, caplog, kind: str, version: str) -> None:
+        """The row was counted under that name, and the message was DuckDB's own."""
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "n": "integer"},
+            [{"id": 1, "n": 1}, {"id": 2, "n": 31.4159}],
+            ddl="id INTEGER, n REAL",
+            policy="strict",
+        )
+        assert load(document, work) == 1
+        text = said(capsys, caplog, work)
+        assert "row 2, column 'n', declared integer" in text and "31.4159" not in text
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
     def test_a_number_too_big(self, work: Path, capsys, caplog, kind: str, version: str) -> None:
         document = parcels(
             kind,
