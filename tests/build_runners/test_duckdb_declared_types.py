@@ -469,6 +469,22 @@ class TestJsonFiles:
         assert [row for row in rows if "zebracorn" in row] == [(count, "zebracorn", {"kg": 3.75})]
 
     @pytest.mark.parametrize("version", VERSIONS)
+    def test_many_new_fields_in_the_last_file_leave_the_table_a_table(
+        self, work: Path, version: str
+    ) -> None:
+        """DuckDB makes one column of records of which most fields are rare."""
+        late = {f"new{number}": f"zebracorn {number}" for number in range(30)}
+        for number in range(40):
+            row = {"id": number, "place": "garden", **(late if number == 39 else {})}
+            put(f"in/p{number:02d}.ndjson", json.dumps(row) + "\n")
+        columns = {"id": "integer", "place": "string", "new7": "string"}
+        assert load(contract(version, columns=columns, streams=["in/*.ndjson"]), work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert set(types) == {"id", "place", *late} and len(rows) == 40
+        last = dict(zip(types, max(rows), strict=True))
+        assert last == {"id": 39, "place": "garden", **late}
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
         ("first", "late"),
         [

@@ -51,7 +51,7 @@ from __future__ import annotations
 import logging
 import re
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 LOG = logging.getLogger(__name__)
 
@@ -190,10 +190,14 @@ def json_read(
             return select_sql
         if _keeps_the_shape(sampled, found):
             return whole
+    late = [name for name in found if name not in sampled]
     LOG.warning(
-        "duckdb.json.sample_only: many fields of these records are in few of them, and DuckDB "
-        "would read each record as one map. It reads the columns that the first records have: a "
-        "field that first comes, or first has a value, after 20,480 records or 32 files is left out."
+        "duckdb.json.sample_only late_fields=%d%s. Many fields of these records are in few of "
+        "them, and with every record DuckDB would read an object, or the whole record, as a map. "
+        "It reads the columns that the first records have: a field that first comes, or first has "
+        "a value, after 20,480 records or 32 files is left out.",
+        len(late),
+        f" ({', '.join(late[:10])}{', ...' if len(late) > 10 else ''})" if late else "",
     )
     return select_sql
 
@@ -209,12 +213,34 @@ _SHAPES = ("", ", field_appearance_threshold=0", EVERY_FIELD)
 def _keeps_the_shape(sampled: Dict[str, str], found: Dict[str, str]) -> bool:
     """Whether each column of ``sampled`` is in ``found``, its objects and maps what they were."""
     return all(
-        name in found and all(found[name].count(kind) >= said.count(kind) for kind in _CONTAINERS)
+        name in found and _objects_and_maps(said) <= _objects_and_maps(found[name])
         for name, said in sampled.items()
     )
 
 
-_CONTAINERS = ("STRUCT(", "MAP(")
+_PART = re.compile(r'"(?:[^"]|"")*"|[(),]|[^\s(),"]+')
+
+
+def _objects_and_maps(said: str) -> Set[Tuple[str, ...]]:
+    """Each ``STRUCT`` and ``MAP`` of the type ``said``, after the fields that lead to it:
+    ``STRUCT(box MAP(VARCHAR, BIGINT))`` has ``("STRUCT",)`` and ``("box", "MAP")``."""
+    found: Set[Tuple[str, ...]] = set()
+    kinds: List[str] = []
+    fields: List[str] = []
+    before = ""
+    for part in _PART.findall(said):
+        if part == "(":
+            if before in ("STRUCT", "MAP"):
+                found.add((*fields, before))
+            kinds.append(before)
+            fields.append("")
+        elif part == ")":
+            kinds.pop()
+            fields.pop()
+        elif before in ("(", ",") and kinds[-1] == "STRUCT":
+            fields[-1] = part
+        before = part
+    return found
 
 
 #: The first argument of a read, where it is a list of files or a pattern.

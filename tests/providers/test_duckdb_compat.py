@@ -23,6 +23,7 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.providers._duckdb_compat import (  # noqa: E402
     STORAGE_COMPATIBILITY_VERSION,
+    _objects_and_maps,
     first_row,
     has_no_value,
     json_read,
@@ -387,7 +388,48 @@ def test_json_read_says_where_it_has_to_leave_a_field_out(tmp_path, caplog):
     con = duckdb.connect()
     select = f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')"
     assert json_read(con, select) == select
-    assert [r.getMessage()[:23] for r in caplog.records] == ["duckdb.json.sample_only"]
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert line.startswith("duckdb.json.sample_only late_fields=30 (f0, f1, ")
+    assert "f9, ...)" in line and "f10" not in line
+
+
+def test_json_read_keeps_an_object_inside_of_an_object(tmp_path):
+    """Thirty new fields make a MAP of ``box.seal``, while a new object beside it comes too."""
+    rows = [{"id": n, "box": {"seal": {"no": n}, "kg": 1}} for n in range(400)]
+    late = {"seal": {"no": 399, **{f"f{n}": n for n in range(30)}}, "sent": {"to": "the garden"}}
+    for number, records in enumerate(_rows_with(rows, {"box": late})):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    last = con.execute(
+        f"SELECT box.seal.no, box.seal.f29, box.sent.to FROM ({read}) WHERE id >= 398 ORDER BY id"
+    ).fetchall()
+    assert last == [(398, None, None), (399, 29, "the garden")]
+
+
+def test_json_read_keeps_a_map_beside_a_field_that_comes_late(tmp_path):
+    rows = [{"id": n, "tags": {f"t{n}-{m}": m for m in range(3)}} for n in range(400)]
+    for number, records in enumerate(_rows_with(rows, {"note": "late"})):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    types = {row[0]: row[1] for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    assert types == {"id": "BIGINT", "tags": "MAP(VARCHAR, BIGINT)", "note": "VARCHAR"}
+
+
+def test_the_objects_and_maps_of_a_type():
+    said = 'STRUCT(a BIGINT, "b (,) ""c" STRUCT(d MAP(VARCHAR, STRUCT(e JSON))[])[], "MAP" "NULL")'
+    b = '"b (,) ""c"'
+    assert _objects_and_maps(said) == {
+        ("STRUCT",),
+        (b, "STRUCT"),
+        (b, "d", "MAP"),
+        (b, "d", "", "STRUCT"),
+    }
+    for plain in ("BIGINT[]", "DECIMAL(12,2)", '"NULL"', "TIMESTAMP WITH TIME ZONE", "JSON"):
+        assert _objects_and_maps(plain) == set()
 
 
 # ── the engine, end to end ───────────────────────────────────────────────
