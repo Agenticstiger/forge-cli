@@ -15,8 +15,10 @@
 
 ### Upgrade notes
 
-- A build with `dependencies` that ran after a failed build is now skipped. Write
-  `condition: completion` where it should run all the same.
+- A build with `dependencies` that ran after a failed build, or after one that was not run because
+  its script or its dbt project is missing, is now skipped, and the run ends with exit code 1. Write
+  `condition: completion` where it should run all the same. With `--allow-skipped-builds`, a build
+  that was not run holds no other one up.
 - Builds run in another order where the contract lists a build before one it waits for.
 - A plain local apply runs SQL builds only. Where one of them waits for a dbt or a Python build, it
   runs as before and now warns that it reads what the other build left in an earlier run.

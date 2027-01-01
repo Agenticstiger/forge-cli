@@ -251,6 +251,49 @@ def test_a_build_that_was_not_run_for_a_missing_script_has_not_succeeded() -> No
     assert _written() == []
 
 
+def _after_a_missing_script(sql: str, **waits: Optional[str]) -> Dict[str, Any]:
+    """``first`` runs ``sql``, then come ``a``, whose script is missing, and ``b``, which waits."""
+    script = {"id": "a", "pattern": "hybrid-reference", "engine": "python", "outputs": ["a"]}
+    return _contract(_build("first", sql), script, _build("b", "select 1 as id", **waits))
+
+
+@pytest.mark.parametrize("condition", ["success", None])
+def test_a_run_that_leaves_a_waiting_build_out_is_no_success(condition, monkeypatch, capfd) -> None:
+    events: List[str] = []
+    report = _Report()
+    report.build_failed = events.append  # type: ignore[method-assign]
+    monkeypatch.setattr(apply_run, "current_apply_run", lambda: report)
+
+    assert _run(_after_a_missing_script("select 7 as id", a=condition), *BUILD) == 1
+    assert _written() == ["first"]
+    assert events == ["builds_waiting_not_run"]
+    said = capfd.readouterr()
+    assert "1 build(s) were not run, because a build they wait for was not run" in (
+        said.out + said.err
+    )
+
+
+@pytest.mark.parametrize("condition", ["completion", "always"])
+def test_one_that_need_not_succeed_holds_nothing_up(condition) -> None:
+    assert _run(_after_a_missing_script("select 7 as id", a=condition), *BUILD) == 0
+    assert _written() == ["b", "first"]
+
+
+def test_a_skip_that_is_expected_holds_nothing_up_and_is_named(capsys) -> None:
+    contract = _after_a_missing_script("select 7 as id", a="success")
+
+    assert _run(contract, *BUILD, "--allow-skipped-builds") == 0
+    assert _written() == ["b", "first"]
+    assert "Build 'b' waits for build 'a', which was not run here" in capsys.readouterr().out
+
+
+def test_a_failure_does_so_with_expected_skips_too() -> None:
+    contract = _after_a_missing_script(FAILS, first="success")
+
+    assert _run(contract, *BUILD, "--allow-skipped-builds") == 1
+    assert _written() == []
+
+
 def test_build_id_runs_that_build_and_asks_nothing() -> None:
     contract = _contract(_build("a", FAILS), _build("b", "select 1 as id", a="success"))
 

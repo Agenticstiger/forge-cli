@@ -199,7 +199,8 @@ def test_nor_where_a_later_build_reads_it(way, monkeypatch, capfd, caplog) -> No
     shown = _refused(contract, WORD, way, monkeypatch, capfd, caplog)
     assert "{{ env.GARDEN_WORD }}" in shown
     assert WORD not in shown.lower()
-    assert _holding(WORD) == ["out/plants.csv"]  # the rows, and nothing beside them
+    rows = {"out/plants.csv", "runtime/out/preview_0.csv"}  # of the build that ran
+    assert set(_holding(WORD)) <= rows
 
 
 @pytest.mark.parametrize("way", ["plain", "plan", "amend-and-build"])

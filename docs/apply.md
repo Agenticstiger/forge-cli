@@ -312,7 +312,9 @@ project or driver script — `fluid apply` exits **1**. DDL-only success on
 an empty table is a broken deployment reported green. Pass
 `--allow-skipped-builds` when the skip is expected (build artifacts living
 outside the checkout). A partial skip, where at least one build ran, still
-exits 0.
+exits 0, unless a build waits for a skipped one (`builds[].dependencies`) and
+was left out too: that exits **1**. With the flag, the waiting build runs, and
+the run says that it reads what is there from an earlier run.
 
 ---
 

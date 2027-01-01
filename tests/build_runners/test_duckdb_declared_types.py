@@ -427,6 +427,23 @@ class TestJsonFiles:
         assert "the file changed while it was read: ./parcels.ndjson." in shown
         assert "7001.5" not in shown and "7002.5" not in shown
 
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("year", ["bigint", "integer"])
+    @pytest.mark.parametrize("read", ["year=2026/a.ndjson", "*/a.ndjson"], ids=["one", "pattern"])
+    def test_a_column_named_by_a_folder_keeps_its_type(
+        self, work: Path, read: str, year: str, version: str
+    ) -> None:
+        for folder in ("year=2025", "year=2026") if "*" in read else ("year=2026",):
+            Path("in", folder).mkdir(parents=True)
+            put(f"in/{folder}/a.ndjson", '{"id": 1, "paid": 10.5}\n')
+        columns = {"id": "integer", "paid": "decimal(12,2)", "year": year}
+        document = contract(version, columns=columns, streams=[f"./in/{read}"])
+
+        assert load(document, work) == 0
+        types, rows = landed()
+        assert (types["paid"], types["year"]) == ("DECIMAL(12,2)", "BIGINT")
+        assert {row[list(types).index("year")] for row in rows} >= {"2026"}
+
     def test_case_twins_are_left_to_the_gate(self, work: Path) -> None:
         put("parcels.ndjson", '{"a": 1, "A": 2}\n')
         document = contract("0.8.0-preview.1", columns={"a": "integer"}, streams=["parcels.ndjson"])

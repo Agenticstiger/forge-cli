@@ -2144,19 +2144,32 @@ def run_builds_from_args(
             _show(f"⚠️  {one_line(graph.warning)}")
         needs = {id(builds[position]): ids for position, ids in graph.needs.items()}
         builds = [builds[position] for position in graph.order]
+    # Builds that failed or were not run, so nothing that waits for one runs; and the ones not
+    # run that --allow-skipped-builds says are made elsewhere, which hold nothing up.
     unsuccessful: Set[str] = set()
-    previous, before = "", 0
+    made_elsewhere: Set[str] = set()
+    skipped_is_bad = not getattr(args, "allow_skipped_builds", False)
+    previous, before = "", (0, 0)
     from fluid_build.providers._duckdb_sandbox import folders_may_have_changed
 
     for build in builds:
-        if total_failed + total_skipped + total_waiting > before:
-            unsuccessful.add(previous)
-        previous, before = str(build.get("id") or ""), total_failed + total_skipped + total_waiting
+        ended = (total_failed + total_waiting, total_skipped)
+        if ended != before:
+            bad = ended[0] > before[0] or skipped_is_bad
+            (unsuccessful if bad else made_elsewhere).add(previous)
+        previous, before = str(build.get("id") or ""), ended
         # A build (dbt, a script, a plugin) makes folders of any name: the next contract SQL has
         # them looked at again, and so has what runs after the last one.
         folders_may_have_changed()
         build_id = build.get("id", "unknown")
-        waits_for = next((u for u in needs.get(id(build), ()) if u in unsuccessful), None)
+        waited = needs.get(id(build), ())
+        waits_for = next((u for u in waited if u in unsuccessful), None)
+        not_here = next((u for u in waited if u in made_elsewhere), None)
+        if waits_for is None and not_here is not None:
+            _show(
+                f"\n⚠️  Build '{one_line(build_id)}' waits for build '{one_line(not_here)}', which "
+                "was not run here: it reads what is there from an earlier run."
+            )
         if waits_for is not None:
             _show(
                 f"\n⏭️  Build '{one_line(build_id)}' skipped: it waits for build "
@@ -2430,6 +2443,18 @@ def run_builds_from_args(
         LOG.error(
             "build.all_skipped skipped=%d total=%d", total_skipped, len(builds) - total_external
         )
+        return 1
+
+    # Nothing failed, so the build they wait for was not run: their tables are missing or old.
+    if total_waiting:
+        if report is not None:
+            report.build_failed("builds_waiting_not_run")
+        console_error(
+            f"{total_waiting} build(s) were not run, because a build they wait for was not run. "
+            "Fix the missing build artifact(s) reported above, write condition: completion where a "
+            "build should run all the same, or pass --allow-skipped-builds if the skip is expected."
+        )
+        LOG.error("build.waiting_not_run count=%d total=%d", total_waiting, len(builds))
         return 1
 
     return 0

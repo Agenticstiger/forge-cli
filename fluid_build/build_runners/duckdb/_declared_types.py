@@ -539,6 +539,10 @@ def _typed_json(
         for name, duck in read_as.items()
     )
     text = f"{select_sql[:-1]}, columns={{{columns}}})"
+    # A column a folder names (year=2026) keeps the type DuckDB gives it, whatever is asked for:
+    # it is left as guessed, and the gate has it.
+    given = {str(r[0]): str(r[1]) for r in describe(con, ctx, text)}
+    casts = {name: cast for name, cast in casts.items() if given.get(name) == read_as[name]}
     cast = _judge_casts(con, ctx, stream, text, casts, taken, True)
     if not cast:
         return select_sql, taken
