@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import datetime
 import functools
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -201,16 +201,34 @@ def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) ->
 
     ``dialect`` renders every rule for one engine (a dbt adapter's); without it, each
     rule is rendered in its expose's platform dialect (:func:`platform_dialect`).
-    Nothing below ``fluidVersion`` 0.7.7, where the fields do not exist.
+    Nothing below ``fluidVersion`` 0.7.7, where the fields do not exist. From 0.8 on the rules
+    are read from Forge's extension, and the ``path`` of a rule is its place in ``contract``.
+
+    Raises:
+        ExtensionNotRead: the extension holds something that cannot be read, so the list of
+            rules would not be whole.
     """
+    from .. import _written_places
+    from .._forge_extensions import for_engines, written_path
     from . import rules_apply
 
     if not rules_apply(contract):
         return []
     if dialect is not None and dialect not in fs.DIALECTS:
         raise ValueError(f"FLUID SQL/1 renders no SQL for dialect {dialect!r}")
-    findings, routes = analyze(contract)
-    return _Compiler(contract, findings, routes, dialect).run()
+    read = for_engines(contract)
+    findings, routes = analyze(read)
+    rules = _Compiler(read, findings, routes, dialect).run()
+    if read is contract:  # a command has read the extensions already
+        return rules
+    return [
+        replace(
+            rule,
+            path=written_path(read, rule.path),
+            reason=_written_places.text(rule.reason, read),
+        )
+        for rule in rules
+    ]
 
 
 #: The SQL of each summary function (§1.2). A closed map: the contract's text never reaches SQL,

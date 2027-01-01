@@ -27,6 +27,25 @@ _SEGMENT = re.compile(r"\[([^\]]*)\]|\.?([A-Za-z_][\w-]*)")
 _HINT = re.compile(r"(?<![\w.\]])contract\.invariants(?=\[)")
 
 
+def place(holder: Any, *path: Any) -> str:
+    """``path`` below ``holder``, a contract in the form for the engines or one of its outputs, as
+    a message names it: where its author wrote it, such as ``contract.dq.rules[1]``."""
+    from fluid_build._forge_extensions import written_path
+
+    said = ""
+    for step in written_path(holder, path):
+        said += f"[{step}]" if isinstance(step, int) else f".{step}" if said else str(step)
+    return said
+
+
+def text(message: str, contract: Any) -> str:
+    """``message`` with each place of ``contract``, which has the form for the engines, as its
+    author wrote it. ``message`` itself for a contract without the data rules of Forge."""
+    from fluid_build._forge_extensions import DATA_RULES, used
+
+    return _text(message, contract) if DATA_RULES in used(contract) else message
+
+
 def so_far(result: Any) -> Tuple[int, ...]:
     """How many errors, warnings and notes ``result`` has: what comes after is translated."""
     return tuple(len(getattr(result, name)) for name in _LISTS)

@@ -47,9 +47,17 @@ SINCE = "0.8.0-preview"
 #: The extension of the rules about valid data.
 DATA_RULES = "io.github.agenticstiger.forge.data-rules"
 
-#: Beside the content of an extension in the form for the engines: how to take it out again. The
-#: schemas of the extensions refuse a member of this name, so no author can write one.
+#: How the name of each extension of Forge begins.
+_FAMILY = "io.github.agenticstiger.forge"
+
+#: Beside the content of an extension in the form for the engines: how to take it out again. One
+#: that somebody wrote is a member like any other that the extension does not have.
 READ_MARK = "x-forge-read"
+
+#: What a mark of :func:`for_engines` holds, and no other: this object itself, whatever its value.
+#: A copy of a contract holds the same object, and what is read from a file holds another. It is a
+#: number because nothing that fills in or masks a text makes another one of it.
+_BY_FORGE: Any = 10**9 + 7
 
 _TABLE = Path(__file__).parent / "schemas" / "forge-extensions.json"
 
@@ -78,7 +86,7 @@ class ExtensionNotRead(ValueError):
         self.path = tuple(path)
         self.pointer = pointer(self.path)
         self.why = why
-        super().__init__(f"{self.pointer}: {why}" if self.path else why)
+        super().__init__(f"{shown_pointer(self.path)}: {why}" if self.path else why)
 
 
 @dataclass(frozen=True)
@@ -96,6 +104,15 @@ class Move:
 def pointer(path: Steps) -> str:
     """``path`` as a JSON Pointer."""
     return "".join(f"/{str(step).replace('~', '~0').replace('/', '~1')}" for step in path)
+
+
+def shown_pointer(path: Steps) -> str:
+    """:func:`pointer` for a line that a person reads: a name of more than 80 characters is cut."""
+    cut = [
+        f"{step[:60]}... ({len(step)} characters)" if len(step) > 80 else step
+        for step in map(str, path)
+    ]
+    return pointer(tuple(cut))
 
 
 def no_place(path: Steps) -> str:
@@ -211,18 +228,18 @@ class _Member:
         """What the extension may hold of it."""
         return (self.new,)
 
-    def put(self, node: Any, content: Mapping[str, Any], here: Steps, made: List[str]) -> Any:
-        """``node`` with the part at its old place. ``made`` gets each object that is made."""
-        node = _room(node, self.old[:-1], Mapping, (*here, self.new), made)
+    def put(self, node: Any, content: Mapping[str, Any], here: Steps, read: "_Read") -> Any:
+        """``node`` with the part at its old place. ``read`` is told what was done."""
+        node = _room(node, self.old[:-1], Mapping, (*here, self.new), read.made)
         if _get(node, self.old, _NOTHING) is not _NOTHING:
             raise ExtensionNotRead((*here, self.new), _TWICE.format(".".join(self.old)))
         return _with(node, self.old, content[self.new])
 
-    def take(self, node: Any, content: Mapping[str, Any]) -> Any:
+    def take(self, node: Any, read: "_Read") -> Any:
         """``node`` without the part at its old place."""
         return _without(node, self.old)
 
-    def written(self, node: Any, path: Steps) -> Optional[Steps]:
+    def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
         """Where ``path`` stands in the extension; ``None`` when it is not in this part."""
         return (self.new, *path[len(self.old) :]) if path[: len(self.old)] == self.old else None
 
@@ -259,10 +276,10 @@ class _Entries:
             entry.get(key) in values for key, values in self.where.items()
         )
 
-    def put(self, node: Any, content: Mapping[str, Any], here: Steps, made: List[str]) -> Any:
+    def put(self, node: Any, content: Mapping[str, Any], here: Steps, read: "_Read") -> Any:
         where = (*here, self.new)
-        node = _room(node, self.old[:-1], Mapping, where, made)
-        node = _room(node, self.old, list, where, made)
+        node = _room(node, self.old[:-1], Mapping, where, read.made)
+        node = _room(node, self.old, list, where, read.made)
         entries, ours = list(_get(node, self.old)), content.get(self.new)
         if not isinstance(ours, list):
             raise ExtensionNotRead(where, "this is a list.")
@@ -272,17 +289,14 @@ class _Entries:
             if not self.is_one(entry):
                 wanted = " and ".join(f"{k} {' or '.join(v)}" for k, v in self.where.items())
                 raise ExtensionNotRead((*where, index), f"only entries of {wanted} stand here.")
+        places = list(range(len(entries), len(entries) + len(ours)))
         if self.positions in content:
             places = self._places(content[self.positions], len(ours), len(entries), here)
-            at = dict(zip(places, ours, strict=True))
-            rest = iter(entries)
-            entries = [
-                at[index] if index in at else next(rest)
-                for index in range(len(entries) + len(ours))
-            ]
-        else:
-            entries += ours
-        return _with(node, self.old, entries)
+        at = dict(zip(places, ours, strict=True))
+        rest = iter(entries)
+        both = [at[i] if i in at else next(rest) for i in range(len(entries) + len(ours))]
+        read.put[self.new] = places
+        return _with(node, self.old, both)
 
     def _places(self, places: Any, ours: int, others: int, here: Steps) -> List[int]:
         """``places``, one in the whole list for each of ``ours``."""
@@ -302,21 +316,20 @@ class _Entries:
                 )
         return places
 
-    def take(self, node: Any, content: Mapping[str, Any]) -> Any:
+    def take(self, node: Any, read: "_Read") -> Any:
         entries = _get(node, self.old)
         if not isinstance(entries, list):
             return node
         return _with(node, self.old, [entry for entry in entries if not self.is_one(entry)])
 
-    def written(self, node: Any, path: Steps) -> Optional[Steps]:
-        end = len(self.old)
-        entries, index = _get(node, self.old), path[end] if len(path) > end else None
-        if path[:end] != self.old or not isinstance(entries, list) or not isinstance(index, int):
+    def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
+        end, places = len(self.old), read.put.get(self.new, [])
+        if path[:end] != self.old or len(path) == end or not isinstance(path[end], int):
             return None
-        before = sum(map(self.is_one, entries[:index]))
-        if index < len(entries) and self.is_one(entries[index]):
-            return (self.new, before, *path[end + 1 :])
-        return (_ABOVE, *self.old, index - before, *path[end + 1 :])
+        index, below = path[end], path[end + 1 :]
+        if index in places:
+            return (self.new, places.index(index), *below)
+        return (_ABOVE, *self.old, index - sum(place < index for place in places), *below)
 
     def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
         entries = _get(node, self.old)
@@ -356,7 +369,7 @@ class _Named:
         entries = _get(node, self.holder)
         return list(entries) if isinstance(entries, list) else []
 
-    def put(self, node: Any, content: Mapping[str, Any], here: Steps, made: List[str]) -> Any:
+    def put(self, node: Any, content: Mapping[str, Any], here: Steps, read: "_Read") -> Any:
         values, where, place = content[self.new], (*here, self.new), ".".join(self.holder)
         if not isinstance(values, Mapping):
             raise ExtensionNotRead(where, f"this is an object, with the names of {place}.")
@@ -375,27 +388,26 @@ class _Named:
                 old = f"{place}[].{self.member}"
                 raise ExtensionNotRead((*where, name), _TWICE.format(old))
             entries[named[0]] = {**entries[named[0]], self.member: value}
+        read.put[self.new] = [at[name][0] for name in values]
         return _with(node, self.holder, entries) if values else node
 
-    def take(self, node: Any, content: Mapping[str, Any]) -> Any:
-        ours = content[self.new]
+    def take(self, node: Any, read: "_Read") -> Any:
+        # By the place, not by the name: a template in the name may be filled in by now.
+        places = read.put.get(self.new, [])
         entries = [
-            (
-                _without(entry, (self.member,))
-                if isinstance(entry, Mapping)
-                and isinstance(entry.get("name"), Hashable)
-                and entry.get("name") in ours
-                else entry
-            )
-            for entry in self._entries(node)
+            _without(entry, (self.member,)) if index in places else entry
+            for index, entry in enumerate(self._entries(node))
         ]
         return _with(node, self.holder, entries) if entries else node
 
-    def written(self, node: Any, path: Steps) -> Optional[Steps]:
-        end = len(self.holder)
+    def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
+        end, places = len(self.holder), read.put.get(self.new, [])
         if path[:end] != self.holder or path[end + 1 : end + 2] != (self.member,):
             return None
-        return (self.new, _get(self._entries(node)[path[end]], ("name",)), *path[end + 2 :])
+        if path[end] not in places:
+            return None
+        name = list(read.content[self.new])[places.index(path[end])]
+        return (self.new, name, *path[end + 2 :])
 
     def _by_name(self, node: Any) -> Iterator[Tuple[int, Optional[str]]]:
         """Each entry that holds the member: its index, and its name when it alone has it."""
@@ -529,8 +541,8 @@ def _bounded(read: _Reader) -> _Reader:
     return bounded
 
 
-def _ours(contract: Any) -> Iterator[Tuple[Steps, Any]]:
-    """``(its path, its content)`` of each extension of Forge, wherever it stands in
+def _extensions(contract: Any) -> Iterator[Tuple[Steps, Any]]:
+    """``(its path, its content)`` of each extension, whoever owns it, wherever it stands in
     ``contract``; an object that two places share is visited once."""
 
     def steps(trail: Any) -> Steps:
@@ -540,7 +552,7 @@ def _ours(contract: Any) -> Iterator[Tuple[Steps, Any]]:
             found.append(step)
         return tuple(reversed(found))
 
-    ours, seen, pending = names(), set(), [(contract, None)]
+    seen, pending = set(), [(contract, None)]
     while pending:
         node, trail = pending.pop()
         if not isinstance(node, (Mapping, list)) or id(node) in seen:
@@ -550,31 +562,56 @@ def _ours(contract: Any) -> Iterator[Tuple[Steps, Any]]:
         for key, value in reversed(items):
             if key == "extensions" and isinstance(value, Mapping):
                 for name in value:
-                    if name in ours:
-                        yield steps(((trail, key), name)), value[name]
+                    yield steps(((trail, key), name)), value[name]
             pending.append((value, (trail, key)))
 
 
+def _ours(contract: Any) -> Iterator[Tuple[Steps, Any]]:
+    """Those of :func:`_extensions` that this version of Forge reads."""
+    ours = names()
+    return ((path, content) for path, content in _extensions(contract) if path[-1] in ours)
+
+
 def _marked(content: Any) -> bool:
-    return isinstance(content, Mapping) and READ_MARK in content
+    """Whether :func:`for_engines` has read this extension."""
+    return _get(content, (READ_MARK, "by")) is _BY_FORGE
 
 
 @_bounded
-def refuse_mark(contract: Any) -> None:
-    """Refuse a contract of 0.8.0 that holds :data:`READ_MARK`, where it has to be a written one:
-    read from a file, or taken from a program. Nobody writes the mark, and :func:`for_engines`
-    passes over an extension that holds it.
+def refuse_read(contract: Any) -> None:
+    """Refuse the form for the engines where a written contract is asked for.
 
     Raises:
-        ExtensionNotRead: at the extension that holds it.
+        ExtensionNotRead: at an extension that is read already.
     """
-    if isinstance(contract, Mapping) and at_least(contract.get("fluidVersion"), SINCE):
-        for path, content in _ours(contract):
-            if _marked(content):
-                why = (
-                    "this holds a member that only Forge itself writes: take out each x-forge- one."
-                )
-                raise ExtensionNotRead(path, why)
+    for path, content in _ours(contract):
+        if _marked(content):
+            raise ExtensionNotRead(path, "this has the form for the engines already.")
+
+
+def unread(contract: Any) -> List[Tuple[Steps, str]]:
+    """``(its path, what to say)`` of each extension in a contract of 0.8.0 that is named as one
+    of Forge and that this version does not read: a slip of the pen, or one of a later version.
+    FLUID lets a tool pass over an extension that the contract does not require."""
+    if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
+        return []
+    from difflib import get_close_matches
+
+    found = []
+    topics = {name[len(_FAMILY) :]: name for name in sorted(names())}
+    for path, _content in _extensions(contract):
+        name = str(path[-1]).casefold()
+        if path[-1] in names() or not name.startswith(_FAMILY):
+            continue
+        near = get_close_matches(name[len(_FAMILY) :], topics, 1)
+        meant = (
+            f"Did you mean {topics[near[0]]}?" if near else f"It reads {', '.join(topics.values())}."
+        )
+        said = (
+            f"this version of Forge reads no extension of this name, so it has no effect. {meant}"
+        )
+        found.append((path, said))
+    return found
 
 
 @_bounded
@@ -610,41 +647,46 @@ def _read(kind: str, node: Any, path: Steps) -> Any:
             raise ExtensionNotRead(here, NO_PLACE)
         if not isinstance(content, Mapping):
             raise ExtensionNotRead(here, "an extension is an object.")
-        if READ_MARK in content:
+        if _marked(content):
             continue
         known = sorted(member for part in parts for member in part.members)
         for member in content:
             if member not in known:
                 why = f"this extension has no such member here. It has {', '.join(known)}."
                 raise ExtensionNotRead((*here, member), why)
-        made: List[str] = []
+        done = _Read(content, parts, made=[], put={})
         for part in parts:
             if any(member in content for member in part.members):
-                node = part.put(node, content, here, made)
-        mark = {"at": kind, "made": made}
+                node = part.put(node, content, here, done)
+        mark = {"at": kind, "made": done.made, "put": done.put, "by": _BY_FORGE}
         node = _with(node, ("extensions", name), {**content, READ_MARK: mark})
     return node
 
 
 @dataclass(frozen=True)
 class _Read:
-    """What :func:`_read` left of one extension."""
+    """What :func:`_read` did with one extension."""
 
     content: Mapping[str, Any]
     parts: List[_Part]
+    #: Each object and list that was made for a part.
     made: List[str]
+    #: Of each part that goes into the entries of a list: their places in it, in the order of
+    #: the extension.
+    put: Dict[str, List[int]]
 
 
 def _read_by(extensions: Any, name: Any) -> Optional[_Read]:
     """The extension ``name`` as :func:`_read` left it; ``None`` when it did not read it."""
     content = _get(extensions, (name,))
-    mark = _get(content, (READ_MARK,))
-    if not isinstance(content, Mapping) or not isinstance(mark, Mapping) or name not in _table():
+    if not _marked(content):
         return None
+    mark = content[READ_MARK]
     return _Read(
         content={key: value for key, value in content.items() if key != READ_MARK},
-        parts=_table()[name].get(str(mark.get("at")), []),
-        made=list(mark.get("made") or []),
+        parts=_table()[name][mark["at"]],
+        made=mark["made"],
+        put=mark["put"],
     )
 
 
@@ -677,7 +719,7 @@ def _written(value: Any, done: Dict[int, Any]) -> Any:
         changed = True
         for part in read.parts:
             if part.new in read.content:
-                out = part.take(out, read.content)
+                out = part.take(out, read)
         for place in reversed(read.made):
             if not _get(out, tuple(place.split("/"))):
                 out = _without(out, tuple(place.split("/")))
@@ -697,7 +739,7 @@ def written_path(contract: Any, path: Steps) -> Steps:
         for name in extensions if isinstance(extensions, Mapping) else ():
             read = _read_by(extensions, name)
             for part in read.parts if read else ():
-                found = part.written(node, path[end:])
+                found = part.written(path[end:], read)
                 if found is not None and found[0] is _ABOVE:
                     return (*path[:end], *found[1:])
                 if found is not None:
@@ -751,9 +793,10 @@ def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]
             node = node[step]
         for name, kinds in _table().items():
             for part in kinds.get(kind, []):
-                found = part.written(node, path[end:])
-                if found is not None and found[0] is not _ABOVE and None not in found:
-                    return name, (*path[:end], "extensions", name, *found)
+                for source, target in part.moves(node):
+                    if path[end : end + len(source)] == source:
+                        below = path[end + len(source) :]
+                        return name, (*path[:end], "extensions", name, *target, *below)
     return None
 
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import random
-from typing import Any, Dict, Iterator, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Tuple
 
 import pytest
 import yaml
@@ -154,6 +154,98 @@ def test_each_value_is_found_where_its_author_wrote_it(seed: int) -> None:
 
     for path, value in _leaves(read):
         assert _at(new, ext.written_path(read, path)) == value, path
+
+
+def _in_any_order(new: Dict[str, Any], rng: random.Random) -> int:
+    """Write the conditions of each output in another order, each with its place among the rules:
+    the same contract for the engines. How many outputs have an order that does not rise."""
+    found = 0
+    for expose in new["exposes"]:
+        held = expose.get("extensions", {}).get(RULES, {})
+        conditions = held.get("conditions", [])
+        rest = len(_at(expose, ("contract",)).get("dq", {}).get("rules", []))
+        places = held.get("conditionPositions") or [rest + i for i in range(len(conditions))]
+        pairs = list(zip(places, conditions, strict=True))
+        rng.shuffle(pairs)
+        if pairs:
+            held["conditionPositions"] = [place for place, _rule in pairs]
+            held["conditions"] = [rule for _place, rule in pairs]
+            found += held["conditionPositions"] != sorted(places)
+    return found
+
+
+def test_the_conditions_may_stand_in_any_order() -> None:
+    shuffled = 0
+    for seed in range(120):
+        new = _new(seed)
+        before = ext.for_engines(copy.deepcopy(new))
+        shuffled += _in_any_order(new, random.Random(seed))
+
+        read = ext.for_engines(new)
+
+        assert _without_ours(read) == _without_ours(before)
+        assert ext.as_written(read) == new
+        for path, value in _leaves(read):
+            assert _at(new, ext.written_path(read, path)) == value, (seed, path)
+    assert shuffled > 20
+
+
+def test_a_name_that_is_filled_in_later_goes_back_too() -> None:
+    """The name of a relationship may be a template: a command fills it in between."""
+    ties = [{"name": "{{ env.TIE }}", "to": "branches"}, {"name": "card", "to": "cards"}]
+    held = {"minChildren": {"card": 2, "{{ env.TIE }}": 1}}
+    new = _contract({"semantics": {"relationships": ties}, "extensions": {RULES: held}})
+
+    read = ext.for_engines(new)
+    read = json_like(read, lambda text: text.replace("{{ env.TIE }}", "branch"))
+    ties = ext.as_written(read)["exposes"][0]["semantics"]["relationships"]
+
+    assert [tie["minChildren"] for tie in read["exposes"][0]["semantics"]["relationships"]] == [
+        1,
+        2,
+    ]
+    assert ties == [{"name": "branch", "to": "branches"}, {"name": "card", "to": "cards"}]
+    path = ("exposes", 0, "semantics", "relationships", 0, "minChildren")
+    assert ext.written_path(read, path)[-2:] == ("minChildren", "{{ env.TIE }}")
+
+
+def json_like(node: Any, text: Callable[[str], str]) -> Any:
+    """``node`` built anew with ``text`` made of each value that is a text, as templates are
+    filled in and logins are masked: no key changes, and nothing else."""
+    if isinstance(node, dict):
+        return {key: json_like(value, text) for key, value in node.items()}
+    if isinstance(node, list):
+        return [json_like(value, text) for value in node]
+    return text(node) if isinstance(node, str) else node
+
+
+@pytest.mark.parametrize(
+    ("name", "meant"),
+    [
+        ("io.github.agenticstiger.forge.data-rule", f"Did you mean {RULES}?"),
+        ("IO.github.agenticstiger.forge.data-rules", f"Did you mean {RULES}?"),
+        ("io.github.agenticstiger.forge.kafka", f"It reads {RULES}."),
+    ],
+)
+def test_a_name_of_forge_that_it_does_not_read_is_told(name: str, meant: str) -> None:
+    new = _contract({"extensions": {name: {"invariants": []}, "com.example.forge.data-rules": {}}})
+
+    ((path, said),) = ext.unread(new)
+
+    assert path == ("exposes", 0, "extensions", name)
+    assert said.endswith(f"so it has no effect. {meant}")
+    assert ext.for_engines(new) is new
+    assert ext.unread({**new, "fluidVersion": "0.7.7"}) == []
+
+
+def test_a_refusal_cuts_a_name_that_is_too_long_to_read() -> None:
+    new = _contract({"extensions": {RULES: {"a" * 300_000: 1}}})
+
+    with pytest.raises(ext.ExtensionNotRead) as caught:
+        ext.for_engines(new)
+
+    assert len(str(caught.value)) < 500 and "(300000 characters)" in str(caught.value)
+    assert caught.value.path[-1] == "a" * 300_000
 
 
 @pytest.mark.parametrize("seed", range(40))

@@ -28,7 +28,7 @@ from .._forge_extensions import (
     as_written,
     for_engines,
     forge_extensions,
-    refuse_mark,
+    refuse_read,
     written_path,
 )
 from .._schema_versions import at_least
@@ -63,7 +63,7 @@ def expand_extensions(contract: Any) -> Any:
             where nothing reads it; or the contract is nested too deeply (``path`` is ``()``).
             An extension of Forge is never passed over.
     """
-    refuse_mark(contract)
+    refuse_read(contract)
     return for_engines(contract)
 
 

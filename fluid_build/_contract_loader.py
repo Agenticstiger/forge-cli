@@ -409,8 +409,23 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
         )
     from fluid_build._spec_results import warn_of_unreferenced_secrets
 
-    # Every command that acts comes this way; ``fluid validate`` shows all the advice itself.
+    # Every command that acts comes this way; ``fluid validate`` shows all the advice itself,
+    # and the extensions that are not read.
     warn_of_unreferenced_secrets(contract)
+    _warn_of_unread_extensions(contract)
+
+
+def _warn_of_unread_extensions(contract: Any) -> None:
+    """A warning, once, for each extension that is named as one of Forge and that it does not
+    read (:func:`_forge_extensions.unread`)."""
+    from fluid_build._forge_extensions import shown_pointer, unread
+    from fluid_build.loader import _log_warning_once
+    from fluid_build.util.masked_values import mask_pointer
+
+    for path, said in unread(contract):
+        _log_warning_once(
+            f"{mask_pointer(shown_pointer(path))}: {said}", {"event": "contract_extension_unread"}
+        )
 
 
 def contract_for_engines(contract: Any, *, names: bool = True) -> Dict[str, Any]:
@@ -426,7 +441,6 @@ def contract_for_engines(contract: Any, *, names: bool = True) -> Dict[str, Any]
 
     try:
         refuse_unknown_contract(contract, names=names)
-        _forge_extensions.refuse_mark(contract)  # a stored contract is a written one
     except _forge_extensions.ExtensionNotRead as exc:
         raise _extension_refusal(exc) from None
     return read_extensions(contract)
@@ -447,10 +461,15 @@ def read_extensions(contract: Any) -> Dict[str, Any]:
 def _extension_refusal(exc: Any) -> _UnknownContract:
     """The refusal of a contract whose extension of Forge cannot be read, from
     ``_forge_extensions.ExtensionNotRead``."""
+    from fluid_build._forge_extensions import shown_pointer
+    from fluid_build.util.masked_values import mask_pointer
+
+    place = mask_pointer(shown_pointer(exc.path))
+    said = f"{place}: {exc.why}" if place else exc.why
     return _UnknownContract(
         1,
         "contract_extension_not_read",
-        {"message": f"{exc} Nothing was built.", "pointer": exc.pointer},
+        {"message": f"{said} Nothing was built.", "pointer": place},
     )
 
 

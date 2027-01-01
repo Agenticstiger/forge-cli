@@ -134,8 +134,11 @@ class TestTheLoader:
         [
             ({"invariant": []}, f"{_HERE}/invariant"),
             ({"minChildren": {"shop": 1}}, f"{_HERE}/minChildren/shop"),
-            ({ext.READ_MARK: True, "invariants": []}, _HERE),
-            ({ext.READ_MARK: {"at": "exposes/*", "made": []}}, _HERE),
+            ({ext.READ_MARK: True, "invariants": []}, f"{_HERE}/{ext.READ_MARK}"),
+            (
+                {ext.READ_MARK: {"at": "exposes/*", "made": [], "put": {}, "by": ext._BY_FORGE}},
+                f"{_HERE}/{ext.READ_MARK}",
+            ),
         ],
         ids=["member", "name", "mark", "mark that looks read"],
     )
@@ -152,7 +155,6 @@ class TestTheLoader:
         assert caught.value.event == "contract_extension_not_read"
         assert caught.value.context["pointer"] == at
         assert str(caught.value).startswith(f"{at}: ")
-        assert ext.READ_MARK not in str(caught.value)
         assert load_contract_with_overlay(path, None, LOG, acts=False) == product
 
     def test_a_stored_contract_is_checked_and_read_the_same_way(self) -> None:

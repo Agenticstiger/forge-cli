@@ -42,7 +42,8 @@ from ._forge_extensions import (
     as_written,
     for_engines,
     no_place,
-    refuse_mark,
+    shown_pointer,
+    unread,
     used,
 )
 from ._linear_patterns import linear_equivalent
@@ -1072,6 +1073,12 @@ def _check_forge_extensions(
     error."""
     if not _schema_versions.from_08_on(contract.get("fluidVersion")):
         return contract, True
+    for path, said in unread(contract):
+        result.add_warning(
+            f"{shown_pointer(path)}: {said}",
+            event="contract_extension_unread",
+            pointer=json_pointer(list(path)),
+        )
     found = extension_errors(contract)
     for error, misplaced in found:
         at = schema_error_pointer(error)
@@ -1083,7 +1090,6 @@ def _check_forge_extensions(
             pointer=at,
         )
     try:
-        refuse_mark(contract)
         return for_engines(contract), not found
     except ExtensionNotRead as exc:
         if not found:  # else the schema has said it
@@ -1447,12 +1453,14 @@ class FluidSchemaManager:
         and ``fluid ship`` run). A check written anywhere else does not reach a bundle.
 
         ``served_only`` is for a command that builds and deploys nothing, an MCP output port. It
-        finds its expose by the id, so an id used twice is an error there too. The other checks
-        are about what a build or a provider does, and do not run.
+        finds its expose by the id, so an id used twice is an error there too, and so is an
+        extension of Forge that cannot be read, as its parts were to the schema of 0.7.7. The
+        other checks are about what a build or a provider does, and do not run.
         """
         try:
             if served_only:
-                return self._validate_unique_expose_ids(contract, result)
+                _engines, read = _check_forge_extensions(_written_form(contract), result, locate)
+                return self._validate_unique_expose_ids(contract, result) and read
             contract = _written_form(contract)
             # The contract stops here: nothing below may act on what it asks for.
             if self._refuse_earlier_preview_or_tool_parts(contract, result):

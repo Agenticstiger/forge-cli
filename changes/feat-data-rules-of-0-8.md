@@ -43,6 +43,12 @@
 
 - **`fluid_build.api` reads the extensions of Forge** (API 1.6): `expand_extensions`,
   `written_contract`, `written_path`, `forge_extensions` and `ExtensionNotRead`.
+  `compile_rules` and `judge_rules` of `fluid_build.fluid_sql` read the extension of the
+  contract you give them, and raise `ExtensionNotRead` where they cannot.
+
+- **A name that looks like an extension of Forge and is none gets a warning**, in
+  `fluid validate` and in every command that acts on the contract, such as
+  `io.github.agenticstiger.forge.data-rule`.
 
 ### Upgrade notes
 

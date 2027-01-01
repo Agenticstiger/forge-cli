@@ -2838,9 +2838,14 @@ def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str
     """
 
     def produce() -> Sequence[Any]:
+        from fluid_build._forge_extensions import ExtensionNotRead
         from fluid_build.data_rules import lint_contract
+        from fluid_build.data_rules._lint import lint
 
-        return lint_contract(contract)
+        try:
+            return lint_contract(contract)
+        except ExtensionNotRead:  # an error of its own already; what the core has is checked
+            return lint(contract)
 
     _report_findings(
         validation_result,

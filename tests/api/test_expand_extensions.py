@@ -191,8 +191,10 @@ def test_what_an_environment_says_is_read_once_it_is_chosen() -> None:
     assert api.expand_extensions(contract) is contract
 
 
-@pytest.mark.parametrize("mark", [True, {"at": "exposes/*", "made": []}], ids=["true", "a mark"])
-def test_no_author_writes_the_mark(mark: Any) -> None:
+@pytest.mark.parametrize("seal", [ext._BY_FORGE, True, None], ids=["the number", "true", "none"])
+def test_no_author_writes_the_mark(seal: Any) -> None:
+    """Also not with everything a real one holds, as a file gives it."""
+    mark = json.loads(json.dumps({"at": "exposes/*", "made": [], "put": {}, "by": seal}))
     content = {ext.READ_MARK: mark, "invariants": [{"id": "a"}]}
     contract = _contract(
         {"contract": {"invariants": [{"id": "b"}]}, "extensions": {RULES: content}}
@@ -200,7 +202,9 @@ def test_no_author_writes_the_mark(mark: Any) -> None:
 
     with pytest.raises(api.ExtensionNotRead) as caught:
         api.expand_extensions(contract)
-    assert caught.value.path == _HERE and ext.READ_MARK not in str(caught.value)
+    assert caught.value.path == (*_HERE, ext.READ_MARK)
+    assert "has no such member here" in str(caught.value)
+    assert api.written_contract(contract) == contract
 
 
 def test_the_expanded_form_is_not_taken_again() -> None:
