@@ -11,7 +11,7 @@ Shared by the two commands that splice a contract's text and keep every other by
 from __future__ import annotations
 
 import re
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, Sequence, Tuple
 
 import yaml
 
@@ -40,7 +40,7 @@ class SpliceRefused(Exception):
     """The text cannot be spliced safely; the caller splits the parsed contract instead."""
 
 
-def find_node(tree: Any, path: Sequence[Any]) -> Tuple[Any, Optional[Any]]:
+def find_node(tree: Any, path: Sequence[Any]) -> Tuple[Any, Any]:
     """The node at ``path`` and, for a mapping value, its key node."""
     node, key = tree, None
     for part in path:
@@ -77,7 +77,7 @@ def header_comment(text: str, node: Any) -> str:
 def content_end(text: str, node: Any) -> int:
     """Just past the last character of ``node``'s own content."""
     if isinstance(node, yaml.ScalarNode):
-        end = node.end_mark.index
+        end = int(node.end_mark.index)
         if node.style in ("|", ">"):
             if node.value.endswith("\n\n"):
                 # Keep chomping (|+, >+): the blank lines after the text are
@@ -97,13 +97,13 @@ def content_end(text: str, node: Any) -> int:
             end -= text.endswith("\r", start, end)
         return end
     if node.flow_style:
-        return node.end_mark.index
+        return int(node.end_mark.index)
     if isinstance(node, yaml.MappingNode):
         children = [part for pair in node.value for part in pair]
     else:
         children = list(node.value)
     if not children:
-        return node.end_mark.index
+        return int(node.end_mark.index)
     return max(content_end(text, child) for child in children)
 
 
