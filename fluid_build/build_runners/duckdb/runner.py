@@ -1825,7 +1825,7 @@ class DuckdbRunner:
             if rows is None:
                 con.execute(f"CREATE TEMP VIEW _fp AS {select_sql}")
                 rows = con.execute("DESCRIBE _fp").fetchall()
-            rows = _declared_types.declared_names(ctx, _first_stream(ctx), rows)
+            rows = _declared_types.declared_names(ctx, _first_stream(ctx), rows, _build_expose(ctx))
             # What lands, not what the source holds: a masked column lands as
             # the string its strategy makes of it (``_masking``), and the
             # declared schema the gate compares with describes the landed table.
@@ -2051,7 +2051,7 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
         select_sql = build(uri, fmt, opts)
         if _declared_types.reader_of(ctx, stream) == "json":
-            return _declared_types.json_of_every_record(con, ctx, select_sql)
+            return _declared_types.json_of_every_record(con, ctx, stream, select_sql)
         return select_sql
     if kind == "postgres":
         select_sql = _build_select_for_postgres(

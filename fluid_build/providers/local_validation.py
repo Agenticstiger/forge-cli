@@ -20,8 +20,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from fluid_build._errors import spell
 from fluid_build.providers._duckdb_compat import (
     first_row,
+    has_no_value,
     json_read,
-    json_type,
     pin_session_zone_to_utc,
 )
 from fluid_build.providers._duckdb_names import PlainNames
@@ -397,7 +397,7 @@ class LocalValidationProvider(ValidationProvider):
                     fields.append(
                         FieldSchema(
                             name=col_name,
-                            type=json_type(col_type) if read_fn == "read_json_auto" else col_type,
+                            type=col_type,
                             mode="NULLABLE",
                         )
                     )
@@ -529,11 +529,20 @@ class LocalValidationProvider(ValidationProvider):
         if expected_fields:
             nulls = _null_counts(actual_schema)
             required = {f.name.lower() for f in expected_fields if f.mode.upper() == "REQUIRED"}
+            said = {f.name.lower(): f.type for f in expected_fields}
             schema_issues = self.compare_schemas(
                 expected_fields,
                 [
                     replace(f, mode="REQUIRED") if f.name.lower() in required & set(nulls) else f
-                    for f in actual_schema.fields
+                    for f in (
+                        # A column without any value has no type that could be another one.
+                        (
+                            replace(f, type=said[f.name.lower()])
+                            if has_no_value(str(f.type)) and f.name.lower() in said
+                            else f
+                        )
+                        for f in actual_schema.fields
+                    )
                 ],
                 inferred_from=_file_kind(actual_schema),
             )

@@ -207,12 +207,23 @@ def _returns(tmp_path: Path, *late: str) -> LocalValidationProvider:
     return LocalValidationProvider({"base_dir": str(tmp_path)})
 
 
-@pytest.mark.parametrize("declared", ["string", "json"])
-def test_a_json_field_without_any_value_is_read_as_json(tmp_path: Path, declared: str):
+@pytest.mark.parametrize("declared", ["string", "json", "date", "decimal(12,2)", "array<string>"])
+@pytest.mark.parametrize("kind", ["json", "parquet"])
+def test_a_column_without_any_value_fits_every_declared_type(
+    tmp_path: Path, declared: str, kind: str
+):
     """DuckDB 2.0's own type for it, ``"NULL"``, was held against the declared one."""
     provider = _returns(tmp_path)
-    spec = _spec("returns.json", ("book_id", "string"), ("fee", declared))
-    result = provider.validate_resource(spec, provider.get_resource_schema(spec))
+    if kind == "parquet":
+        con = duckdb.connect()
+        source, target = tmp_path / "returns.json", tmp_path / "returns.parquet"
+        con.execute(f"COPY (SELECT * FROM read_json_auto('{source}')) TO '{target}'")
+        con.close()
+    spec = _spec(f"returns.{kind}", ("book_id", "string"), ("fee", declared))
+    schema = provider.get_resource_schema(spec)
+    if schema.fields[1].type != '"NULL"':
+        pytest.skip("DuckDB 1.5 gives such a field the type JSON")
+    result = provider.validate_resource(spec, schema)
     assert [i for i in result.issues if i.category == "type_mismatch"] == []
 
 

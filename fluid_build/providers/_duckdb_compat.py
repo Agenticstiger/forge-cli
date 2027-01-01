@@ -35,7 +35,8 @@ These 2.0 changes reach the engine (duckdb-python v2.0.0 release notes,
 * A field of a JSON file that is null in every record the reader samples (20,480 records, 32
   files) is a column of type ``"NULL"`` where 1.5 made it ``JSON``, and every value the field
   has further down is read as null, without an error. :func:`json_read` takes the types of the
-  whole file there, and :func:`json_type` says ``JSON`` of a field without any value.
+  whole file there. A field without any value keeps that type, which is like no declared one:
+  :func:`has_no_value` tells it.
 
 Nothing here imports duckdb at module level: callers pass what they hold, and
 :func:`query_relation` reads the installed version when it runs.
@@ -139,8 +140,9 @@ def one_row(result: Any) -> Tuple[Any, ...]:
 
 
 #: How DuckDB 2.0 says that it saw no value of a JSON field, of an element of a list or of a
-#: field of an object: ``"NULL"``, ``"NULL"[]``, ``STRUCT(a "NULL")``.
-_NO_VALUE_SEEN = '"NULL"'
+#: field of an object: ``"NULL"``, ``"NULL"[]``, ``STRUCT(a "NULL")``. A field that is named
+#: ``NULL`` has its type after the name.
+_NO_VALUE_SEEN = re.compile(r'"NULL"(?=$|[,)\[])')
 #: The options with which ``read_json`` types a column by every record of every file.
 _EVERY_RECORD = ", sample_size=-1, maximum_sample_files=-1)"
 
@@ -161,10 +163,10 @@ def json_read(
             return con.execute(f"DESCRIBE {sql}").fetchall()
 
     sampled = {str(row[0]): str(row[1]) for row in describe(select_sql)}
-    unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN in said]
+    unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN.search(said)]
     if not unseen or reads_every_record(select_sql):
         return select_sql
-    if all(sampled[name] == _NO_VALUE_SEEN for name in unseen):
+    if all(has_no_value(sampled[name]) for name in unseen):
         # A scan for a value is some times faster than one for the types.
         if not _has_a_value(con, select_sql, unseen):
             return select_sql
@@ -186,10 +188,10 @@ def _has_a_value(con: Any, select_sql: str, names: Sequence[str]) -> bool:
     return any(one_row(con.execute(f"SELECT {counts} FROM ({read})")))  # nosec B608
 
 
-def json_type(said: str) -> str:
-    """The type ``said`` of a column of a JSON file as DuckDB 1.5 says it: ``JSON`` for what has
-    no value. A declared type is compared with it, and ``"NULL"`` is like none."""
-    return said.replace(_NO_VALUE_SEEN, "JSON")
+def has_no_value(said: str) -> bool:
+    """Whether ``said`` is the type DuckDB 2.0 gives a column that is null in every row. It is no
+    type of the data, so it contradicts no declared one."""
+    return said == '"NULL"'
 
 
 def reads_every_record(select_sql: str) -> bool:
@@ -342,8 +344,8 @@ __all__ = [
     "NO_ROWS_TO_WRITE",
     "STORAGE_COMPATIBILITY_VERSION",
     "first_row",
+    "has_no_value",
     "json_read",
-    "json_type",
     "one_row",
     "query_relation",
     "reads_every_record",

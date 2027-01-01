@@ -23,6 +23,7 @@ duckdb = pytest.importorskip("duckdb")
 from fluid_build.providers._duckdb_compat import (  # noqa: E402
     STORAGE_COMPATIBILITY_VERSION,
     first_row,
+    has_no_value,
     json_read,
     one_row,
     query_relation,
@@ -285,6 +286,12 @@ def _read(path: Path) -> Any:
     return con, select, json_read(con, select, describe), asked
 
 
+def test_a_column_has_no_value_by_the_type_alone():
+    assert has_no_value('"NULL"')
+    for said in ("JSON", "VARCHAR", '"NULL"[]', 'STRUCT("NULL" BIGINT)', "NULL"):
+        assert not has_no_value(said)
+
+
 def test_json_read_keeps_a_value_that_comes_after_the_nulls(tmp_path):
     con, _, read, _ = _read(_returned(tmp_path, '"2026-01-31"', "null"))
     late = con.execute(f"SELECT returned FROM ({read}) WHERE id > 90000 ORDER BY id").fetchall()
@@ -298,8 +305,9 @@ def test_json_read_keeps_a_value_that_comes_after_the_nulls(tmp_path):
         ('"it\'s \\"kg\\"": null', '"it\'s \\"kg\\"": 3.75'),
         ('"box": {"kg": null}', '"box": {"kg": 3.75}'),
         ('"kg": null, "box": [null]', '"kg": 3.75, "box": [null]'),
+        ('"box": {"NULL": null}', '"box": {"NULL": 3.75}'),
     ],
-    ids=["names that differ in case", "a name with quotes", "of an object", "beside a list"],
+    ids=["names that differ in case", "a name with quotes", "of an object", "a list", "named NULL"],
 )
 def test_json_read_finds_the_value_of_any_field(tmp_path, early, late):
     path = tmp_path / "parcels.json"
@@ -317,7 +325,7 @@ def test_json_read_takes_the_types_of_the_whole_file_only_there(tmp_path):
     _, select, read, asked = _read(_returned(tmp_path, "null"))
     assert read == select and len(asked) == 1
     path = tmp_path / "full.json"
-    path.write_text('{"id": 1, "returned": "2026-01-31"}\n', encoding="utf-8")
+    path.write_text('{"id": 1, "box": {"NULL": 1}}\n', encoding="utf-8")
     _, select, read, asked = _read(path)
     assert read == select and len(asked) == 1
 

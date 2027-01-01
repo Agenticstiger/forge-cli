@@ -10,5 +10,5 @@
   - **Was a file loaded with DuckDB 2.0 and is such a column empty?** Load the file once more.
 - **A JSON field without any value fits its declared type again.** With DuckDB 2.0 a declared date
   or number that was null in every record stopped the load with `type_changed`, and `fluid test`
-  was red for a declared string. It lands as declared, or as JSON where it is not declared, as with
-  DuckDB 1.5.
+  was red for a declared string. Such a column now lands as declared, and an append takes the file
+  of an earlier run that holds it.

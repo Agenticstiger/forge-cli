@@ -23,6 +23,7 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build._errors import SchemaDriftError  # noqa: E402
 from fluid_build.build_runners.duckdb import _declared_types  # noqa: E402
+from fluid_build.providers._duckdb_sandbox import duckdb_version  # noqa: E402
 
 from .test_duckdb_csv_declared_types import (  # noqa: E402
     contract,
@@ -36,6 +37,9 @@ VERSIONS = ["0.7.6", "0.7.7", "0.8.0-preview.1"]
 BEFORE = VERSIONS[:2]
 KINDS = ["csv", "json", "sqlite"]
 UUID = "550e8400-e29b-41d4-a716-446655440000"
+DUCKDB_2 = duckdb_version(duckdb) >= (2, 0, 0)
+#: The type of a JSON field without any value: DuckDB 2.0's and 1.5's.
+NO_TYPE = ['"NULL"', "JSON"]
 
 
 def extension(name: str) -> None:
@@ -481,7 +485,8 @@ class TestJsonFiles:
             ("double", "DOUBLE"),
             ("boolean", "BOOLEAN"),
             ("decimal(12,2)", "DECIMAL(12,2)"),
-            (None, "JSON"),
+            ("array<string>", None),
+            (None, None),
         ],
     )
     def test_a_field_without_any_value_fits_every_declared_type(
@@ -491,18 +496,20 @@ class TestJsonFiles:
         count: int,
         policy: Optional[str],
         declared: Optional[str],
-        lands: str,
+        lands: Optional[str],
     ) -> None:
-        """An order is not returned in the first month. DuckDB 2.0's own type for such a column
-        fits no declared type: the gate stopped the load, or ``fluid test`` was red after it."""
+        """No order is returned in the first month. DuckDB 2.0's own type for such a column fits
+        no declared one: the gate stopped the load, or ``fluid test`` was red after it."""
         put("parcels.ndjson", _nulls("returned", count))
         columns = {"id": "bigint", **({"returned": declared} if declared else {})}
         if policy and not declared:
             pytest.skip("strict refuses a column that is not declared")
+        if declared == "array<string>" and not DUCKDB_2:
+            pytest.skip("DuckDB 1.5 gives such a field the type JSON, which is no array")
         document = contract(version, columns=columns, streams=["parcels.ndjson"], policy=policy)
         assert load(document, work) == 0
         types, rows = _file("out/loans.parquet")
-        assert types == {"id": "BIGINT", "returned": lands}
+        assert types["id"] == "BIGINT" and types["returned"] in ([lands] if lands else NO_TYPE)
         assert len(rows) == count and {row[1] for row in rows} == {None}
 
     @pytest.mark.parametrize("version", VERSIONS)
@@ -517,12 +524,51 @@ class TestJsonFiles:
         document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
         assert load(document, work) == 0
         con = duckdb.connect()
-        con.execute(
-            "COPY (SELECT * REPLACE (CAST(note AS JSON) AS note) "
-            "FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'"
-        )
+        con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
         con.close()
         assert _file("out/loans.parquet") == _file("plain.parquet")
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", ["string", "date"])
+    def test_an_append_takes_a_file_that_holds_such_a_column(
+        self, work: Path, version: str, declared: str
+    ) -> None:
+        """An earlier release wrote it with DuckDB's own type. It has no row that could change."""
+        document = contract(
+            version,
+            columns={"id": "bigint", "returned": declared},
+            streams=["parcels.ndjson"],
+            mode="incremental_append",
+        )
+        put("parcels.ndjson", _nulls("returned", 3))
+        con = duckdb.connect()
+        Path("out").mkdir()
+        con.execute(
+            "COPY (SELECT range AS id, NULL AS returned FROM range(-3, 0)) TO 'out/loans.parquet'"
+        )
+        con.close()
+        if not DUCKDB_2:
+            pytest.skip("DuckDB 1.5 writes such a column as INTEGER")
+        assert load(document, work) == 0
+        put("parcels.ndjson", '{"id": 7, "returned": "2026-01-31"}\n')
+        assert load(document, work) == 0
+        rows = dict(_file("out/loans.parquet")[1])
+        assert sorted(rows) == [-3, -2, -1, 0, 1, 2, 7]
+        assert {n: str(value) for n, value in rows.items() if value} == {7: "2026-01-31"}
+
+    @pytest.mark.parametrize("version", BEFORE)
+    def test_a_second_look_that_fails_says_so(
+        self, work: Path, caplog, monkeypatch, version: str
+    ) -> None:
+        def fails(*_args: Any) -> str:
+            raise duckdb.IOException("the address of zebracorn did not answer")
+
+        monkeypatch.setattr(_declared_types, "json_read", fails)
+        put("parcels.ndjson", _nulls("returned", 3))
+        document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        (line,) = lines(caplog, "later_values_not_checked")
+        assert "parcels.ndjson" in line and "IOException" in line and "zebracorn" not in line
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
