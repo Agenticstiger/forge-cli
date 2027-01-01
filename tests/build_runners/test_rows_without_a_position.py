@@ -291,10 +291,13 @@ class _Branches:
 
     def start_anew(self) -> None:
         """The way the message names."""
-        named = self.library.caplog.text.split("delete the folders ")[1].split(" beside")[0]
-        for folder in named.replace(" and ", ", ").split(", "):
-            assert (self.library.folder / folder).is_dir() or "load" in folder or "west" in folder
-            shutil.rmtree(self.library.folder / folder, ignore_errors=True)
+        way = self.library.caplog.text.rpartition("empty it")[2]
+        assert "run each of these builds again: " in way
+        if "delete the folders " in way:
+            named = way.split("delete the folders ")[1].split(" beside")[0]
+            for folder in named.replace(" and ", ", ").split(", "):
+                assert folder.startswith(".fluid/runs/") and folder.count("/") == 3
+                shutil.rmtree(self.library.folder / folder, ignore_errors=True)
         (self.library.folder / BASE).unlink()
 
 
@@ -305,7 +308,8 @@ class TestBuildsThatFillOnePlace:
         With a position after the greatest of them, its rows with lower ids never came."""
         branches = _Branches(library, version=version)
         assert branches.run("load") == ""
-        assert branches.run("west") == "first_beside"
+        assert branches.run("west") == "first_beside!"  # nothing shows that it is the first one
+        assert f".fluid/runs/{PRODUCT}/west was lost, they come twice" in library.said
         assert library.ids(BASE) == branches.every_row()
         for build, more in (("load", 11), ("west", 7), ("west", 20), ("load", 12)):
             assert branches.run(build, more) == ""
@@ -335,10 +339,11 @@ class TestBuildsThatFillOnePlace:
         said = branches.run("west", 7)
         text = library.caplog.text
         assert "west" in text and "load fills" in text
-        assert f".fluid/runs/{PRODUCT}/west and .fluid/runs/{PRODUCT}/load" in text
-        if version == NEW:
+        if version == NEW:  # nothing is kept, so there is nothing to delete
             assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
-        else:  # as before, with a warning
+            assert "empty it and run each of these builds again: west and load." in text
+        else:  # as before, with a warning; the run leaves a position
+            assert f".fluid/runs/{PRODUCT}/west and .fluid/runs/{PRODUCT}/load" in text
             assert library.code == 0 and said == "none_kept!"
             assert library.ids(BASE).count(4) == 2
         branches.start_anew()
@@ -474,6 +479,44 @@ class TestWhoseRowsAreThere:
             assert library.code == 0 and said == "none_kept!"
         assert "load fills the place too" in library.caplog.text
 
+    def test_late_rows_of_the_other_one_are_counted(self, library, version):
+        """Its run counts them before it splits them off into the file beside the place."""
+        branches = _Branches(library, version=version)
+        for build in branches.contract["builds"]:
+            build["properties"]["source"]["reader"]["columns"] = None
+        seen = {"name": "event_time", "type": "timestamp"}
+        branches.contract["exposes"][0]["contract"]["schema"].append(seen)
+        source = branches.contract["builds"][1]["properties"]["source"]
+        source["watermark"] = {"strategy": "high_water_mark", "allowedLateness": "PT1H"}
+        for build in branches.contract["builds"]:
+            del build["properties"]["source"]["reader"]["columns"]
+        west = "id,town,event_time\n4,Bern,2026-01-01 12:00:00\n5,Bern,2026-01-01 09:00:00\n"
+        load = "id,town,event_time\n1,Bern,2026-01-01 12:00:00\n2,Bern,2026-01-01 12:30:00\n"
+        (library.folder / "west.csv").write_text(west, encoding="utf-8")
+        (library.folder / "loans.csv").write_text(load, encoding="utf-8")
+        for index in (1, 0):
+            library.run_contract(branches.contract, build=index)
+            assert library.code == 0
+        late = BASE.replace(".parquet", "__late_events.parquet")
+        assert (library.ids(BASE), library.ids(late)) == ([1, 2, 4], [5])
+        shutil.rmtree(library.folder / f".fluid/runs/{PRODUCT}/load")
+        said = library.run_contract(branches.contract)
+        if version == NEW:
+            assert library.code == 1 and library.ids(BASE) == [1, 2, 4]
+        else:
+            assert library.code == 0 and said == "none_kept!"
+
+    def test_a_full_refresh_into_the_one_file_of_a_date(self, library, version):
+        """On other dates there can be rows of this build still, so it is told and no more."""
+        dated = "out/2027-01-31/loans.parquet"
+        branches = _Branches(library, dated, version)
+        branches.run("load")
+        branches.run("west")
+        branches.run("load", mode=FULL)
+        assert branches.run("west", 7) == "replaced_since!" and library.code == 0
+        assert "full refresh of load" in library.said
+        assert branches.run("west", 8) == ""
+
     def test_a_full_refresh_of_the_other_one_takes_them_away(self, library, version):
         branches = _Branches(library, version=version)
         branches.run("load")
@@ -537,6 +580,48 @@ class TestWhoseRowsAreThere:
         assert library.ids(BASE) == branches.every_row()
 
 
+class TestTwoPlacesOfTwoBuilds:
+    """Each environment has a place of its own, and the folder of a build holds the state of all."""
+
+    def _go(self, library: Library, branches: _Branches, place: str) -> List[int]:
+        codes = []
+        branches.contract["exposes"][0]["binding"]["location"]["path"] = place
+        for build in ("load", "west"):
+            branches.run(build)
+            codes.append(library.code)
+        return codes
+
+    def test_the_way_out_of_one_leaves_the_other_alone(self, library):
+        """It deleted the positions of every place, and so the other one stopped again."""
+        branches = _Branches(library)
+        places = ("out/dev/loans.parquet", "out/prod/loans.parquet")
+        for place in places:
+            assert self._go(library, branches, place) == [0, 0]
+        _lose_the_state(library)
+        for place in places:
+            assert self._go(library, branches, place) == [1, 1]
+            assert "Else empty it and run each of these builds again: west and load." in (
+                library.caplog.text
+            )
+            (library.folder / place).unlink()
+            assert self._go(library, branches, place) == [0, 0]
+        for place in places * 2:
+            assert self._go(library, branches, place) == [0, 0]
+            assert library.ids(place) == branches.every_row()
+
+    def test_a_way_out_that_deletes_the_positions_of_another_place_says_so(self, library):
+        branches = _Branches(library)
+        dev, prod = "out/dev/loans.parquet", "out/prod/loans.parquet"
+        for place in (dev, prod):
+            self._go(library, branches, place)
+        shutil.rmtree(library.folder / f".fluid/runs/{PRODUCT}/west")
+        branches.run("west")
+        assert library.code == 1
+        assert f"These folders hold the positions of {dev} too: empty that as well" in (
+            library.caplog.text
+        )
+
+
 class TestABuildThatTheContractHasNoMore:
     """Its rows can be the ones of this build under the name that it had before, or not."""
 
@@ -578,11 +663,40 @@ class TestABuildThatTheContractHasNoMore:
 
     def test_another_build_reads_its_whole_source(self, library):
         branches, contract = self._stopped(library)
-        self._moves(library, "is another one")
+        self._moves(library, "never had another name")
         (library.folder / "west.csv").write_text("id,town\n2,Bern\n8,Bern\n", encoding="utf-8")
         assert library.run_contract(contract, build=1) == "first_beside!" and library.code == 0
         assert library.ids(BASE) == sorted([*branches.every_row(), 2, 8])
         assert library.run_contract(contract, build=1) == "" and library.code == 0
+        # A way out that is named later does not ask to run the one that is gone.
+        shutil.rmtree(library.folder / f".fluid/runs/{PRODUCT}/river/cursors")
+        library.run_contract(contract, build=1)
+        assert library.code == 1
+        assert "run each of these builds again: river and load. Each" in library.caplog.text
+        assert "The rows of west do not come back." in library.caplog.text
+
+    def test_two_new_names_in_one_change(self, library):
+        """Each of the old ones can be this one."""
+        branches = _Branches(library)
+        branches.run("load")
+        branches.run("west")
+        contract = copy.deepcopy(branches.contract)
+        for build, name in zip(contract["builds"], ("loans", "river"), strict=True):
+            build["id"] = name
+        library.source(0)
+        (library.folder / "loans.csv").write_text("id,town\n11,Bern\n", encoding="utf-8")
+        for index, (before, now) in enumerate((("load", "loans"), ("west", "river"))):
+            library.run_contract(contract, build=index)
+            if index == 0:
+                assert library.code == 1
+                text = library.caplog.text
+                assert "If this build is load or west under a new name" in text
+                assert f"/{PRODUCT}/load or .fluid/runs/{PRODUCT}/west, the one it was," in text
+            state = library.folder / ".fluid" / "runs" / PRODUCT
+            shutil.rmtree(state / now, ignore_errors=True)
+            (state / before).rename(state / now)
+            assert library.run_contract(contract, build=index) == "" and library.code == 0
+        assert library.ids(BASE) == [1, 2, 3, 4, 5, 6, 10, 11]
 
 
 class TestBefore08:
@@ -653,7 +767,7 @@ class TestBigQuery:
     def test_two_builds_fill_one_table(self, library, tables, version):
         branches = _Branches(library, self.TABLE, version)
         said = [branches.run("load"), branches.run("west"), branches.run("west", 7)]
-        assert said == ["", "first_beside", ""]
+        assert said == ["", "first_beside!", ""]
         assert sorted(tables.ids["shelf.base.loans"]) == branches.every_row()
 
     def test_before_0_8(self, library, tables):
@@ -759,4 +873,4 @@ class TestABucket:
             assert sorted(i for ids in self._ids(shelf, library).values() for i in ids) == (
                 branches.every_row()
             )
-        assert said == ["", "first_beside", "", "", "", ""]
+        assert said == ["", "first_beside!", "", "", "", ""]

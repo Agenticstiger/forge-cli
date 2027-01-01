@@ -101,18 +101,18 @@ def holds_rows(ctx: Any, path: str, sink_format: str) -> Optional[bool]:
 
 
 @contextlib.contextmanager
-def _rows_in(ctx: Any, path: str, sink_format: str) -> Iterator[Tuple[Any, str]]:
-    """A connection and what it reads the rows of the place of ``path`` from: on any date, with
-    the late ones in the file beside each."""
+def _rows_in(ctx: Any, path: str, sink_format: str, *, late: bool) -> Iterator[Tuple[Any, str]]:
+    """A connection and what it reads the rows of the place of ``path`` from: on any date, and with
+    ``late`` also from the file of late rows beside each."""
     from fluid_build.providers._sql_safety import quote_ansi_string_literal
 
     from . import runner
 
     reader = runner._SINK_READERS[sink_format]
     files = files_on_any_date(ctx, path)
-    if runner._late_split_plan(ctx) is not None:
-        late = [runner._late_file_path(file) for file in files]
-        files += [file for file in late if os.path.isfile(file)]
+    if late:
+        beside = [runner._late_file_path(file) for file in files]
+        files += [file for file in beside if os.path.isfile(file)]
     con = runner._connect_for_destination(ctx, also=files)
     try:
         if len(files) == 1:
@@ -135,7 +135,8 @@ def count_rows(ctx: Any, path: str, sink_format: str) -> Optional[int]:
     if runner._is_remote_uri(path):
         return None
     try:
-        with _rows_in(ctx, path, sink_format) as (con, rows):
+        # Another build can split off late rows, whatever this one does.
+        with _rows_in(ctx, path, sink_format, late=True) as (con, rows):
             return int(con.execute(f"SELECT count(*) FROM {rows}").fetchall()[0][0])
     except Exception as exc:  # noqa: BLE001 - what cannot be looked at is not counted
         LOG.info("duckdb.position.place_not_read err=%s", type(exc).__name__)
@@ -150,7 +151,8 @@ def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
 
     sink_format = (ctx.sink.format or "parquet").lower()
     path = runner._resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
-    with _rows_in(ctx, path, sink_format) as (con, rows):
+    late = runner._late_split_plan(ctx) is not None
+    with _rows_in(ctx, path, sink_format, late=late) as (con, rows):
         columns = con.execute(f"DESCRIBE SELECT * FROM {rows}").fetchall()
         types = {str(column[0]).lower(): str(column[1]).upper() for column in columns}
         if field.lower() not in types:

@@ -259,6 +259,11 @@ def run_that_wrote(records: Sequence[Any], stream: str, uri: str) -> str:
     return ""
 
 
+#: What ``facets.landed.rows_from`` says of a count that the write itself gave, with the rows that
+#: a late-arrival split has moved into the file beside it since.
+_COUNTED_AS_WRITTEN = ("write", "write_before_late_arrival_split")
+
+
 class Landing(NamedTuple):
     """Where a run put the rows of a stream, when it started and in which ``source.mode``."""
 
@@ -290,7 +295,7 @@ def landings(records: Sequence[Any], stream: Optional[str]) -> List[Landing]:
                     run, began = (str(record.get(k) or "") for k in ("run_id", "started_at"))
                     mode = str(landed.get("mode") or "")
                     rows = _rows_of(load, "output_rows") if table else None
-                    if not table and landed.get("rows_from") == "write":
+                    if not table and landed.get("rows_from") in _COUNTED_AS_WRITTEN:
                         rows = result.get("records")
                     counted = rows if isinstance(rows, int) else None
                     found.append(Landing(run, str(place), began, mode, counted))

@@ -57,6 +57,9 @@ LOG = logging.getLogger("fluid.build_runners._position")
 
 _ENVIRONMENT: ContextVar[Optional[str]] = ContextVar("position_environment", default=None)
 
+#: Below ``.fluid/runs``, where a message asks to move the state of a build that is no more.
+_ASIDE = "gone/"
+
 
 @contextlib.contextmanager
 def positions_for(environment: Optional[str]) -> Iterator[None]:
@@ -252,15 +255,16 @@ class _Choice:
         ``""`` for this one: then the rows there are its rows, and the position is not theirs.
         ``None`` when there is none."""
         since = position.cursor.updated_at
-        beside: List[Tuple[str, List[Landing]]] = []
-        # A full refresh writes the file of one date; of another build's, nobody knows what is left.
-        if not self._has_a_date():
-            # Asked in every run, so only what is newer than the position is read.
-            beside = _landings_beside(
-                self.store, self.product, self.build, self.run, after=position.run
-            )
+        # Asked in every run, so only what is newer than the position is read.
+        beside = _landings_beside(
+            self.store, self.product, self.build, self.run, after=position.run
+        )
         for name, landed in (("", self._landings(since)), *beside):
             for landing in landed:
+                # A full refresh writes the file of one date. Another build's counts where that is
+                # the very file of this run.
+                if name and self.place.spelled(landing.place) != self.place.name:
+                    continue
                 # The ids of runs sort by their time, more finely than the clock of a position.
                 # Only the time is there for one that a release before 0.60.0 reached.
                 after = landing.run > position.run if position.run else landing.started_at >= since
@@ -314,6 +318,12 @@ class _Choice:
     def _gone(self) -> List[str]:
         """The builds with rows here that the contract has no more."""
         return [name for name in self._builds_here if self._is_in_no_contract(name)]
+
+    @functools.cached_property
+    def _gone_for_good(self) -> List[str]:
+        """The names of the builds whose rows nobody can bring back."""
+        aside = (name.removeprefix(_ASIDE) for name in self._builds_here if name.startswith(_ASIDE))
+        return sorted({*self._gone, *aside})
 
     @functools.cached_property
     def _others(self) -> List[str]:
@@ -399,7 +409,8 @@ class _Choice:
             return known
         refreshed = self._written_anew_after(position)
         if refreshed is not None:
-            if self.from_08:
+            # On other dates there can be rows of this build still: nobody knows which are gone.
+            if self.from_08 and not (refreshed and self._has_a_date()):
                 return self.without_a_position(position.folder)
             self._say_refreshed(position.folder, refreshed)
         unproven = position.place is None and self._can_be_of_another_build()
@@ -445,6 +456,26 @@ class _Choice:
         return Known.ALL
 
     # ── what it says ────────────────────────────────────────────────────
+    def _positions_of(self, build: str) -> List[KeptPosition]:
+        product, _, name = build.rpartition("/")
+        with contextlib.suppress(ValueError, OSError):  # a link that leads out of the store
+            return self.store.positions(product or self.product, name, self.stream, self.folder)
+        return []
+
+    def _has_a_position_here(self, builds: Sequence[str]) -> bool:
+        """Whether one of ``builds`` has a position that its next run into this place can go on
+        from."""
+        return any(
+            position.place is None or self.is_here(position.place)
+            for build in builds
+            for position in self._positions_of(build)
+        )
+
+    def _places_elsewhere(self, builds: Sequence[str]) -> List[str]:
+        """The other places that ``builds`` have a position for."""
+        kept = (position.place for build in builds for position in self._positions_of(build))
+        return sorted({place for place in kept if place and not self.is_here(place)})
+
     def _folder_of(self, build: str) -> str:
         """Where the state of ``build`` is, beside the contract."""
         return f".fluid/runs/{build if '/' in build else f'{self.product}/{build}'}"
@@ -456,15 +487,17 @@ class _Choice:
                 "Bring back the folder .fluid, if the one of the last runs was lost. Else "
                 f"{self._how_to_start_anew(folder)}"
             )
-        before, own = self._folder_of(self._gone[-1]), self._folder_of(self.build)
-        aside = [f"{self._folder_of(name)} to .fluid/runs/gone/{name}" for name in self._gone]
-        whose = "their rows are" if len(self._gone) > 1 else "its rows are"
+        own, gone = self._folder_of(self.build), self._gone
+        before = " or ".join(map(self._folder_of, gone))
+        aside = [f"{self._folder_of(name)} to .fluid/runs/{_ASIDE}{name}" for name in gone]
+        whose, which = ("their", ", the one it was,") if len(gone) > 1 else ("its", "")
         return (
-            f"The contract has no build {_listed(self._gone)} any more, and {whose} there. If this "
-            f"build is {self._gone[-1]} under a new name, delete the folder {own} beside the "
-            f"contract, rename {before} to {own} and run again: the run goes on from its position. "
-            f"If this build is another one, move {_listed(aside)} and run again: the run reads its "
-            "whole source."
+            f"The contract has no build {_listed(gone)} any more, and {whose} rows are there. If "
+            f"this build is {' or '.join(gone)} under a new name, delete the folder {own} beside "
+            f"the contract, rename {before}{which} to {own} and run again: the run goes on from "
+            "its position. Only if this build is a new one, which never had another name, move "
+            f"{_listed(aside)} and run again: the run reads its whole source, and rows that are "
+            "there already would come twice."
         )
 
     def _how_to_start_anew(self, folder: str) -> str:
@@ -474,13 +507,28 @@ class _Choice:
             # Their rows go too, and their positions would not bring them back. Without the
             # records, each of them has its first load again. So has this one without those of a
             # build that is gone.
-            builds = [self.build, *self._others]
-            folders = [self._folder_of(name) for name in (*builds, *self._gone)]
-            return (
-                f"empty it{' on every date' if dated else ''}, delete the folders "
-                f"{_listed(folders)} beside the contract and run each of these builds again: "
-                f"{_listed(builds)}. Each of them reads its whole source then."
+            builds = [self.build, *(name for name in self._others if not name.startswith(_ASIDE))]
+            way = f"empty it{' on every date' if dated else ''}"
+            elsewhere: List[str] = []
+            # Before FLUID 0.8 this very run goes on, and leaves a record and a position.
+            if self._landed or not self.from_08 or self._has_a_position_here(builds):
+                named = dict.fromkeys((*builds, *self._others, *self._gone))
+                folders = [self._folder_of(name) for name in named]
+                way += f", delete the folders {_listed(folders)} beside the contract"
+                elsewhere = self._places_elsewhere(builds)
+            way += (
+                f" and run each of these builds again: {_listed(builds)}. Each of them reads its "
+                "whole source then."
             )
+            if self._gone_for_good:
+                way += f" The rows of {_listed(self._gone_for_good)} do not come back."
+            if elsewhere:
+                shown = _listed([excerpt(name) for name in elsewhere])
+                way += (
+                    f" These folders hold the positions of {shown} too: empty that as well, and "
+                    "load it again, or its rows come twice."
+                )
+            return way
         return (
             f"empty it{' on every date' if dated else ''}, delete the file {file} beside the "
             "contract (only the file, not its folder) and run again: that run reads the whole "
@@ -522,20 +570,29 @@ class _Choice:
         """The first load of a build into a place that others fill. That is how it is meant, for
         builds of one contract. Another product can be this one under the id it had before."""
         landed = self._builds_here
-        strange = [name for name in landed if "/" in name]
+        strange = [name for name in landed if "/" in name and not name.startswith(_ASIDE)]
+        # Without a run on record, this can be one whose state was lost.
+        unknown = not self.kept and not self._landings(None)
+        doubt = ""
+        if strange:
+            are = "are" if len(strange) > 1 else "is"
+            doubt = (
+                f" If {_listed(strange)} {are} this product under the id it had before, rows come "
+                "twice."
+            )
+        elif unknown:
+            doubt = (
+                f" There is no run of it on record: if it had rows there before, and its folder "
+                f"{self._folder_of(self.build)} was lost, they come twice."
+            )
         LOG.log(
-            logging.WARNING if strange else logging.INFO,
+            logging.WARNING if doubt else logging.INFO,
             "acquisition.position.first_beside stream=%s: the rows in %s came from %s. This build "
             "has landed none there yet, so the run reads its whole source and adds it.%s",
             self.stream,
             excerpt(self.place.name),
             _listed(landed),
-            (
-                f" If {_listed(strange)} {'are' if len(strange) > 1 else 'is'} this product under "
-                "the id it had before, rows come twice."
-                if strange
-                else ""
-            ),
+            doubt,
         )
 
     def _say_refreshed(self, folder: str, whose: str) -> None:
