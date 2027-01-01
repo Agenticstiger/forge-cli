@@ -207,11 +207,29 @@ def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
     return expose
 
 
+def _environment(rng: random.Random, outputs: List[str]) -> Dict[str, Any]:
+    """An entry of the ``environments`` block: the owner, and where some outputs are."""
+    entry: Dict[str, Any] = {}
+    if rng.random() < 0.5:
+        entry["metadata"] = {"owner": {"team": rng.choice(["library", "operations"])}}
+    changed = [name for name in outputs if rng.random() < 0.6]
+    rng.shuffle(changed)
+    if changed:
+        entry["exposes"] = []
+    for name in changed:
+        change: Dict[str, Any] = {"exposeId": name, "labels": {"shift": "night"}}
+        if rng.random() < 0.7:
+            place = {"path": f"out/prod/{name}.csv"}
+            change["binding"] = {"platform": "local", "format": "csv", "location": place}
+        entry["exposes"].append(change)
+    return entry
+
+
 def written_contract(rng: random.Random) -> Written:
     """A contract of 0.7.7 as a person might have written it, with something that moves."""
     first = _expose(rng, "out_0")
     first["contract"].setdefault("invariants", [{"id": "always", "check": "loan_id > 0"}])
-    contract = {
+    contract: Dict[str, Any] = {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",
         "id": "library.loans",
@@ -219,6 +237,11 @@ def written_contract(rng: random.Random) -> Written:
         "metadata": {"layer": "Bronze", "owner": {"team": "library"}},
         "exposes": [first] + [_expose(rng, f"out_{i}") for i in range(1, rng.randint(1, 3))],
     }
+    if rng.random() < 0.4:
+        outputs = [expose["exposeId"] for expose in contract["exposes"]]
+        contract["environments"] = {
+            name: _environment(rng, outputs) for name in ("prod", "dev", "1")[: rng.randint(1, 3)]
+        }
     writer = _Writer(rng)
     if rng.random() < 0.3:
         writer.line(writer.note(), False)

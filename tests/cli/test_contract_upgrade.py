@@ -809,6 +809,28 @@ def _expected(old: Dict[str, Any]) -> Dict[str, Any]:
     return {**new, "fluidVersion": NEWEST}
 
 
+def _merged(old: Any, change: Any) -> Any:
+    """What FLUID 0.8.0 makes of ``old`` with ``change``: an object member by member, an output by
+    its name, anything else as a whole. Written here anew, to judge the loader too."""
+    if not isinstance(old, dict) or not isinstance(change, dict):
+        return change
+    out = dict(old)
+    for key, value in change.items():
+        if key == "exposes":
+            by_name = {output["exposeId"]: output for output in value}
+            out[key] = [_merged(o, by_name.get(o["exposeId"], {})) for o in old[key]]
+        else:
+            out[key] = _merged(old.get(key), value)
+    return out
+
+
+def _leaves(node: Any, path: str = "") -> Dict[str, Any]:
+    if isinstance(node, (dict, list)) and node:
+        items = node.items() if isinstance(node, dict) else enumerate(node)
+        return {at: v for key, value in items for at, v in _leaves(value, f"{path}/{key}").items()}
+    return {path: node}
+
+
 def _kept_lines_are_there(old: str, new: str, movable: "set[int]") -> None:
     """Each line of ``old`` that belongs to nothing that moves is in ``new``, in order."""
     rest = iter(new.splitlines())
@@ -822,6 +844,9 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
     made: Written = written_contract(random.Random(seed))
     path = tmp_path / "c.fluid.yaml"
     path.write_bytes(made.text.encode("utf-8"))
+    nights = {"metadata": {"owner": {"team": "nights"}}}
+    if seed % 3 == 0:
+        _put(tmp_path, "c.fluid.prod.yaml", yaml.safe_dump(nights))
 
     upgrade = plan_upgrade(path)
 
@@ -832,6 +857,16 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
     new_text = change.new.decode("utf-8")
     upgrade.write()
     assert compose_contract(path).document == _expected(old)
+    for env, entry in old.get("environments", {}).items():
+        base = {key: value for key, value in old.items() if key != "environments"}
+        overlay = nights if seed % 3 == 0 and env == "prod" else {}
+        chosen = _merged(_merged(base, entry), overlay)
+        assert compose_contract(path, str(env)).document == _expected(chosen)
+        before, after = _leaves(_merged(base, overlay)), _leaves(chosen)
+        said = upgrade.in_force[str(env)]
+        changed = {at for at in {**before, **after} if before.get(at, at) != after.get(at, at)}
+        assert all(any(f"{at}/".startswith(f"{place}/") for place in said) for at in changed)
+        assert bool(said) == bool(changed)
     lost = comments(made.text) - comments(new_text)
     assert sorted(lost.elements()) == sorted(change.lost)
     assert new_text.startswith("\ufeff") == made.text.startswith("\ufeff")
