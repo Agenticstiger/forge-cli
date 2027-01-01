@@ -164,6 +164,7 @@ tests/cli/test_mask_cmd_fix_round.py::TestWholePolicyOnEveryWrittenExpose::test_
 tests/cli/test_mask_cmd_fix_round.py::test_an_expose_a_distortion_recomputes_is_written_though_it_has_no_rule_of_its_own
 tests/cli/test_mask_cmd_fix_round.py::test_naming_an_expose_with_no_masking_rule_is_refused_and_writes_nothing[named0]
 tests/cli/test_mask_cmd_fix_round.py::test_naming_an_expose_with_no_masking_rule_is_refused_and_writes_nothing[named1]
+tests/cli/test_mask_cmd_nulls.py::test_a_json_field_that_is_null_at_first_keeps_its_later_values
 tests/cli/test_mask_cmd_nulls.py::test_a_null_stays_null[rule0-fee]
 tests/cli/test_mask_cmd_nulls.py::test_a_null_stays_null[rule1-borrowed_on]
 tests/cli/test_mask_cmd_nulls.py::test_a_null_stays_null[rule2-shelf]
@@ -1549,3 +1550,9 @@ tests/security/test_auth_mode_value_gate.py::test_generate_iac_masks_the_value_u
 
 # reason: An environment that names another platform keeps the fields of the old place, and 0.8.0 refuses a location field that nothing reads, until the place of the new platform replaces the whole old one.
 tests/iac/test_iac_gcp_platform_first.py::test_an_overlay_that_only_rebinds_the_platform_leaves_no_table
+
+# reason: The test says what a contract before 0.8 does with its environments block. Read as 0.8.0, the block is applied with --env, until the test keeps its version.
+tests/cli/test_one_contract_two_clouds_pipeline.py::test_the_contract_s_own_environments_block_warns_and_does_not_refuse
+tests/test_environments_block.py::TestBefore08::test_an_overlay_file_leaves_the_block_where_it_is
+tests/test_environments_block.py::TestBefore08::test_its_names_are_no_environments
+tests/test_environments_block.py::TestBefore08::test_nothing_is_applied_and_the_warning_says_so
