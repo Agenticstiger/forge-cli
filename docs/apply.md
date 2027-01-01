@@ -368,6 +368,12 @@ example.
   position, whatever the place. Load each environment from a folder of its own
   there.
 
+  Keep the folder `.fluid` from one run to the next, in a pipeline too. Without it,
+  and after a full refresh, no position is there for the rows of a place. From 0.8
+  on, a DuckDB build then goes on after the greatest value of the `cursor_field`
+  in the place. It stops where that value says nothing, such as a number that is
+  kept as text. Before 0.8 it adds every row again, and a warning says so first.
+
 ---
 
 ## Contract validation

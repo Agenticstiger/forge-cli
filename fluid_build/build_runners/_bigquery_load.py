@@ -62,7 +62,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from fluid_build._gcp_project import TOFU_PROJECT_ENV
 
@@ -332,6 +332,31 @@ def table_has_rows(target: Mapping[str, Any]) -> bool:
     if emulator_host() is not None:  # it keeps no row count
         return _count_table(client, table_name(target), target.get("location")) > 0
     return bool(table.num_rows or table.streaming_buffer)
+
+
+def greatest_value(
+    target: Mapping[str, Any], column: str
+) -> Optional[Tuple[Any, str, int, int, int]]:
+    """``(greatest value of column, its type, the rows that have it, the rows whose text is a
+    number, all rows)`` in the table of ``target``. ``None`` when it has no such column."""
+    bigquery = _bigquery_module()
+    client = bigquery_client(bigquery, target["project"])
+    fields = {field.name.lower(): field for field in client.get_table(table_name(target)).schema}
+    field = fields.get(column.lower())
+    if field is None:
+        return None
+    name, table = quote_bq_ident(field.name), quote_table_id(table_name(target))
+    numbers = "0"
+    if field.field_type == "STRING":
+        numbers = f"COUNTIF(REGEXP_CONTAINS(TRIM(r.{name}), r'^[+-]?[0-9]+([.,][0-9]+)?$'))"
+    sql = (
+        f"SELECT g.value, COUNTIF(r.{name} = g.value), {numbers}, COUNT(*) FROM {table} AS r "
+        f"CROSS JOIN (SELECT MAX({name}) AS value FROM {table}) AS g GROUP BY g.value"
+    )
+    rows = list(client.query(sql, location=target.get("location")).result())
+    # No row in the table, no group.
+    top, shared, as_numbers, count = rows[0].values() if rows else (None, 0, 0, 0)
+    return top, str(field.field_type), int(shared), int(as_numbers), int(count)
 
 
 def load_file(

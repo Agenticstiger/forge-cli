@@ -16,11 +16,14 @@ first position of a build is kept where every release looks for it.
 
 To read a source again into a place that has its rows doubles them, and to go on into an empty one
 leaves rows out. So each choice here rests on something that shows whose the position is: the place
-written beside it, the run records, or a place without rows. Where nothing does, the run goes on
-as releases before 0.60.0 did, and says how to start anew.
+written beside it, the run records, or a look at the place. Where nothing does, the run goes on as
+releases before 0.60.0 did, and says how to start anew.
 
 A place without rows gets all of them, as dbt builds an incremental model whole where its table
-does not exist (https://docs.getdbt.com/docs/build/incremental-models). Meltano keeps the state
+does not exist (https://docs.getdbt.com/docs/build/incremental-models). A place with rows and no
+position of its own, as after a full refresh or where the folder ``.fluid`` was not kept, would get
+every row a second time. From 0.8 on the run goes on after the greatest value there
+(``duckdb/_rows_alone.py``); before that it says so. Meltano keeps the state
 of a pipeline by the name of the environment (https://docs.meltano.com/guide/integration); here
 the name does not count, because it does not say whether two environments share a place.
 """
@@ -41,8 +44,8 @@ from typing import Any, Callable, Iterator, List, Mapping, Optional, Sequence
 from fluid_build._schema_versions import from_08_on
 from fluid_build.util.excerpt import excerpt
 
-from ._acquisition_destination import places_written
-from ._state import PLACES_FOLDER, FileStateStore, KeptPosition
+from ._acquisition_destination import Landing, landings
+from ._state import FileStateStore, KeptPosition
 
 LOG = logging.getLogger("fluid.build_runners._position")
 
@@ -66,13 +69,15 @@ class Place:
     unless they differ only in a date."""
 
     name: str
-    #: Whether it holds rows, ``None`` when a look at it fails. ``None`` instead of a function
-    #: where nobody can look. Asked only where it decides.
-    has_rows: Optional[Callable[[], Optional[bool]]] = None
+    #: Whether it holds rows, on any date for a name with a date, ``None`` when a look at it fails.
+    #: ``None`` instead of a function where nobody can look. Asked only where it decides.
+    holds: Optional[Callable[[], Optional[bool]]] = None
     #: The same spelling for the name that an earlier run wrote down.
     spelled: Callable[[str], str] = str
     #: Whether it is a file of this machine that is not there.
     is_gone: Callable[[], bool] = lambda: False
+    #: Whether a load adds its rows to the ones that are there. An object in a bucket is replaced.
+    adds: bool = True
 
 
 class Known(Enum):
@@ -85,6 +90,10 @@ class Known(Enum):
     ANOTHER_DATE = "another date"
     #: Nothing shows whose the position is.
     NOTHING = "nothing"
+    #: It holds rows, and there is no position for them.
+    ROWS_ALONE = "rows alone"
+    #: The same, and they are the rows of a full refresh: all that the source had then.
+    REFRESHED = "refreshed"
 
 
 def settle(ctx: Any, stream: str, place: Place) -> Known:
@@ -97,9 +106,7 @@ def settle(ctx: Any, stream: str, place: Place) -> Known:
     if here:
         newest = _newest(here)
         return choice.go_on_from(newest, str(newest.place))
-    if from_08_on(ctx.contract.get("fluidVersion")):
-        return choice.by_place()
-    return choice.one_for_every_place()
+    return choice.by_place() if choice.from_08 else choice.one_for_every_place()
 
 
 class _Choice:
@@ -108,7 +115,8 @@ class _Choice:
     def __init__(self, ctx: Any, stream: str, place: Place) -> None:
         self.store: FileStateStore = ctx.state_store
         self.product, self.build, self.stream = ctx.product_id, ctx.build_id, stream
-        self.place, self.environment = place, _ENVIRONMENT.get()
+        self.place, self.environment, self.run = place, _ENVIRONMENT.get(), str(ctx.run_id)
+        self.from_08 = from_08_on(ctx.contract.get("fluidVersion"))
         # A Meltano build into a local file leaves an empty position: nothing to go on from.
         everything = self.store.positions(self.product, self.build, stream)
         self.kept = [p for p in everything if p.cursor.value not in (None, "", {})]
@@ -120,18 +128,18 @@ class _Choice:
         """From FLUID 0.8 on."""
         if not self.kept:
             # The first load of the build: its position goes where every release looks for it.
-            self._keep("")
-            return Known.ALL
+            return self.without_a_position("")
         if self.store.has_place(self.product, self.build, self.folder):
             # Its position was taken away by hand, as the messages below ask for.
-            self._keep(self.folder, anew=True)
-            return Known.ALL
+            return self.without_a_position(self.folder)
         # Releases before 0.60.0 did not write the place down.
         unnamed = self.kept[0] if self.kept[0].place is None else None
         written = self._written_until(unnamed) if unnamed is not None else []
         if unnamed is not None and written and all(map(self.is_here, written)):
             return self.go_on_from(unnamed, written[0])
-        if self._is_new(unnamed is not None, written):
+        if self._holds_rows_already():
+            return self.without_a_position(self.folder)
+        if self._is_new(unnamed is not None):
             return self._start_anew(unnamed is not None)
         return self._go_on_unproven(unnamed or _newest(self.kept))
 
@@ -140,16 +148,17 @@ class _Choice:
         self._keep("")
         own = next((p for p in self.kept if not p.folder), None)
         if own is None:
+            if self._holds_rows_already() is not False:
+                self._say_rows_twice()
             return Known.ALL
         written = self._written_until(own)
         last = own.place or next(iter(written), None)
         if last is None:
             # An older position without a record: only an empty place shows that it is a new one.
-            if self._is_new(True, []):
+            if self._is_new(unnamed=True):
                 self._say_other_place(None)
         elif self.is_here(last):
-            if self.place.spelled(last) == self.place.name:
-                self._say_if_gone("")
+            return self.go_on_from(own, last)
         elif not self._each_run_has_its_own(written):
             self._say_other_place(last)
         return Known.ALL
@@ -158,17 +167,12 @@ class _Choice:
     def is_here(self, name: str) -> bool:
         return undated(self.place.spelled(name)) == undated(self.place.name)
 
-    def _is_new(self, unnamed: bool, written: Sequence[str]) -> bool:
-        """Whether this place surely has none of the rows. ``unnamed``: there is a position that
-        can be the one of any place, and the runs up to it wrote to ``written``."""
-        if self.place.has_rows is None:
+    def _is_new(self, unnamed: bool) -> bool:
+        """Whether this place surely has none of the rows, on any date. ``unnamed``: there is a
+        position that can be the one of any place."""
+        if self.place.holds is None:
             return not unnamed
-        if unnamed and undated(self.place.name) != self.place.name:
-            # The place of a date is empty before each run. That shows something only where no
-            # earlier run wrote to the place of another date.
-            if not written or any(map(self.is_here, written)):
-                return False
-        return self.place.has_rows() is False
+        return self.place.holds() is False
 
     def _each_run_has_its_own(self, written: Sequence[str]) -> bool:
         """Whether the last runs wrote to a place each that differs in the run's number alone, so
@@ -179,16 +183,63 @@ class _Choice:
     def _written_until(self, position: KeptPosition) -> List[str]:
         """Where the runs on record that can have reached ``position`` put the rows, the newest
         first. A run that started later found no new row, so its place says nothing."""
-        records = self.store.list_runs(self.product, self.build, limit=sys.maxsize)
-        return places_written(records, self.stream, until=position.cursor.updated_at)
+        until = position.cursor.updated_at
+        return [landing.place for landing in self._landings(None) if landing.started_at <= until]
+
+    def _was_refreshed_after(self, position: KeptPosition) -> bool:
+        """Whether a full refresh wrote this place after the run that reached ``position``: then
+        the rows there are its rows, and the position is not theirs."""
+        since = position.cursor.updated_at
+        return any(
+            landing.mode == "full_refresh" and self.is_here(landing.place)
+            for landing in self._landings(since)
+            # The ids of runs sort by their time, more finely than the clock of a position. Only
+            # the time is there for one that a release before 0.60.0 reached.
+            if (landing.run > position.run if position.run else landing.started_at >= since)
+        )
+
+    def _landings(self, since: Optional[str]) -> List[Landing]:
+        """The runs on record that landed the stream, the newest first: all, or at least those
+        that started at ``since`` or later."""
+        limit = 32 if since is not None else sys.maxsize
+        while True:
+            records = self.store.list_runs(self.product, self.build, limit=limit)
+            oldest = records[-1].get("started_at") if records else None
+            if len(records) < limit or str(oldest or "") < str(since):
+                return landings(records, self.stream)
+            limit *= 8
+
+    def _holds_rows_already(self) -> Optional[bool]:
+        """Whether rows are there that this run would add its own to, ``None`` when a look at the
+        place fails."""
+        return self.place.holds() if self.place.adds and self.place.holds else False
 
     # ── what the run does ───────────────────────────────────────────────
     def _keep(self, folder: str, **how: Any) -> None:
         key = (self.product, self.build, self.stream)
-        self.store.keep_position_in(*key, folder, self.place.name, self.environment, **how)
+        self.store.keep_position_in(
+            *key, folder, self.place.name, self.environment, run=self.run, **how
+        )
+
+    def without_a_position(self, folder: str) -> Known:
+        """The run has none for this place, and keeps the one it reaches in ``folder``."""
+        self._keep(folder, anew=True)
+        rows = self._holds_rows_already()
+        if rows is None:
+            self._say_rows_twice()
+        if not rows:
+            return Known.ALL
+        here = (landing for landing in self._landings(None) if self.is_here(landing.place))
+        newest = next(here, None)
+        refreshed = newest is not None and newest.mode == "full_refresh"
+        return Known.REFRESHED if refreshed else Known.ROWS_ALONE
 
     def go_on_from(self, position: KeptPosition, last: str) -> Known:
         """``position`` is the one of this place. The run that reached it wrote to ``last``."""
+        if self._was_refreshed_after(position):
+            if self.from_08:
+                return self.without_a_position(position.folder)
+            self._say_refreshed(position.folder)
         self._keep(position.folder)
         if self.place.spelled(last) == self.place.name:
             self._say_if_gone(position.folder)
@@ -230,26 +281,46 @@ class _Choice:
 
     # ── what it says ────────────────────────────────────────────────────
     def _how_to_start_anew(self, folder: str) -> str:
-        inside = f"{PLACES_FOLDER}/{folder}/" if folder else ""
+        dated = undated(self.place.name) != self.place.name
+        file = self.store.position_file(self.product, self.build, self.stream, folder)
         return (
-            f"empty it, delete the file .fluid/runs/{self.product}/{self.build}/{inside}cursors/"
-            f"{self.stream}.json beside the contract (only the file, not its folder) and run "
-            "again: that run reads the whole source."
+            f"empty it{' on every date' if dated else ''}, delete the file {file} beside the "
+            "contract (only the file, not its folder) and run again: that run reads the whole "
+            "source."
         )
 
     def _say_another_date(self, position: KeptPosition, last: str) -> None:
         """One environment goes on where another one was. That is right for one pipeline that is
-        run with and without ``--env``, and wrong for two that have a year in their names."""
+        run with and without ``--env``, and wrong for two that have a date in their names."""
         LOG.warning(
             "acquisition.position.another_date stream=%s: the last run, %s, wrote to %s, and this "
             "one writes to %s. The two differ only in a date, so they count as one place, and only "
-            "newer rows are loaded. If they are two, give one of them another name. To load every "
-            "row here, %s",
+            "newer rows are loaded. If they are two, give one of them another name: then each gets "
+            "every row.",
             self.stream,
             f"for {position.environment}" if position.environment else "without --env",
             excerpt(last),
             excerpt(self.place.name),
-            self._how_to_start_anew(position.folder),
+        )
+
+    def _say_rows_twice(self) -> None:
+        LOG.warning(
+            "acquisition.position.none_kept stream=%s: no position is kept for %s, and it holds "
+            "rows already or could not be looked at. This run reads the whole source and adds it, "
+            "so rows can be there twice. Keep the folder .fluid beside the contract from one run "
+            "to the next, or empty the place before this run.",
+            self.stream,
+            excerpt(self.place.name),
+        )
+
+    def _say_refreshed(self, folder: str) -> None:
+        LOG.warning(
+            "acquisition.position.refreshed_since stream=%s: a full refresh wrote %s after this "
+            "position was reached. This run goes on from the position, so rows can come twice or "
+            "be left out. To have each row once, %s",
+            self.stream,
+            excerpt(self.place.name),
+            self._how_to_start_anew(folder),
         )
 
     def _say_if_gone(self, folder: str) -> None:
@@ -314,6 +385,11 @@ def undated(name: str) -> str:
     """``name`` with a sign in the place of each date: what places that differ only in a date
     have in common."""
     return _DATE.sub("#", name)
+
+
+def any_date(name: str) -> str:
+    """``name`` as a pattern that the same place has on every date, and maybe other places too."""
+    return _DATE.sub("*", name)
 
 
 #: The members of a location that say which table or file it is, not how to reach it.

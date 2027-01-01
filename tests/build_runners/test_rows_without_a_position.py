@@ -1,0 +1,416 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""An incremental load into a place that holds rows, when no position is kept for them.
+
+That is so after a full refresh, and where the folder ``.fluid`` is not kept from one run to the
+next. The run read the whole source and added every row a second time, with success. Now it says
+so, and from FLUID 0.8 on it goes on after the greatest value in the place, or stops.
+
+BigQuery is a stand-in in this process and S3 is moto: no account and no network.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, Iterator, List, Sequence, Tuple
+
+import pytest
+
+duckdb = pytest.importorskip("duckdb")
+
+from fluid_build.build_runners import _bigquery_load  # noqa: E402
+from fluid_build.build_runners.duckdb import _rows_alone  # noqa: E402
+from fluid_build.build_runners.duckdb import runner as runner_mod  # noqa: E402
+from tests.build_runners import _duckdb_moto  # noqa: E402
+from tests.build_runners.test_position_belongs_to_its_place import (  # noqa: E402
+    BASE,
+    NEW,
+    OLD,
+    Library,
+    _contract,
+    _local,
+    _Tables,
+    upto,
+)
+
+FULL = "full_refresh"
+
+
+@pytest.fixture
+def library(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> Library:
+    return Library(tmp_path, caplog)
+
+
+def _lose_the_state(library: Library) -> None:
+    shutil.rmtree(library.folder / ".fluid")
+
+
+class TestEachRowComesOnce:
+    def test_a_full_refresh_first(self, library):
+        library.run(BASE, mode=FULL)
+        for loans, said in ((4, "from_the_place"), (5, "")):
+            library.source(loans)
+            assert library.run(BASE) == said
+            assert library.ids(BASE) == upto(loans)
+
+    def test_a_full_refresh_between_two_runs(self, library):
+        library.run(BASE)
+        library.source(5)
+        library.run(BASE, mode=FULL)
+        library.source(6)
+        assert library.run(BASE, "prod") == "from_the_place"
+        assert library.ids(BASE) == upto(6)
+        assert library.run(BASE, "prod") == ""
+
+    def test_a_full_refresh_after_a_position_of_a_release_before(self, library):
+        library.run(BASE, version=OLD)
+        library.as_kept_before_0_60()
+        library.source(5)
+        library.run(BASE, version=OLD, mode=FULL)
+        library.source(6)
+        assert library.run(BASE) == "from_the_place"
+        assert library.ids(BASE) == upto(6)
+
+    def test_a_full_refresh_after_rows_left_the_source(self, library):
+        """The position was ahead of the rows, and the next ones were left out."""
+        library.source(5)
+        library.run(BASE)
+        library.source(3)
+        library.run(BASE, mode=FULL)
+        library.source(4)
+        assert library.run(BASE) == "from_the_place"
+        assert library.ids(BASE) == upto(4)
+
+    def test_a_folder_that_is_lost_after_each_run(self, library):
+        """It is a warning then: the rows could be somebody else's."""
+        said = []
+        for loans in (3, 4, 4, 6):
+            library.source(loans)
+            said.append(library.run(BASE))
+            assert library.ids(BASE) == upto(loans)
+            _lose_the_state(library)
+        assert said == ["", *["from_the_place!"] * 3]
+
+    def test_a_full_refresh_of_another_place_changes_nothing(self, library):
+        library.run(BASE)
+        library.run("out/other.parquet", "other", mode=FULL)
+        library.source(4)
+        assert library.run(BASE) == ""
+        assert library.ids(BASE) == upto(4)
+
+    @pytest.mark.parametrize("sink", ["csv", "json"])
+    def test_the_other_formats(self, library, sink):
+        place = {**_local(f"out/loans.{sink}"), "format": sink}
+        for loans, mode in ((3, FULL), (5, "incremental_append")):
+            library.source(loans)
+            contract = _contract(library.folder, place, mode=mode)
+            contract["builds"][0]["properties"]["sink"]["format"] = sink
+            library.run_contract(contract)
+        rows = duckdb.sql(f"select id from '{library.folder}/out/loans.{sink}'").fetchall()
+        assert sorted(row[0] for row in rows) == upto(5)
+
+    def test_a_file_without_rows_gets_all(self, library):
+        file = library.folder / BASE
+        file.parent.mkdir(parents=True)
+        duckdb.sql(f"copy (select 1 as id, 'x' as town where false) to '{file}'")
+        assert library.run(BASE) == ""
+        assert library.ids(BASE) == upto(3)
+
+    def test_late_rows_in_the_file_beside_it_count(self, library, monkeypatch):
+        """They are landed too, and can be the newest."""
+        monkeypatch.setattr(runner_mod, "_late_split_plan", lambda _ctx: ("seen", 60.0))
+        files = {BASE: (1, 2), "out/base/loans__late_events.parquet": (5,)}
+        for name, ids in files.items():
+            file = library.folder / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            values = ", ".join(f"({i})" for i in ids)
+            duckdb.sql(f"copy (select * from (values {values}) as t(id)) to '{file}'")
+        from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
+
+        contract = _contract(library.folder, BASE)
+        ctx = build_acquisition_run_context(contract["builds"][0], contract, library.folder)
+        assert _rows_alone._greatest(ctx, "loans", "id").value == 5
+
+
+class TestAPlaceWithADate:
+    DAY = "out/2027-01-0{}/loans.parquet"
+
+    def test_the_rows_of_every_date_count(self, library):
+        """Each new date got the whole source again."""
+        for day in (1, 2, 3):
+            library.source(day + 1)
+            said = library.run(self.DAY.format(day))
+            _lose_the_state(library)
+        assert said == "from_the_place!"
+        assert [library.ids(self.DAY.format(day)) for day in (1, 2, 3)] == [[1, 2], [3], [4]]
+
+    def test_a_full_refresh_on_another_date(self, library):
+        library.source(1)
+        library.run(self.DAY.format(1))
+        library.source(3)
+        library.run(self.DAY.format(2), mode=FULL)
+        library.source(4)
+        assert library.run(self.DAY.format(3)) == "from_the_place"
+        assert library.ids(self.DAY.format(3)) == [4]
+
+    def test_another_folder_beside_it_does_not_count(self, library):
+        library.run("out/prod/loans.parquet", "prod")
+        _lose_the_state(library)
+        assert library.run(self.DAY.format(1)) == ""
+        assert library.ids(self.DAY.format(1)) == upto(3)
+
+
+def _rows(library: Library, rows: Sequence[Tuple[Any, str]]) -> None:
+    text = "".join(f"{loan},{town}\n" for loan, town in rows)
+    (library.folder / "loans.csv").write_text("id,town\n" + text, encoding="utf-8")
+
+
+def _typed(library: Library, kind: str, **source: Any) -> Dict[str, Any]:
+    contract = _contract(library.folder, BASE, **source)
+    contract["exposes"][0]["contract"]["schema"][0]["type"] = kind
+    return contract
+
+
+class TestTheGreatestValue:
+    def test_rows_that_share_it_are_left_out_and_counted(self, library):
+        """Some of them can be there. Which ones, nobody can tell."""
+        _rows(library, [(1, "Bern"), (2, "Chur")])
+        library.run(BASE, mode=FULL)
+        _rows(library, [(1, "Bern"), (2, "Chur"), (2, "Genf"), (3, "Zug")])
+        assert library.run(BASE) == "from_the_place"
+        (shared,) = library.shared
+        assert "the source has 2 rows with the greatest id of the place, and the place has 1" in (
+            shared
+        )
+        assert library.ids(BASE) == [1, 2, 3]
+        # The way the message names.
+        library.said = shared
+        library.go_the_way_it_names(BASE)
+        library.run(BASE)
+        assert library.ids(BASE) == [1, 2, 2, 3]
+
+    @pytest.mark.parametrize(
+        ("kind", "first", "more"),
+        [
+            ("timestamp", ["2027-01-01 10:00:00", "2027-01-02 23:30:00"], "2027-01-02 23:30:01"),
+            ("date", ["2027-01-01", "2027-01-02"], "2027-01-03"),
+            ("string", ["A1", "A2"], "A3"),
+            ("decimal(12,2)", ["1.10", "1.20"], "1.21"),
+        ],
+    )
+    def test_it_is_compared_as_the_type_it_has(self, library, kind, first, more):
+        _rows(library, [(value, "Bern") for value in first])
+        library.run_contract(_typed(library, kind, mode=FULL))
+        _rows(library, [(value, "Bern") for value in [*first, more]])
+        assert library.run_contract(_typed(library, kind)) == "from_the_place"
+        assert len(library.ids(BASE)) == 3
+
+    @pytest.mark.parametrize(
+        ("there", "now", "first", "more", "why"),
+        [
+            pytest.param("varchar", "string", "7", "12", "text that holds numbers", id="text"),
+            pytest.param(
+                *("date", "timestamp", "2027-01-01", "2027-01-02 08:00:00"),
+                "DATE there and TIMESTAMP in the source",
+                id="a day for a time",
+            ),
+            pytest.param("double", "bigint", "7", "12", "DOUBLE there", id="a rounded number"),
+        ],
+    )
+    def test_one_that_says_nothing_stops_the_run(self, library, there, now, first, more, why):
+        file = library.folder / BASE
+        file.parent.mkdir(parents=True)
+        duckdb.sql(f"copy (select '{first}'::{there} as id, 'Bern' as town) to '{file}'")
+        kept = file.read_bytes()
+        _rows(
+            library,
+            [(first if now != "timestamp" else f"{first} 07:00:00", "Bern"), (more, "Chur")],
+        )
+        library.run_contract(_typed(library, now))
+        assert library.code == 1
+        assert why in library.caplog.text and ".fluid" in library.caplog.text
+        assert first not in library.caplog.text.split("position:")[1].split("\n")[0]
+        assert file.read_bytes() == kept
+        if now != "string":  # text that holds numbers is refused as a cursor anyway
+            # The way the message names.
+            file.unlink()
+            library.run_contract(_typed(library, now))
+            assert library.code == 0 and len(library.ids(BASE)) == 2
+
+    def test_a_place_without_the_column_stops_it_too(self, library):
+        file = library.folder / BASE
+        file.parent.mkdir(parents=True)
+        duckdb.sql(f"copy (select 'Bern' as town) to '{file}'")
+        library.run(BASE)
+        assert library.code == 1 and "no column 'id'" in library.caplog.text
+
+    def test_one_stream_that_stops_is_named_before_anything_is_written(self, monkeypatch):
+        seen: List[str] = []
+
+        def taken(_con: Any, _ctx: Any, stream: str, _refreshed: bool) -> None:
+            seen.append(stream)
+            if stream == "fines":
+                raise _rows_alone.NoOrder("a reason")
+
+        monkeypatch.setattr(_rows_alone, "_take_position", taken)
+        ctx = SimpleNamespace(source=SimpleNamespace(cursor_field="id"))
+        said = _rows_alone.take_positions(None, ctx, ["loans", "fines"])
+        assert seen == ["loans", "fines"] and "'fines'" in said and "a reason" in said
+
+
+class TestBefore08:
+    """One position and every row, as before: only the warning is new."""
+
+    def test_a_lost_folder(self, library):
+        assert library.run(BASE, version=OLD) == ""
+        _lose_the_state(library)
+        library.source(4)
+        assert library.run(BASE, version=OLD) == "none_kept!"
+        assert library.code == 0
+        assert ".fluid" in library.said and "twice" in library.said
+        assert library.ids(BASE) == [1, 1, 2, 2, 3, 3, 4]
+
+    def test_a_full_refresh_between_two_runs(self, library):
+        library.run(BASE, version=OLD)
+        library.source(5)
+        library.run(BASE, version=OLD, mode=FULL)
+        library.source(6)
+        assert library.run(BASE, version=OLD) == "refreshed_since!"
+        assert library.ids(BASE) == [1, 2, 3, 4, 4, 5, 5, 6]
+        # The way the message names.
+        library.file_it_names().unlink()
+        (library.folder / BASE).unlink()
+        assert library.run(BASE, version=OLD) == ""
+        assert library.ids(BASE) == upto(6)
+
+    def test_the_first_load_is_told_nothing(self, library):
+        assert library.run(BASE, version=OLD) == ""
+        library.source(4)
+        assert library.run(BASE, version=OLD) == ""
+
+
+@pytest.mark.parametrize("version", [NEW, OLD])
+def test_a_place_that_cannot_be_looked_at_is_told(library, monkeypatch, version):
+    """Most first loads are right, so this one goes on."""
+    monkeypatch.setattr(_rows_alone, "holds_rows", lambda *_a: None)
+    assert library.run(BASE, version=version) == "none_kept!"
+    assert library.code == 0 and library.ids(BASE) == upto(3)
+
+
+class TestBigQuery:
+    TABLE = {
+        "platform": "gcp",
+        "format": "bigquery_table",
+        "location": {"project": "shelf", "dataset": "base", "table": "loans"},
+    }
+
+    @pytest.fixture
+    def tables(self, monkeypatch: pytest.MonkeyPatch) -> _Tables:
+        monkeypatch.delenv("BIGQUERY_EMULATOR_HOST", raising=False)
+        fake = _Tables()
+        config = SimpleNamespace
+        module = SimpleNamespace(Client=fake.client, LoadJobConfig=lambda **kw: config(**kw))
+        monkeypatch.setattr(_bigquery_load, "_bigquery_module", lambda: module)
+        fake.ids = {"shelf.base.loans": []}
+        return fake
+
+    def test_a_lost_folder(self, library, tables):
+        for loans, said in ((3, ""), (5, "from_the_place!"), (6, "from_the_place!")):
+            library.source(loans)
+            assert library.run(self.TABLE) == said
+            assert library.code == 0
+            assert tables.ids["shelf.base.loans"] == upto(loans)
+            _lose_the_state(library)
+
+    def test_before_0_8(self, library, tables):
+        tables.ids["shelf.base.loans"] = upto(3)
+        assert library.run(self.TABLE, version=OLD) == "none_kept!"
+        assert tables.ids["shelf.base.loans"] == upto(3) * 2
+
+    def test_the_question(self, tables, monkeypatch):
+        asked = []
+        monkeypatch.setattr(
+            tables, "_query", lambda sql, location=None: asked.append(sql) or _Answer((1, 1, 0, 1))
+        )
+        target = {"project": "shelf", "dataset": "base", "table": "loans"}
+        assert _bigquery_load.greatest_value(target, "ID") == (1, "INTEGER", 1, 0, 1)
+        # One pass over the column. A scalar subquery for each number failed on real BigQuery.
+        assert asked == [
+            "SELECT g.value, COUNTIF(r.`id` = g.value), 0, COUNT(*) FROM `shelf`.`base`.`loans` AS r "
+            "CROSS JOIN (SELECT MAX(`id`) AS value FROM `shelf`.`base`.`loans`) AS g "
+            "GROUP BY g.value"
+        ]
+        assert _bigquery_load.greatest_value(target, "nothing") is None
+
+
+class _Answer:
+    def __init__(self, row: Tuple[Any, ...]) -> None:
+        self._row = SimpleNamespace(values=lambda: row)
+
+    def result(self) -> List[Any]:
+        return [self._row]
+
+
+class TestABucket:
+    @pytest.fixture
+    def shelf(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+        for endpoint, s3 in _duckdb_moto.moto_s3(monkeypatch, "shelf"):
+            monkeypatch.setenv("AWS_ENDPOINT_URL_S3", f"http://{endpoint}")
+            monkeypatch.setenv("AWS_ACCESS_KEY_ID", _duckdb_moto.DUMMY_KEY)
+            monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", _duckdb_moto.DUMMY_KEY)
+            yield s3
+            for kept in s3.list_objects_v2(Bucket="shelf").get("Contents", []):
+                s3.delete_object(Bucket="shelf", Key=kept["Key"])
+
+    def _at(self, key: str, **more: Any) -> Dict[str, Any]:
+        place = {"bucket": "shelf", "path": key, "region": "us-east-1", **more}
+        return {"platform": "aws", "format": "parquet", "location": place}
+
+    def _ids(self, s3: Any, library: Library) -> Dict[str, List[int]]:
+        found = {}
+        for kept in s3.list_objects_v2(Bucket="shelf")["Contents"]:
+            file = library.folder / "read.parquet"
+            s3.download_file("shelf", kept["Key"], str(file))
+            rows = duckdb.connect().read_parquet(str(file)).project("id").fetchall()
+            found[kept["Key"]] = sorted(row[0] for row in rows)
+        return found
+
+    @pytest.mark.emulated
+    def test_one_object_is_replaced_whole_and_told_nothing(self, library, shelf):
+        for loans in (3, 4):
+            library.source(loans)
+            assert library.run(self._at("base/")) == ""
+            _lose_the_state(library)
+        assert self._ids(shelf, library) == {"base/loans.parquet": upto(4)}
+
+    @pytest.mark.emulated
+    def test_an_object_for_each_date(self, library, shelf):
+        for day in (1, 2, 3):
+            library.source(day + 1)
+            said = library.run(self._at(f"base/2027-01-0{day}/"))
+            assert library.code == 0
+            _lose_the_state(library)
+        assert said == "from_the_place!"
+        found = self._ids(shelf, library)
+        assert found == {
+            f"base/2027-01-0{day}/loans.parquet": ids
+            for day, ids in ((1, [1, 2]), (2, [3]), (3, [4]))
+        }
+        # The same date once more: its object holds rows that the new ones would replace.
+        library.source(5)
+        library.run(self._at("base/2027-01-03/"))
+        assert library.code == 1 and self._ids(shelf, library) == found
+
+    @pytest.mark.emulated
+    def test_a_partitioned_table(self, library, shelf):
+        binding = self._at("base/loans/", database="library", table="loans", partitionBy=["town"])
+        for loans in (3, 5):
+            library.source(loans)
+            said = library.run(binding)
+            assert library.code == 0
+            _lose_the_state(library)
+        assert said == "from_the_place!"
+        assert sorted(i for ids in self._ids(shelf, library).values() for i in ids) == upto(5)

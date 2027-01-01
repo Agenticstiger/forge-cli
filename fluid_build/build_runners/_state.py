@@ -53,12 +53,13 @@ MAX_PLACES = 1000
 class KeptPosition:
     """A position of a stream as the store keeps it. ``folder`` is its folder in
     ``places/``, ``""`` for the build's own ``cursors/``. ``place`` is where the rows of the
-    run that reached it went, and ``environment`` the one it was for. Releases before 0.60.0
-    wrote neither down: then ``place`` is ``None``."""
+    run that reached it went, ``environment`` the one it was for, and ``run`` its id. Releases
+    before 0.60.0 wrote none of them down: then ``place`` is ``None``."""
 
     folder: str
     place: Optional[str]
     environment: Optional[str]
+    run: str
     cursor: Cursor
 
 
@@ -69,9 +70,11 @@ class _Keeping:
     folder: str
     place: str
     environment: Optional[str]
+    run: str
     #: The position to go on from while the folder has none of its own.
     instead: Optional[Cursor]
-    #: The run reads the whole source: a file that is there is not asked.
+    #: A position that is there does not count: the run goes on from ``instead``, and without one
+    #: it reads the whole source.
     anew: bool
 
 
@@ -180,7 +183,7 @@ class FileStateStore(StateStore):
     def get_cursor(self, product_id: str, build_id: str, stream: str) -> Optional[Cursor]:
         keeping = self._keeping.get((product_id, build_id, stream))
         if keeping and keeping.anew:
-            return None
+            return keeping.instead
         d = _read_json(self._cursor_path(product_id, build_id, stream))
         if d is None:
             return keeping.instead if keeping else None
@@ -206,6 +209,7 @@ class FileStateStore(StateStore):
                             folder,
                             place if isinstance(place, str) else None,
                             environment if isinstance(environment, str) else None,
+                            str(d.get("run") or ""),
                             Cursor(str(d["stream"]), d["value"], str(d["updated_at"])),
                         )
                     )
@@ -224,15 +228,31 @@ class FileStateStore(StateStore):
         place: str,
         environment: Optional[str] = None,
         *,
+        run: str = "",
         instead: Optional[Cursor] = None,
         anew: bool = False,
     ) -> None:
         """Read and write the position of ``stream`` in ``folder`` from now on, and write
-        ``place`` and ``environment`` beside it. ``instead`` counts while the folder has none, and
-        with ``anew`` the run has none. Nothing is written before a run has landed its rows."""
+        ``place``, ``environment`` and ``run`` beside it. ``instead`` counts while the folder has
+        none, and with ``anew`` one that is there does not count. Nothing is written before a run has landed
+        its rows."""
         self._keeping[(product_id, build_id, stream)] = _Keeping(
-            folder, place, environment, instead, anew
+            folder, place, environment, run, instead, anew
         )
+
+    def position_file(
+        self, product_id: str, build_id: str, stream: str, folder: Optional[str] = None
+    ) -> str:
+        """The file of a position as a message names it, beside the contract: the one in
+        ``folder``, or the one that this run keeps."""
+        path = self._cursor_path(product_id, build_id, stream, folder).resolve()
+        return f".fluid/{path.relative_to(self.root.resolve()).as_posix()}"
+
+    def go_on_after(self, product_id: str, build_id: str, cursor: Cursor) -> None:
+        """Let this run go on after ``cursor``, which it found in the place itself, and keep the
+        next position where :meth:`keep_position_in` says."""
+        key = (product_id, build_id, cursor.stream)
+        self._keeping[key] = replace(self._keeping[key], instead=cursor, anew=True)
 
     def set_cursor(self, product_id: str, build_id: str, cursor: Cursor) -> None:
         # Capture the previous cursor value BEFORE writing the new one
@@ -241,7 +261,10 @@ class FileStateStore(StateStore):
         # dirty. See ``build_runners._replay`` for the marker contract.
         prev = self.get_cursor(product_id, build_id, cursor.stream)
         keeping = self._keeping.get((product_id, build_id, cursor.stream))
-        beside = {"place": keeping.place, "environment": keeping.environment} if keeping else {}
+        beside = {}
+        if keeping:
+            said = ("place", "environment", "run")
+            beside = {name: getattr(keeping, name) for name in said}
         _atomic_write_json(
             self._cursor_path(product_id, build_id, cursor.stream), {**_to_dict(cursor), **beside}
         )

@@ -16,7 +16,7 @@ any other platform lands in its object store or its table, or the build is refus
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Sequence, Tuple
 
 from fluid_build.util.location_scheme import url_scheme
 
@@ -254,24 +254,32 @@ def run_that_wrote(records: Sequence[Any], stream: str, uri: str) -> str:
     return ""
 
 
-def places_written(records: Sequence[Any], stream: str, until: str) -> List[str]:
-    """Where the runs in ``records`` that landed ``stream`` and did not start after ``until`` put
-    its rows, in the order of ``records``: the table a BigQuery load names, else what
-    :func:`run_that_wrote` compares."""
-    places = []
+class Landing(NamedTuple):
+    """Where a run put the rows of a stream, when it started and in which ``source.mode``."""
+
+    run: str
+    place: str
+    started_at: str
+    mode: str
+
+
+def landings(records: Sequence[Any], stream: str) -> List[Landing]:
+    """Each run in ``records`` that landed ``stream``, in the order of ``records``. The place is the
+    table a BigQuery load names, else what :func:`run_that_wrote` compares."""
+    found = []
     for record in map(_mapping, records):
-        if str(record.get("started_at") or "") > until:
-            continue
         facets = _mapping(record.get("facets"))
         table = _mapping(facets.get("bigquery_load")).get("table")
-        by_stream = _mapping(_mapping(facets.get("landed")).get("destinations")).get(stream)
+        landed = _mapping(facets.get("landed"))
+        by_stream = _mapping(landed.get("destinations")).get(stream)
         streams = record.get("streams")
         for result in map(_mapping, streams if isinstance(streams, list) else []):
             if (result.get("name"), result.get("state")) == (stream, "succeeded"):
                 place = table or result.get("destination") or by_stream
                 if place:
-                    places.append(str(place))
-    return places
+                    run, began = (str(record.get(k) or "") for k in ("run_id", "started_at"))
+                    found.append(Landing(run, str(place), began, str(landed.get("mode") or "")))
+    return found
 
 
 def refused_append(expose: Mapping[str, Any], uri: str, run_id: str, *, partitions: str) -> str:

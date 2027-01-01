@@ -44,9 +44,10 @@
   `{{ env.RUN_DATE }}`: then only the new rows go there. A number for each run, or a year alone,
   makes another place each time.
 - In such a contract, a place can hold rows that neither a position nor a run record of the folder
-  explains, or cannot be looked at. The load goes on from the last position of the build, as before,
-  and a warning names the way to start anew. One object in a bucket, which a load replaces whole, is
-  not written then: the run stops. So it does for the object of a new date that holds rows already.
+  explains. The load then goes on after the greatest value there. Where it cannot look, it goes on
+  from the last position of the build, as before. A warning names the way to start anew. One object
+  in a bucket, which a load replaces whole, is not written then: the run stops. So it does for the
+  object of a new date that holds rows already.
 
 ### Known issues
 

@@ -28,7 +28,7 @@ duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.api.state import Cursor  # noqa: E402
 from fluid_build.build_runners import _bigquery_load  # noqa: E402
-from fluid_build.build_runners._acquisition_destination import places_written  # noqa: E402
+from fluid_build.build_runners._acquisition_destination import landings  # noqa: E402
 from fluid_build.build_runners._position import (  # noqa: E402
     Known,
     Place,
@@ -120,7 +120,8 @@ class Library:
                 contract["builds"][0], contract, self.folder, dry_run=False, env=env
             )
         said = [r for r in self.caplog.records if r.msg.startswith("acquisition.position.")]
-        assert len(said) < 2
+        said, self.shared = said[:1], [r.getMessage() for r in said[1:]]
+        assert all("shared_value" in message for message in self.shared)
         self.said = said[0].getMessage() if said else ""
         event = self.said.split(" ")[0].removeprefix("acquisition.position.")
         return event + ("!" if said and said[0].levelno == logging.WARNING else "")
@@ -145,10 +146,14 @@ class Library:
         """The position file that the message asks to delete."""
         return self.folder / self.said.split("delete the file ")[1].split(" beside")[0]
 
+    def go_the_way_it_names(self, place: str) -> None:
+        self.file_it_names().unlink()
+        (self.folder / place).unlink()
+
     def as_kept_before_0_60(self) -> None:
         """The build's own position as a release before 0.60.0 wrote it."""
         kept = json.loads(self.own().read_text(encoding="utf-8"))
-        del kept["place"], kept["environment"]
+        del kept["place"], kept["environment"], kept["run"]
         self.own().write_text(json.dumps(kept), encoding="utf-8")
 
     def without_records(self) -> None:
@@ -223,7 +228,7 @@ class TestEachPlaceHasItsOwn:
         (library.folder / PROD).parent.mkdir(parents=True)
         shutil.move(library.folder / BASE, library.folder / PROD)
         library.source(4)
-        assert library.run(PROD, "prod") == "not_proven!"
+        assert library.run(PROD, "prod") == "from_the_place!"
         assert library.ids(PROD) == upto(4)
         library.source(5)
         assert library.run(PROD, "prod") == ""
@@ -306,12 +311,11 @@ class TestAPositionThatDoesNotSayItsPlace:
         kept = library.own().read_bytes()
         library.without_records()
         library.source(4)
-        assert library.run(BASE, "prod") == "not_proven!"
+        assert library.run(BASE, "prod") == "from_the_place!"
         assert library.ids(BASE) == upto(4)
         assert library.own().read_bytes() == kept
         # The way the message names.
-        library.file_it_names().unlink()
-        (library.folder / BASE).unlink()
+        library.go_the_way_it_names(BASE)
         library.source(5)
         assert library.run(BASE, "prod") == ""
         assert library.ids(BASE) == upto(5)
@@ -322,7 +326,11 @@ class TestAPositionThatDoesNotSayItsPlace:
         library.run(PROD, "prod", version=OLD)
         assert library.ids(PROD) == [4]
         library.as_kept_before_0_60()
-        assert library.run(PROD, "prod") == "not_proven!"
+        assert library.run(PROD, "prod") == "from_the_place!"
+        # Row 1 to 3 went to the other place only, and the message says how to get them.
+        library.go_the_way_it_names(PROD)
+        assert library.run(PROD, "prod") == ""
+        assert library.ids(PROD) == upto(4)
 
     def test_a_place_that_the_one_position_left_empty_is_filled(self, library):
         """What the one position of 0.7.7 left out arrives with the first run in 0.8."""
@@ -407,10 +415,8 @@ class TestAPlaceWithADate:
         assert "2026-12-31" in library.said and "for dev" in library.said
         assert library.ids("saved/2027-01-15/loans.parquet") == [4]
         # The way the message names.
-        library.file_it_names().unlink()
-        (library.folder / "saved/2027-01-15/loans.parquet").unlink()
-        library.run("saved/2027-01-15/loans.parquet", "prod")
-        assert library.ids("saved/2027-01-15/loans.parquet") == upto(4)
+        library.run("saved/prod/2027-01-15/loans.parquet", "prod")
+        assert library.ids("saved/prod/2027-01-15/loans.parquet") == upto(4)
 
     def test_a_new_folder_with_dates_gets_every_row_after_an_update_too(self, library):
         """No run on record wrote there on another date, so that it is empty says something."""
@@ -433,7 +439,7 @@ class TestAPlaceWithADate:
         if not records:
             library.without_records()
         place = self._day(monkeypatch, library, 4, 6)
-        assert library.run(self.DATED, "prod") == ("" if records else "not_proven!")
+        assert library.run(self.DATED, "prod") == ("" if records else "from_the_place!")
         assert library.ids(place) == list(range(len(days) + 1, 7))
 
     def test_another_name_of_the_output_changes_nothing(self, library, monkeypatch):
@@ -736,7 +742,8 @@ class TestPositionFilesThatAreNone:
 
 
 class _Tables:
-    """BigQuery's tables by their name: a load job adds the ids of its file."""
+    """BigQuery's tables by their name: a load job adds the ids of its file, and a query is the one
+    for the greatest id."""
 
     def __init__(self) -> None:
         self.ids: Dict[str, List[int]] = {}
@@ -745,14 +752,25 @@ class _Tables:
     def client(self, project: Optional[str] = None) -> Any:
         self.asked += 1
         return SimpleNamespace(
-            project=project, get_table=self._get, load_table_from_file=self._load
+            project=project,
+            get_table=self._get,
+            load_table_from_file=self._load,
+            query=self._query,
         )
 
     def _get(self, name: str) -> Any:
         if name not in self.ids:
             raise type("NotFound", (Exception,), {"code": 404})(name)
         rows = len(self.ids[name])
-        return SimpleNamespace(schema=[], num_rows=rows, streaming_buffer=None, location="EU")
+        columns = [("id", "INTEGER"), ("town", "STRING")]
+        schema = [SimpleNamespace(name=n, field_type=kind) for n, kind in columns]
+        return SimpleNamespace(schema=schema, num_rows=rows, streaming_buffer=None, location="EU")
+
+    def _query(self, sql: str, location: Any = None) -> Any:
+        ids = self.ids[sql.split("FROM ")[1].split(" AS ")[0].replace("`", "")]
+        top = max(ids, default=None)
+        row = SimpleNamespace(values=lambda: (top, ids.count(top), 0, len(ids)))
+        return SimpleNamespace(result=lambda: [row] if ids else [])
 
     def _load(self, file: Any, name: str, job_config: Any = None, location: Any = None) -> Any:
         ids = [row[0] for row in duckdb.connect().read_parquet(file).project("id").fetchall()]
@@ -787,14 +805,14 @@ class TestBigQuery:
         tables.ids = {"shelf.base.loans": [], "shelf.prod.loans": [1, 2, 3]}
         library.run(self._table("base"))
         library.source(4)
-        assert library.run(self._table("prod"), "prod") == "not_proven!"
+        assert library.run(self._table("prod"), "prod") == "from_the_place!"
         assert tables.ids["shelf.prod.loans"] == upto(4)
 
     def test_the_record_names_the_table_and_not_the_file_it_came_from(self, library, tables):
         tables.ids = {"shelf.base.loans": []}
         library.run(self._table("base"))
         records = FileStateStore(library.folder / ".fluid").list_runs(PRODUCT, BUILD)
-        assert places_written(records, STREAM, "9") == ["shelf.base.loans"]
+        assert [landing.place for landing in landings(records, STREAM)] == ["shelf.base.loans"]
         library.as_kept_before_0_60()
         library.source(4)
         assert library.run(self._table("base"), "prod") == ""
@@ -881,9 +899,10 @@ class TestAnObjectInABucket:
         """Another machine loaded it. Before 0.8 nobody looked, and its rows were replaced."""
         other = library.folder / "loans.parquet"
         duckdb.sql(f"copy (select 99 as id, 'Thun' as town) to '{other}'")
-        shelf.upload_file(str(other), "shelf", "base/2027-01-02/loans.parquet")
         said = []
         for day in (1, 2, 3):
+            if day == 2:
+                shelf.upload_file(str(other), "shelf", "base/2027-01-02/loans.parquet")
             library.source(day + 2)
             said.append(library.run(self._at(f"base/2027-01-0{day}/"), version=version))
             said.append(library.code)
@@ -908,7 +927,7 @@ class TestAnObjectInABucket:
         library.as_kept_before_0_60()
         library.without_records()
         library.source(4)
-        assert library.run(binding, "prod") == "not_proven!"
+        assert library.run(binding, "prod") == "from_the_place!"
         assert library.code == 0
         keys = [kept["Key"] for kept in shelf.list_objects_v2(Bucket="shelf")["Contents"]]
         assert len(keys) == 4 and all(key.startswith("base/loans/town=") for key in keys)
@@ -922,7 +941,7 @@ class TestASingerTarget:
         store = FileStateStore(folder / ".fluid")
         versioned = {"fluidVersion": NEW}
         ctx = SimpleNamespace(
-            state_store=store, product_id=PRODUCT, build_id=BUILD, contract=versioned
+            state_store=store, product_id=PRODUCT, build_id=BUILD, contract=versioned, run_id="1"
         )
         with positions_for(env):
             known = settle(ctx, "_singer", Place(place_of(binding)))
@@ -959,9 +978,10 @@ class TestASingerTarget:
 
 
 class TestManyHistories:
-    """Random runs for three environments that move, with dates, and with releases before 0.60.0 at
-    the start. Whatever happened: no row twice in a table, and none missing there without a word.
-    A table is a place without its date."""
+    """Random runs for three environments that move, with dates, full refreshes, folders
+    ``.fluid`` that get lost, and releases before 0.60.0 at the start. Whatever happened: no row
+    twice in a table, and none missing there without a word. A table is a place without its
+    date."""
 
     def _run(self, folder: Path, chance: random.Random, said: List[str]) -> None:
         rows: Dict[str, List[int]] = {}  # by place
@@ -978,31 +998,49 @@ class TestManyHistories:
             if place.endswith("/"):  # a date, and now and then one that was loaded already
                 place += f"2027-01-{chance.choice([day, day, day, 1]):02}"
             table = place.split("2027")[0]
+            if chance.random() < 0.1:
+                shutil.rmtree(folder, ignore_errors=True)
+                records.clear()
             store = FileStateStore(folder)
             store.list_runs = lambda *_a, **_k: list(records)  # type: ignore[method-assign]
             ctx = SimpleNamespace(
-                state_store=store, product_id="p", build_id="b", contract={"fluidVersion": NEW}
+                state_store=store,
+                product_id="p",
+                build_id="b",
+                contract={"fluidVersion": NEW},
+                run_id=f"{clock:04}",
             )
             said.clear()
-            if run >= before:
+            on_any_date = [name for name in rows if name.split("2027")[0] == table]
+            whole = chance.random() < 0.15
+            if whole:  # a full refresh replaces the rows of its own date
+                for name in on_any_date:
+                    rows[name] = []
+            there = [i for name in on_any_date for i in rows[name]]
+            if run >= before and not whole:
                 with positions_for(env):
-                    settle(ctx, STREAM, Place(place, lambda at=place: bool(rows.get(at))))
-            kept = store.get_cursor("p", "b", STREAM)
+                    known = settle(ctx, STREAM, Place(place, lambda ids=there: bool(ids)))
+                if known in (Known.ROWS_ALONE, Known.REFRESHED):
+                    store.go_on_after("p", "b", Cursor(STREAM, max(there), "2027"))
+                if known is Known.ROWS_ALONE:
+                    said.append("as the runner says it")
+            kept = None if whole else store.get_cursor("p", "b", STREAM)
             new = list(range(int(kept.value) + 1 if kept else 1, last + 1))
-            there = [i for name, ids in rows.items() if name.split("2027")[0] == table for i in ids]
             assert run < before or not set(new) & set(there), f"twice in {place}"
             rows.setdefault(place, []).extend(new)
-            if new:
+            if new and not whole:
                 store.set_cursor("p", "b", Cursor(STREAM, last, f"2027-01-01T00:00:{clock:02}Z"))
             missing = set(range(1, last + 1)) - set(there) - set(new)
             if run >= before:
                 assert said or missing <= told.get(table, set()), f"missing in {place}"
                 told[table] = missing
             if run >= before or has_records:
-                landed = {"landed": {"destinations": {STREAM: place}}}
+                mode = "full_refresh" if whole else "incremental_append"
+                landed = {"landed": {"destinations": {STREAM: place}, "mode": mode}}
                 result = [{"name": STREAM, "state": "succeeded"}]
                 began = f"2027-01-01T00:00:{clock:02}Z"
-                records.insert(0, {"started_at": began, "facets": landed, "streams": result})
+                record = {"run_id": f"{clock:04}", "started_at": began}
+                records.insert(0, {**record, "facets": landed, "streams": result})
 
     @pytest.mark.parametrize("seed", range(4))
     def test_no_row_is_lost_without_a_word_and_none_comes_twice(self, tmp_path, caplog, seed):

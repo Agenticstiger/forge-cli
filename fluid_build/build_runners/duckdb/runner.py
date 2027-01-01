@@ -50,6 +50,7 @@ from typing import (
     Dict,
     FrozenSet,
     List,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -111,7 +112,7 @@ from .._source_format import (
     stream_address,
     stream_format,
 )
-from . import _declared_types, _glue_partitions
+from . import _declared_types, _glue_partitions, _rows_alone
 
 if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
@@ -2874,7 +2875,9 @@ def _cursor_column_type(con: Any, base_sel: str, field_sql: str) -> Optional[str
     return str(described[0][1]).strip().upper() if described and len(described[0]) > 1 else None
 
 
-def _cursor_comparison(field_sql: str, value: Any, column_type: Optional[str]) -> str:
+def _cursor_comparison(
+    field_sql: str, value: Any, column_type: Optional[str], operator: str = ">"
+) -> str:
     """The incremental ``>`` predicate for one cursor, free of the session time zone.
 
     A plain ``<field> > '<text>'`` is not safe for a timestamp. The literal is
@@ -2913,8 +2916,8 @@ def _cursor_comparison(field_sql: str, value: Any, column_type: Optional[str]) -
     text = _canonical_cursor_text(value)
     literal = quote_ansi_string_literal(text)
     if column_type and column_type.split("(", 1)[0].strip() in _EPOCH_US_TYPES:
-        return f"epoch_us({field_sql}) > epoch_us(TIMESTAMP {literal})"
-    return f"{field_sql} > {literal}"
+        return f"epoch_us({field_sql}) {operator} epoch_us(TIMESTAMP {literal})"
+    return f"{field_sql} {operator} {literal}"
 
 
 def _cursor_after_run(
@@ -3303,6 +3306,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         where = "object store" if isinstance(exc, _ObjectStoreSetupError) else "source"
         return _refused_run(ctx, streams_to_run, started_at, t_start, f"{where}: {exc}")
     try:
+        refused = _after_rows_alone(con, ctx, streams_to_run, known)
+        if refused:
+            return _refused_run(ctx, streams_to_run, started_at, t_start, refused)
         if masker is not None:
             masker.install(con)
             # Every stream's records are described before the first COPY, so a refusal
@@ -4056,8 +4062,8 @@ def _prepare_landing(con: Any, runner: Any, ctx: RunContext) -> None:
     runner._load_extensions(con, ctx)
 
 
-def _connect_for_destination(ctx: RunContext) -> Any:
-    """A DuckDB connection that can READ back what this run wrote.
+def _connect_for_destination(ctx: RunContext, also: Sequence[str] = ()) -> Any:
+    """A DuckDB connection that can READ back what this run wrote, and the files of ``also``.
 
     Three paths re-open the landed artifact on a connection of their own — the
     incremental cursor read-back, the late-arrival split, and the post-land scan
@@ -4094,7 +4100,7 @@ def _connect_for_destination(ctx: RunContext) -> Any:
     sink_format = (ctx.sink.format or "parquet").lower()
     allow = _grant_destination(
         DuckDBAllowlist.none().with_dirs(_contract_dir(ctx)), ctx, _run_streams(ctx), sink_format
-    )
+    ).with_declared(*also, within=_declared_roots(ctx))
     return secure_duckdb_connect(":memory:", allow=allow, before_lock=_prepare)
 
 
@@ -4350,20 +4356,39 @@ def _settle_positions(ctx: RunContext, streams: List[str]) -> Dict[str, "Known"]
     return known if from_08_on(ctx.contract.get("fluidVersion")) else {}
 
 
+def _after_rows_alone(
+    con: Any, ctx: RunContext, streams: List[str], known: Mapping[str, "Known"]
+) -> str:
+    """Let each stream whose place holds rows without a position go on after them. Returns why the
+    build is refused, else ``""``."""
+    from .._position import Known
+
+    alone = [s for s in streams if known.get(s) in (Known.ROWS_ALONE, Known.REFRESHED)]
+    if not alone:
+        return ""
+    refreshed = [stream for stream in alone if known[stream] is Known.REFRESHED]
+    # The object of this very date can be one that an earlier run wrote: with a position, this run
+    # would leave only its new rows there.
+    return _rows_alone.take_positions(con, ctx, alone, refreshed) or _refused_append(
+        ctx, alone[0], Known.ANOTHER_DATE
+    )
+
+
 def _place_of_stream(ctx: RunContext, stream: str) -> "Place":
     """Where the rows of ``stream`` go, in one spelling."""
     from fluid_build.observability.secret_redactor import redact_value
 
-    from .._position import Place
+    from .._position import Place, undated
 
     sink_format = (ctx.sink.format or "parquet").lower()
     target = _bigquery_target(ctx)
     if target is not None:
         from .._bigquery_load import table_name
 
-        return Place(table_name(target), functools.partial(_place_has_rows, ctx, "", sink_format))
+        look = functools.partial(_place_has_rows, ctx, "", sink_format)
+        return Place(table_name(target), look)
     path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
-    look = functools.partial(_place_has_rows, ctx, path, sink_format)
+    holds = functools.partial(_rows_alone.holds_rows, ctx, path, sink_format)
     name = str(redact_value(_place_name(path, ctx.workdir)))
 
     def spelled(other: str) -> str:
@@ -4377,8 +4402,15 @@ def _place_of_stream(ctx: RunContext, stream: str) -> "Place":
         return ""
 
     if _is_remote_uri(path):
-        return Place(name, look, spelled)
-    return Place(name, look, spelled, lambda: not os.path.lexists(path))
+        # An object of its own for each date is one place, and a partitioned table gets new files.
+        adds = bool(_partition_columns(ctx)) or undated(name) != name
+        return Place(name, holds, spelled, adds=adds)
+    gone = functools.partial(_is_not_there, path)
+    return Place(name, holds, spelled, gone, adds=sink_format in _SINK_READERS)
+
+
+def _is_not_there(path: str) -> bool:
+    return not os.path.lexists(path)
 
 
 def _place_name(path: str, workdir: Any) -> str:
