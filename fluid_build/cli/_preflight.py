@@ -90,8 +90,6 @@ _LOSSY_EVENTS = frozenset(
         "contract_iceberg_sink",
         "contract_confluent_binding",
         "contract_databricks_binding",
-        "contract_databricks_environment",
-        "contract_dbt_project_not_checked",
         "contract_vector_binding",
         "contract_overlay_missing",
         "contract_continuous_trigger",
@@ -109,7 +107,20 @@ _LOSSY_EVENTS = frozenset(
 #: Warnings that name what only the live run decides: a secret reference whose
 #: resolver is not installed here, or whose host is judged only at apply, or a
 #: ``{{ env.NAME }}`` variable the deploy environment holds and this one does not.
-_LIVE_EVENTS = frozenset({"contract_secret_ref", "contract_env_placeholder_unset"})
+_LIVE_EVENTS = frozenset(
+    {
+        "contract_secret_ref",
+        "contract_env_placeholder_unset",
+        "contract_databricks_environment",
+        "contract_dbt_project_not_checked",
+    }
+)
+
+#: ``fluid validate`` only warns of these, because the contract is not wrong for them. Every other
+#: operation is refused here, by its own command or by ``fluid apply`` after it.
+_REFUSED_PAST_VALIDATE = frozenset(
+    {"contract_databricks_environment", "contract_dbt_project_not_checked"}
+)
 
 #: Cloud -> the extra that installs its SDKs.
 _CLOUD_EXTRAS = {
@@ -324,7 +335,7 @@ def build_report(
     schema_revision, schema_caps = _schema_revision(contract)
     capabilities += schema_caps
     validation, rule_caps = _contract_rules(
-        contract, env, contract_path, log, overlay_warnings, compute_bundle
+        contract, env, contract_path, log, overlay_warnings, compute_bundle, operation
     )
     capabilities += rule_caps
     capabilities += _column_capabilities(contract)
@@ -639,6 +650,7 @@ def _contract_rules(
     logger: logging.Logger,
     overlay_warnings: Sequence[str] = (),
     compute_bundle: Optional[str] = None,
+    operation: str = "validate",
 ) -> Tuple[Dict[str, Any], List[Capability]]:
     """``fluid validate``'s schema check and contract rules, offline, as capabilities.
 
@@ -732,7 +744,10 @@ def _contract_rules(
         if message in per_column:
             continue
         event, pointer = _meta(result, message)
-        if event in _LIVE_EVENTS:
+        if event in _REFUSED_PAST_VALIDATE and operation != "validate":
+            area = _area("contract_databricks_binding")
+            caps.append(Capability(UNSUPPORTED, area, "contract", pointer or "/", _text(message)))
+        elif event in _LIVE_EVENTS:
             caps.append(Capability(LIVE, _area(event), "contract", pointer or "/", _text(message)))
         elif event in _LOSSY_EVENTS:
             caps.append(Capability(LOSSY, _area(event), "contract", pointer or "/", _text(message)))

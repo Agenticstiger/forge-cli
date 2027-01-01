@@ -227,3 +227,21 @@ def test_the_default_answer_for_diff_is_as_before_and_the_refusals_are_there_to_
         "databricks-warehouse-unset",
     ]
     assert len(errors) == 2
+
+
+@pytest.mark.parametrize("operation", ["generate", "plan", "apply", "ship"])
+def test_the_report_before_an_apply_calls_both_unsupported(fluid, operation: str) -> None:
+    code, out = fluid(CONTRACT, "doctor", "--contract", args=("--operation", operation, "--json"))
+    report = json.JSONDecoder().raw_decode(out[out.index("{") :])[0]
+    found = [c for c in report["capabilities"] if c["area"] == "databricks-binding"]
+    assert code == 1
+    assert [c["class"] for c in found] == ["unsupported", "unsupported"], found
+
+
+def test_the_report_before_validate_says_what_validate_says(fluid) -> None:
+    code, out = fluid(CONTRACT, "doctor", "--contract", args=("--operation", "validate", "--json"))
+    report = json.JSONDecoder().raw_decode(out[out.index("{") :])[0]
+    areas = {c["area"]: c["class"] for c in report["capabilities"]}
+    assert code == 0, report
+    assert areas["databricks-environment"] == "requires-live-proof"
+    assert areas["dbt-project-not-checked"] == "requires-live-proof"
