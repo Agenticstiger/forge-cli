@@ -162,25 +162,62 @@ def json_read(
     after the sample of several files, both without an error. Any other file is read as it was:
     also one in which the field has no value at all, for which the file is read once more.
     ``describe`` gives the rows of the ``DESCRIBE`` of a select, for a caller that keeps them.
+
+    Each column of the sample stays, and an object in it stays an object. DuckDB makes one ``MAP``
+    of a whole record when few records have most of its fields, so a file that brings many new
+    ones would turn the table into a single column (:data:`_SHAPES`).
     """
-    if _names_several_files(con, select_sql):
-        return _of_every_record(select_sql)
+    if reads_every_record(select_sql):
+        return select_sql
     if describe is None:
 
         def describe(sql: str) -> Sequence[Any]:
             return con.execute(f"DESCRIBE {sql}").fetchall()
 
     sampled = {str(row[0]): str(row[1]) for row in describe(select_sql)}
-    unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN.search(said)]
-    if not unseen or reads_every_record(select_sql):
-        return select_sql
-    if all(has_no_value(sampled[name]) for name in unseen):
-        # A scan for a value is some times faster than one for the types.
-        if not _has_a_value(con, select_sql, unseen):
+    if not _names_several_files(con, select_sql):
+        unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN.search(said)]
+        if not unseen:
             return select_sql
-    whole = _of_every_record(select_sql)
-    found = {str(row[0]): str(row[1]) for row in describe(whole)}
-    return whole if any(found.get(name) != sampled[name] for name in unseen) else select_sql
+        if all(has_no_value(sampled[name]) for name in unseen):
+            # A scan for a value is some times faster than one for the types.
+            if not _has_a_value(con, select_sql, unseen):
+                return select_sql
+    for shape in _SHAPES:
+        whole = f"{select_sql[:-1]}{shape}{_EVERY_RECORD}"
+        found = {str(row[0]): str(row[1]) for row in describe(whole)}
+        if found == sampled:
+            return select_sql
+        if _keeps_the_shape(sampled, found):
+            return whole
+    LOG.warning(
+        "duckdb.json.sample_only: many fields of these records are in few of them, and DuckDB "
+        "would read each record as one map. It reads the columns that the first records have: a "
+        "field that first comes, or first has a value, after 20,480 records or 32 files is left out."
+    )
+    return select_sql
+
+
+#: What is tried for the types of every record, until the columns are those of the sample: as
+#: DuckDB guesses; a field as a field, however few records have it (by default it makes a ``MAP``
+#: of an object whose fields are in fewer than a tenth of the records on average); and also more
+#: than 200 of them.
+_SHAPES = (
+    "",
+    ", field_appearance_threshold=0",
+    ", field_appearance_threshold=0, map_inference_threshold=-1",
+)
+
+
+def _keeps_the_shape(sampled: Dict[str, str], found: Dict[str, str]) -> bool:
+    """Whether each column of ``sampled`` is in ``found``, its objects and maps what they were."""
+    return all(
+        name in found and all(found[name].count(kind) >= said.count(kind) for kind in _CONTAINERS)
+        for name, said in sampled.items()
+    )
+
+
+_CONTAINERS = ("STRUCT(", "MAP(")
 
 
 #: The first argument of a read, where it is a list of files or a pattern.
@@ -190,7 +227,7 @@ _SEVERAL = re.compile(r"[^(]*\((\[|'(?!https?:)(?:[^']|'')*[*?\[](?:[^']|'')*')"
 def _names_several_files(con: Any, select_sql: str) -> bool:
     """Whether the read of ``select_sql`` names more than one file, by a list or a pattern."""
     named = _SEVERAL.match(select_sql)
-    if not named or reads_every_record(select_sql):
+    if not named:
         return False
     if named[1] == "[":
         return True
@@ -199,10 +236,6 @@ def _names_several_files(con: Any, select_sql: str) -> bool:
     except Exception:  # noqa: BLE001 - a store that lists no files: as if there were several
         return True
     return len(files) != 1
-
-
-def _of_every_record(select_sql: str) -> str:
-    return f"{select_sql[:-1]}{_EVERY_RECORD}"
 
 
 def _has_a_value(con: Any, select_sql: str, names: Sequence[str]) -> bool:

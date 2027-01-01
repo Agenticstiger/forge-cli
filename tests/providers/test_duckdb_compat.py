@@ -12,6 +12,7 @@ docstring; the cases here are the ones that broke forge-cli's own code.
 from __future__ import annotations
 
 import ast
+import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List
@@ -332,18 +333,61 @@ def test_json_read_takes_the_types_of_the_whole_file_only_there(tmp_path):
 
 def test_json_read_looks_at_every_record_of_several_files(tmp_path):
     con = duckdb.connect()
-    for name in ("it's 1.json", "2.json"):
-        (tmp_path / name).write_text('{"id": 1}\n', encoding="utf-8")
+    (tmp_path / "2.json").write_text('{"id": 1}\n' * 20_480 + '{"id": 2, "kg": 3}\n', "utf-8")
+    (tmp_path / "it's 1.json").write_text('{"id": 1}\n' * 20_480 + '{"id": 2, "m": 3}\n', "utf-8")
     where = tmp_path.as_posix()
 
     def read(named: str) -> bool:
         return reads_every_record(json_read(con, f"SELECT * FROM read_json_auto({named})"))
 
+    sees_it = len(con.execute(f"DESCRIBE SELECT * FROM '{where}/*.json'").fetchall()) > 1
+    if sees_it:
+        pytest.skip("this DuckDB samples past the 20,480th record")
     assert read(f"'{where}/*.json'") and read(f"'{where}/*''s*' ") is False
     assert read(f"['{where}/2.json', '{where}/it''s 1.json']")
     # One file, by its name or by a pattern: DuckDB itself ends the read at an unknown key.
     assert not read(f"'{where}/2.json'") and not read(f"'{where}/2.*'")
     assert not read(f"'{where}/2.json', format = 'newline_delimited'")
+
+
+def _rows_with(rows: List[Dict[str, Any]], more: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+    """``rows`` in 40 files, ``more`` in the last record of the last."""
+    files = [rows[n : n + 10] for n in range(0, 400, 10)]
+    files[-1][-1] = {
+        key: {**value, **more[key]} if isinstance(value, dict) and key in more else value
+        for key, value in files[-1][-1].items()
+    } | {key: value for key, value in more.items() if key not in files[-1][-1]}
+    return files
+
+
+@pytest.mark.parametrize("count", [1, 30, 250])
+@pytest.mark.parametrize("inside", [False, True], ids=["of the record", "of an object"])
+def test_json_read_keeps_the_columns_when_a_file_brings_many_fields(tmp_path, count, inside):
+    """DuckDB makes one MAP of a record, or of an object, whose fields are mostly in few records."""
+    more: Dict[str, Any] = {f"f{n}": n for n in range(count)}
+    rows = [{"id": n, "box": {"kg": 1, "sent": "no"}} for n in range(400)]
+    for number, records in enumerate(_rows_with(rows, {"box": more} if inside else more)):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    read = json_read(con, f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')")
+    types = {row[0]: row[1] for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    assert list(types)[:2] == ["id", "box"] and len(types) == (2 if inside else 2 + count)
+    assert types["box"].startswith("STRUCT(kg BIGINT, sent VARCHAR")
+    last = con.execute(f"SELECT * FROM ({read}) WHERE id = 399").fetchall()[0]
+    assert (last[1]["f0"] if inside else last[2]) == 0
+
+
+def test_json_read_says_where_it_has_to_leave_a_field_out(tmp_path, caplog):
+    """A map beside the new fields: no option keeps both. It reads what it read before."""
+    rows = [{"id": n, "tags": {f"t{n % 60}": 1}} for n in range(400)]
+    for number, records in enumerate(_rows_with(rows, {f"f{n}": n for n in range(30)})):
+        text = "".join(json.dumps(record) + "\n" for record in records)
+        (tmp_path / f"p{number:02d}.json").write_text(text, encoding="utf-8")
+    con = duckdb.connect()
+    select = f"SELECT * FROM read_json_auto('{tmp_path.as_posix()}/*.json')"
+    assert json_read(con, select) == select
+    assert [r.getMessage()[:23] for r in caplog.records] == ["duckdb.json.sample_only"]
 
 
 # ── the engine, end to end ───────────────────────────────────────────────
