@@ -13,6 +13,9 @@ Subcommands:
   / ``metadata.productType`` (Bronze↔SDP, Silver↔ADP, Gold↔CDP) on
   every contract under cwd. Equivalence axiom enforcement: the user
   should never have to remember which spelling lives in which field.
+* ``upgrade <contract>``: move a contract from FLUID 0.7.7 to the newest
+  preview, each part of Forge's own into its extension
+  (:mod:`fluid_build.cli.contract_upgrade`).
 """
 
 from __future__ import annotations
@@ -118,6 +121,40 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         ),
     )
     migrate_p.set_defaults(cmd=COMMAND, func=_run_migrate_product_type)
+
+    upgrade_p = sub.add_parser(
+        "upgrade",
+        help="Move a contract from FLUID 0.7.7 to the newest preview",
+        description=(
+            "Move a contract from FLUID 0.7.7 to the newest preview this data-product-forge\n"
+            "bundles. Each part that is Forge's own moves into its extension, with its\n"
+            "comments; every other byte stays. Without --write or --out, the change is shown\n"
+            "and nothing is written."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  fluid contract upgrade contract.fluid.yaml            # show the change\n"
+            "  fluid contract upgrade contract.fluid.yaml --write    # change the files\n"
+            "  fluid contract upgrade contract.fluid.yaml --out new.fluid.yaml\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    upgrade_p.add_argument("contract", help="Path to the contract YAML/JSON")
+    where = upgrade_p.add_mutually_exclusive_group()
+    where.add_argument(
+        "--write",
+        action="store_true",
+        help="Change the contract, and the overlays and $ref files that hold a part",
+    )
+    where.add_argument("--out", help="Write the new contract to this file, which must not exist")
+    upgrade_p.set_defaults(cmd=COMMAND, func=_run_upgrade)
+
+
+def _run_upgrade(args: argparse.Namespace, logger: logging.Logger) -> int:
+    # Lazy import, as for the other subcommands: only ``upgrade`` needs the splicer.
+    from .contract_upgrade import run
+
+    return run(args, logger)
 
 
 def _load_contract(path: Path) -> Dict[str, Any]:

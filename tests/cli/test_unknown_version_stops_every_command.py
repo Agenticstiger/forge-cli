@@ -138,6 +138,7 @@ DOES_NOT_ACT: Dict[str, str] = {
     "datamesh-manager status": _READS,
     "contract digest": _READS,
     "contract apply-suggestion": _AUTHORING,
+    "contract upgrade": _AUTHORING,
     "contract migrate-product-type": _AUTHORING,
     "compute classes": "reads the compute policy, not the contract",
     "preview list": "lists the project's own records",

@@ -1,0 +1,783 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid contract upgrade``: a contract of 0.7.7 becomes one of the newest preview, with each
+part that an extension of Forge holds moved there, and nothing else of the text changed."""
+
+from __future__ import annotations
+
+import builtins
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any, Dict
+
+import pytest
+import yaml
+
+from fluid_build import _forge_extensions as ext
+from fluid_build._schema_versions import BUNDLED_VERSIONS
+from fluid_build.cli import main
+from fluid_build.cli.contract_upgrade import UpgradeRefused, plan_upgrade
+from fluid_build.loader import compose_contract
+
+pytestmark = pytest.mark.unit
+
+NEWEST = BUNDLED_VERSIONS[-1]
+RULES = "io.github.agenticstiger.forge.data-rules"
+
+CONTRACT = """\
+# The loans of a library.
+fluidVersion: "0.7.7"  # the version
+kind: DataProduct
+id: library.loans
+name: Library loans
+metadata:
+  owner: {team: library}
+
+exposes:
+  - exposeId: loans   # one row per loan
+    kind: table
+    binding:
+      platform: local
+      format: csv
+      location: {path: out/loans.csv}
+    contract:
+      schema:
+        - name: loan_id
+          type: integer
+        - name: card
+          type: string
+          # how a card number looks
+          identifierFormat:
+            - prefixes: [LIB-]
+              mask: "9999"
+          description: the card
+      # no loan ends before it starts
+      invariants:
+        - id: ends_after_start   # checked per row
+          check: loan_id > 0
+      dq:
+        rules:
+          - id: unique_loan
+            type: uniqueness
+            selector: loan_id
+            severity: error
+          # a loan id is positive
+          - id: positive
+            type: condition
+            check: loan_id > 0
+            severity: warn
+"""
+
+EXPECTED = f"""\
+# The loans of a library.
+fluidVersion: "{NEWEST}"  # the version
+kind: DataProduct
+id: library.loans
+name: Library loans
+metadata:
+  owner: {{team: library}}
+
+exposes:
+  - exposeId: loans   # one row per loan
+    kind: table
+    binding:
+      platform: local
+      format: csv
+      location: {{path: out/loans.csv}}
+    contract:
+      schema:
+        - name: loan_id
+          type: integer
+        - name: card
+          type: string
+          description: the card
+          extensions:
+            {RULES}:
+              # how a card number looks
+              identifierFormat:
+                - prefixes: [LIB-]
+                  mask: "9999"
+      dq:
+        rules:
+          - id: unique_loan
+            type: uniqueness
+            selector: loan_id
+            severity: error
+    extensions:
+      {RULES}:
+        # no loan ends before it starts
+        invariants:
+          - id: ends_after_start   # checked per row
+            check: loan_id > 0
+        conditions:
+          # a loan id is positive
+          - id: positive
+            type: condition
+            check: loan_id > 0
+            severity: warn
+"""
+
+
+def _put(folder: Path, name: str, text: str) -> Path:
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+    return path
+
+
+def _run(*argv: str) -> int:
+    return main(["contract", "upgrade", *argv])
+
+
+@pytest.fixture
+def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _tree(folder: Path) -> Dict[str, bytes]:
+    return {
+        p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()
+    }
+
+
+# ── what the command does ─────────────────────────────────────────────────────
+
+
+def test_without_write_it_shows_the_change_and_writes_nothing(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(folder, "contract.fluid.yaml", CONTRACT)
+    before = _tree(folder)
+
+    assert _run("contract.fluid.yaml") == 0
+
+    out, err = capsys.readouterr()
+    assert _tree(folder) == before
+    assert "--- contract.fluid.yaml" in out and f'+fluidVersion: "{NEWEST}"' in out
+    here = f"/exposes/0/extensions/{RULES}"
+    for moved in (
+        f"/exposes/0/contract/invariants -> {here}/invariants",
+        f"/exposes/0/contract/dq/rules/1 -> {here}/conditions/0",
+        f"/exposes/0/contract/schema/1/identifierFormat -> "
+        f"/exposes/0/contract/schema/1/extensions/{RULES}/identifierFormat",
+    ):
+        assert moved in err
+    assert "--write" in err
+
+
+def test_write_moves_each_part_and_keeps_every_other_byte(folder: Path) -> None:
+    path = _put(folder, "contract.fluid.yaml", CONTRACT)
+    os.chmod(path, 0o640)
+
+    assert _run("contract.fluid.yaml", "--write") == 0
+
+    assert path.read_text(encoding="utf-8") == EXPECTED
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert sorted(_tree(folder)) == ["contract.fluid.yaml"], "no temporary file is left"
+
+
+def test_a_second_run_changes_nothing(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _put(folder, "contract.fluid.yaml", CONTRACT)
+    assert _run("contract.fluid.yaml", "--write") == 0
+    first = path.read_bytes()
+    capsys.readouterr()
+
+    assert _run("contract.fluid.yaml", "--write") == 0
+
+    assert path.read_bytes() == first
+    assert f"already on fluidVersion {NEWEST}" in capsys.readouterr().err
+
+
+def test_out_writes_that_file_alone(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = _put(folder, "contract.fluid.yaml", CONTRACT)
+
+    assert _run("contract.fluid.yaml", "--out", "new.fluid.yaml") == 0
+
+    assert path.read_text(encoding="utf-8") == CONTRACT
+    assert (folder / "new.fluid.yaml").read_text(encoding="utf-8") == EXPECTED
+    assert sorted(_tree(folder)) == ["contract.fluid.yaml", "new.fluid.yaml"]
+    # A file that is there is never written over.
+    assert _run("contract.fluid.yaml", "--out", "new.fluid.yaml") == 1
+    assert "already exists" in capsys.readouterr().err
+    # The new file beside it does not stop the change of the contract itself.
+    assert _run("contract.fluid.yaml", "--write") == 0
+
+
+def test_the_version_is_the_newest_the_package_bundles() -> None:
+    assert NEWEST.startswith("0.8.0"), "the table of extensions is written for 0.8.0"
+
+
+@pytest.mark.parametrize("version", ["0.7.6", "0.7.4", "0.5.7"])
+def test_an_older_contract_is_told_to_move_to_0_7_7_first(
+    folder: Path, capsys: pytest.CaptureFixture[str], version: str
+) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT.replace('"0.7.7"', f'"{version}"'))
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    err = capsys.readouterr().err
+    assert "fluidVersion: 0.7.7" in err and "fluid validate" in err
+    assert _tree(folder) == before
+
+
+@pytest.mark.parametrize(
+    "line, said",
+    [
+        ('fluidVersion: "9.9.9"', "does not know"),
+        ('fluidVersion: "0.8.0-preview.0"', "preview"),
+        ("fluidversion: 0.7.7", "names no fluidVersion"),
+    ],
+)
+def test_a_version_it_cannot_move_from_is_refused(
+    folder: Path, capsys: pytest.CaptureFixture[str], line: str, said: str
+) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT.replace('fluidVersion: "0.7.7"', line))
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    assert said in capsys.readouterr().err
+    assert _tree(folder) == before
+
+
+def test_a_part_without_an_extension_is_named_and_nothing_is_written(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = CONTRACT.replace("kind: DataProduct\n", "kind: DataProduct\nalerts: []\n").replace(
+        "          description: the card\n",
+        "          description: the card\n          placeholders: []\n",
+    )
+    _put(folder, "c.fluid.yaml", text)
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    err = capsys.readouterr().err
+    assert "/alerts" in err and "/exposes/0/contract/schema/1/placeholders" in err
+    assert "stays on fluidVersion 0.7.7" in err
+    assert _tree(folder) == before
+
+
+@pytest.mark.parametrize(
+    "inside, said",
+    [
+        (
+            "invariants: [{id: late, check: loan_id > 1}]",
+            "/environments/prod/exposes/0/contract/invariants",
+        ),
+        (
+            "dq: {rules: [{id: only, type: uniqueness, selector: loan_id, severity: error}]}",
+            "/environments/prod/exposes/0/contract/dq/rules",
+        ),
+    ],
+    ids=["a-part", "a-list-a-part-leaves"],
+)
+def test_the_environments_block_of_the_contract_keeps_it_on_0_7_7(
+    folder: Path, capsys: pytest.CaptureFixture[str], inside: str, said: str
+) -> None:
+    block = f"environments:\n  prod:\n    exposes:\n      - exposeId: loans\n        contract:\n          {inside}\n"
+    _put(folder, "c.fluid.yaml", CONTRACT + block)
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    assert said in capsys.readouterr().err
+    assert _tree(folder) == before
+
+
+def test_an_extension_of_forge_that_is_there_already_is_refused(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """0.7.7 gives it no meaning, the new version does: nothing is done with it unasked."""
+    text = CONTRACT.replace(
+        "    kind: table\n",
+        f"    kind: table\n    extensions:\n      {RULES}:\n        invariants: []\n",
+    )
+    _put(folder, "c.fluid.yaml", text)
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    assert f"/exposes/0/extensions/{RULES}" in capsys.readouterr().err
+    assert _tree(folder) == before
+
+
+def test_what_the_new_schema_refuses_is_not_written(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT.replace("    kind: table\n", "    kind: nonsense\n"))
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    err = capsys.readouterr().err
+    assert "kind" in err and "nonsense" in err
+    assert _tree(folder) == before
+
+
+# ── texts that cannot be spliced as they are ─────────────────────────────────
+
+
+def test_a_flow_part_is_written_anew_without_a_false_word_about_comments(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = CONTRACT.replace(
+        "        - name: loan_id\n          type: integer\n",
+        "        - {name: loan_id, type: integer, sharedAttribute: branch}  # the key\n",
+    )
+    path = _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    new = path.read_text(encoding="utf-8")
+    err = capsys.readouterr().err
+    assert "written anew" in err and "/exposes/0/contract/schema/0" in err
+    assert "comments were not kept" not in err
+    assert "# the key" in new and "# no loan ends before it starts" in new
+    column = yaml.safe_load(new)["exposes"][0]["contract"]["schema"][0]
+    assert column["extensions"][RULES] == {"sharedAttribute": "branch"}
+
+
+def test_a_comment_that_a_part_written_anew_loses_is_named(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    text = CONTRACT.replace(
+        "        - name: loan_id\n          type: integer\n",
+        "        - {name: loan_id,  # inside the braces\n"
+        "           type: integer, sharedAttribute: branch}\n",
+    )
+    _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    err = capsys.readouterr().err
+    assert "comments were not kept" in err and "# inside the braces" in err
+
+
+def test_an_alias_of_a_part_keeps_its_meaning(folder: Path) -> None:
+    text = CONTRACT.replace("          identifierFormat:\n", "          identifierFormat: &card\n")
+    text = text.replace(
+        "          description: the card\n",
+        "          description: the card\n"
+        "        - name: other_card\n"
+        "          type: string\n"
+        "          identifierFormat: *card\n",
+    )
+    path = _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    columns = yaml.safe_load(path.read_text(encoding="utf-8"))["exposes"][0]["contract"]["schema"]
+    wanted = {"identifierFormat": [{"prefixes": ["LIB-"], "mask": "9999"}]}
+    assert [c["extensions"][RULES] for c in columns[1:]] == [wanted, wanted]
+
+
+def test_a_json_contract_is_written_with_two_blanks(folder: Path) -> None:
+    old = yaml.safe_load(CONTRACT)
+    path = _put(folder, "c.fluid.json", json.dumps(old, indent=4))
+
+    assert _run("c.fluid.json", "--write") == 0
+
+    new = ext.into_extensions(old)[0]
+    new["fluidVersion"] = NEWEST
+    assert path.read_text(encoding="utf-8") == json.dumps(new, indent=2, ensure_ascii=False) + "\n"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+def test_line_ends_and_the_mark_of_the_file_stay(folder: Path, newline: str, bom: str) -> None:
+    text = bom + CONTRACT.rstrip("\n").replace("\n", newline)
+    path = _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    assert path.read_bytes() == (bom + EXPECTED.rstrip("\n").replace("\n", newline)).encode("utf-8")
+
+
+def test_a_rule_list_that_empties_takes_its_header_and_keeps_its_comment(folder: Path) -> None:
+    head = CONTRACT[: CONTRACT.index("      dq:\n")]
+    text = head + (
+        "      # about quality\n"
+        "      dq:  # all of it\n"
+        "        rules:\n"
+        "          - id: positive\n"
+        "            type: condition\n"
+        "            check: loan_id > 0\n"
+        "            severity: warn\n"
+    )
+    path = _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    new = path.read_text(encoding="utf-8")
+    assert "# about quality" in new and "# all of it" in new
+    assert "      dq:" not in new and "        rules:" not in new
+    assert yaml.safe_load(new)["exposes"][0]["contract"].keys() == {"schema"}
+
+
+def test_a_promise_of_rules_alone_is_refused_by_the_new_schema(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without its rules nothing is left of ``contract``, which 0.8.0 does not take."""
+    head = CONTRACT[: CONTRACT.index("    contract:\n")]
+    text = head + "    contract:\n      invariants:\n        - {id: ends, check: loan_id > 0}\n"
+    _put(folder, "c.fluid.yaml", text)
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    assert "schema or an openapiRef" in capsys.readouterr().err
+    assert _tree(folder) == before
+
+
+def test_life_cycle_and_fewest_children_move_by_the_name_of_their_entry(folder: Path) -> None:
+    text = CONTRACT + (
+        "    semantics:\n"
+        "      entities:\n"
+        "        - lifecycle:  # from when\n"
+        "            activation: opened\n"
+        "          name: loan\n"
+        "          type: natural\n"
+        "      relationships:\n"
+        "        - name: branch\n"
+        "          to: branches\n"
+        "          fromColumns: [card]\n"
+        "          toColumns: [card]\n"
+        "          cardinality: many_to_one\n"
+        "          minChildren: 1  # at least one\n"
+    )
+    path = _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    new = path.read_text(encoding="utf-8")
+    assert "          name: loan\n          type: natural\n" in new
+    assert "loan:  # from when\n" in new and "branch: 1  # at least one\n" in new
+    held = yaml.safe_load(new)["exposes"][0]["extensions"][RULES]
+    assert held["lifecycle"] == {"loan": {"activation": "opened"}}
+    assert held["minChildren"] == {"branch": 1}
+
+
+# ── other files of the contract ──────────────────────────────────────────────
+
+
+def test_a_part_in_an_overlay_moves_there(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT)
+    overlay = _put(
+        folder,
+        "overlays/prod.yaml",
+        "# production\n"
+        "exposes:\n"
+        "  - exposeId: loans\n"
+        "    contract:\n"
+        "      invariants:  # stricter\n"
+        "        - id: ends_after_start\n"
+        "          check: loan_id > 10\n",
+    )
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    assert "overlays/prod.yaml" in capsys.readouterr().err
+    assert "# production\n" in overlay.read_text(encoding="utf-8")
+    assert "# stricter" in overlay.read_text(encoding="utf-8")
+    got = compose_contract(folder / "c.fluid.yaml", "prod").document
+    held = got["exposes"][0]["extensions"][RULES]
+    assert held["invariants"] == [{"id": "ends_after_start", "check": "loan_id > 10"}]
+
+
+def test_an_overlay_that_cannot_say_the_same_stops_everything(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It changes the condition by its place in the list of rules, and does not say that it is
+    a condition: after the move it would add a rule rather than change one."""
+    _put(folder, "c.fluid.yaml", CONTRACT)
+    _put(
+        folder,
+        "prod.yaml",
+        "exposes:\n"
+        "  - exposeId: loans\n"
+        "    contract:\n"
+        "      dq:\n"
+        "        rules:\n"
+        "          - {id: unique_loan}\n"
+        "          - {severity: error}\n",
+    )
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    err = capsys.readouterr().err
+    assert "env prod" in err and "prod.yaml" in err and "/exposes/0/" in err
+    assert _tree(folder) == before
+
+
+def test_out_refuses_an_environment_the_new_file_would_not_read(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT)
+    _put(folder, "c.fluid.prod.yaml", "name: Loans in production\n")
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--out", "new.fluid.yaml") == 1
+
+    assert "env prod" in capsys.readouterr().err
+    assert _tree(folder) == before
+
+
+def test_other_files_in_the_folder_are_no_environments(folder: Path) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT)
+    _put(folder, "other.fluid.yaml", CONTRACT.replace("library.loans", "library.cards"))
+    _put(folder, "package.json", '{"name": "web", "scripts": {}}')
+    _put(folder, "notes.yaml", "- one\n- two\n")
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+
+SCHEMA_REF = """\
+# the columns
+- name: loan_id
+  type: integer
+- name: card
+  type: string
+  sharedAttribute: branch   # same for all
+"""
+
+
+def _with_ref(member: str, file: str) -> str:
+    head = CONTRACT[: CONTRACT.index("    contract:\n")]
+    return head + f"    contract:\n      {member}:\n        $ref: {file}\n"
+
+
+def test_a_part_in_a_ref_file_moves_there(folder: Path) -> None:
+    root = _put(folder, "c.fluid.yaml", _with_ref("schema", "./parts/columns.yaml"))
+    part = _put(folder, "parts/columns.yaml", SCHEMA_REF)
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    assert "$ref: ./parts/columns.yaml" in root.read_text(encoding="utf-8")
+    assert part.read_text(encoding="utf-8") == SCHEMA_REF.replace(
+        "  sharedAttribute: branch   # same for all\n",
+        f"  extensions:\n    {RULES}:\n      sharedAttribute: branch   # same for all\n",
+    )
+
+
+def test_a_ref_file_that_cannot_take_the_part_is_named(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(folder, "c.fluid.yaml", _with_ref("dq", "./quality.yaml"))
+    _put(
+        folder,
+        "quality.yaml",
+        "rules:\n  - {id: positive, type: condition, check: loan_id > 0, severity: warn}\n",
+    )
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    err = capsys.readouterr().err
+    assert "quality.yaml" in err and "/exposes/0/contract/dq/rules/0" in err
+    assert _tree(folder) == before
+
+
+def test_out_writes_no_second_file(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(folder, "c.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+    _put(folder, "columns.yaml", SCHEMA_REF)
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--out", "new.fluid.yaml") == 1
+
+    err = capsys.readouterr().err
+    assert "columns.yaml" in err and "--write" in err
+    assert _tree(folder) == before
+
+
+def test_a_file_outside_the_folder_of_the_contract_is_not_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("FLUID_REF_ROOT", str(tmp_path))
+    work = tmp_path / "product"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    _put(work, "c.fluid.yaml", _with_ref("schema", "../shared.yaml"))
+    _put(tmp_path, "shared.yaml", SCHEMA_REF)
+    before = _tree(tmp_path)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    assert "outside" in capsys.readouterr().err
+    assert _tree(tmp_path) == before
+
+
+def test_a_ref_that_leads_nowhere_is_said(folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _put(folder, "c.fluid.yaml", _with_ref("schema", "./missing.yaml"))
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    assert "Not upgraded" in capsys.readouterr().err
+
+
+# ── links, interrupts, a full disk ───────────────────────────────────────────
+
+
+@pytest.mark.parametrize("which", ["contract", "ref", "overlay", "out"])
+def test_no_symbolic_link_is_followed(
+    folder: Path, capsys: pytest.CaptureFixture[str], which: str
+) -> None:
+    if which == "contract":
+        _put(folder, "real.yaml", CONTRACT)
+        (folder / "c.fluid.yaml").symlink_to("real.yaml")
+        argv = ["c.fluid.yaml", "--write"]
+    elif which == "ref":
+        _put(folder, "c.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "real.yaml", SCHEMA_REF)
+        (folder / "columns.yaml").symlink_to("real.yaml")
+        argv = ["c.fluid.yaml", "--write"]
+    elif which == "overlay":
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(
+            folder,
+            "real.fluid.yaml",
+            "exposes:\n  - exposeId: loans\n    contract:\n      invariants:\n"
+            "        - {id: ends_after_start, check: loan_id > 10}\n",
+        )
+        (folder / "overlays").mkdir()
+        (folder / "overlays" / "prod.yaml").symlink_to("../real.fluid.yaml")
+        argv = ["c.fluid.yaml", "--write"]
+    else:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        (folder / "new.fluid.yaml").symlink_to("elsewhere.yaml")
+        argv = ["c.fluid.yaml", "--out", "new.fluid.yaml"]
+    before = _tree(folder)
+
+    assert _run(*argv) == 1
+
+    assert _tree(folder) == before
+    assert not (folder / "elsewhere.yaml").exists()
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), KeyboardInterrupt()])
+@pytest.mark.parametrize("call", [1, 2])
+def test_a_write_that_stops_leaves_the_old_files(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException, call: int
+) -> None:
+    """The contract and a file it refers to: stopped at either, both are as they were."""
+    _put(folder, "c.fluid.yaml", _with_ref("schema", "./columns.yaml") + "    semantics: {}\n")
+    _put(folder, "columns.yaml", SCHEMA_REF)
+    before = _tree(folder)
+    real, calls = os.replace, []
+
+    def replace(src: Any, dst: Any, **kwargs: Any) -> None:
+        calls.append(dst)
+        if len(calls) == call:
+            raise error
+        real(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            plan_upgrade(folder / "c.fluid.yaml").write()
+    else:
+        assert _run("c.fluid.yaml", "--write") == 1
+    monkeypatch.setattr(os, "replace", real)
+    assert _tree(folder) == before
+
+
+def test_a_disk_that_is_full_changes_nothing(folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT)
+    before = _tree(folder)
+    real = os.fdopen
+
+    class Full:
+        def __init__(self, handle: Any) -> None:
+            self.handle = handle
+
+        def __enter__(self) -> "Full":
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            self.handle.close()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.handle, name)
+
+        def write(self, data: bytes) -> int:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode="r", *a, **k: Full(real(fd, mode, *a, **k)))
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    monkeypatch.setattr(os, "fdopen", real)
+    assert _tree(folder) == before
+
+
+def test_a_password_in_a_url_is_not_printed(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    secret = "Zq7wvNk3pLm9"  # pragma: allowlist secret
+    text = CONTRACT.replace(
+        "name: Library loans", f"name: postgresql://library:{secret}@db.example.org/loans"
+    )
+    _put(folder, "c.fluid.yaml", text)
+
+    assert _run("c.fluid.yaml") == 0
+
+    out, err = capsys.readouterr()
+    assert secret not in out + err
+
+
+# ── some hundred made-up texts ────────────────────────────────────────────────
+
+import random  # noqa: E402 - used by the generator below only
+
+from tests.cli._upgrade_corpus import Written, comments, written_contract  # noqa: E402
+
+SEEDS = range(300)
+
+
+def _expected(old: Dict[str, Any]) -> Dict[str, Any]:
+    new, left = ext.into_extensions(old)
+    assert left == []
+    return {**new, "fluidVersion": NEWEST}
+
+
+def _kept_lines_are_there(old: str, new: str, movable: "set[int]") -> None:
+    """Each line of ``old`` that belongs to nothing that moves is in ``new``, in order."""
+    rest = iter(new.splitlines())
+    for number, line in enumerate(old.splitlines()):
+        if number not in movable:
+            assert any(line == other for other in rest), f"line {number + 1}: {line!r}"
+
+
+@pytest.mark.parametrize("seed", SEEDS)
+def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed: int) -> None:
+    made: Written = written_contract(random.Random(seed))
+    path = tmp_path / "c.fluid.yaml"
+    path.write_bytes(made.text.encode("utf-8"))
+
+    upgrade = plan_upgrade(path)
+
+    assert upgrade is not None
+    old = compose_contract(path).document
+    change = next(iter(upgrade.changes), None)
+    assert change is not None
+    new_text = change.new.decode("utf-8")
+    upgrade.write()
+    assert compose_contract(path).document == _expected(old)
+    lost = comments(made.text) - comments(new_text)
+    assert sorted(lost.elements()) == sorted(change.lost)
+    assert new_text.startswith("\ufeff") == made.text.startswith("\ufeff")
+    assert new_text.endswith("\n") == made.text.endswith("\n")
+    assert ("\r\n" in new_text) == ("\r\n" in made.text)
+    if "\r\n" in made.text:
+        assert "\n" not in new_text.replace("\r\n", "")
+    if not change.anew:
+        assert not change.lost
+        _kept_lines_are_there(made.text, new_text, made.movable)
+    assert plan_upgrade(path) is None, "a second run changes nothing"

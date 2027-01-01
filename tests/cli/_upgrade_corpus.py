@@ -1,0 +1,234 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""Made-up YAML texts of contracts of 0.7.7, for the tests of ``fluid contract upgrade``.
+
+Each has rules about data in every place, comments of every kind, and now and then flow style,
+anchors, CRLF, an odd indent, no final newline or a byte order mark. The writer knows which
+lines belong to a part that moves, so a test can say that every other line is still there.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any, Dict, List, Set
+
+import yaml
+
+#: Members that move into an extension, wherever they stand.
+_MOVES = {"invariants", "identifierFormat", "sharedAttribute", "lifecycle", "minChildren"}
+#: Members that go, or turn into ``{}``, when all they hold has moved.
+_HOLDERS = {"dq", "rules", "contract"}
+
+
+@dataclass(frozen=True)
+class Written:
+    text: str
+    #: The numbers of the lines of ``text``, from 0, that an upgrade may change or move.
+    movable: Set[int]
+
+
+def comments(text: str) -> "Counter[str]":
+    """The comments of a text that this module wrote: each is ``# note N``."""
+    return Counter(re.findall(r"# note \d+", text))
+
+
+class _Writer:
+    def __init__(self, rng: random.Random) -> None:
+        self.rng = rng
+        self.lines: List[str] = []
+        self.movable: Set[int] = set()
+        self.step = rng.choice([1, 2, 2, 2, 3, 4])
+        self.dash_step = rng.choice([0, self.step, 2])
+        self.flow = rng.choice([0.0, 0.0, 0.0, 0.05, 0.25])
+        self.anchors = rng.random() < 0.15
+        self.named: Dict[str, str] = {}
+        self.count = 0
+
+    def note(self) -> str:
+        self.count += 1
+        return f"# note {self.count}"
+
+    def line(self, text: str, moves: bool) -> None:
+        if moves:
+            self.movable.add(len(self.lines))
+        self.lines.append(text)
+
+    def trailing(self) -> str:
+        return " " * self.rng.randint(1, 3) + self.note() if self.rng.random() < 0.2 else ""
+
+    def above(self, col: int, moves: bool) -> None:
+        while self.rng.random() < 0.15:
+            self.line(" " * col + self.note(), moves)
+
+    def scalar(self, value: Any) -> str:
+        if not isinstance(value, str):
+            return json.dumps(value)
+        style = self.rng.choice(["plain", "plain", "double", "single"])
+        if style == "single":
+            return "'" + value.replace("'", "''") + "'"
+        if style == "plain" and re.fullmatch(r"[A-Za-z][A-Za-z0-9_./ <>=-]*[A-Za-z0-9]", value):
+            if yaml.safe_load(value) == value:
+                return value
+        return json.dumps(value)
+
+    def flowed(self, value: Any) -> str:
+        return yaml.safe_dump(value, default_flow_style=True, width=10**9, sort_keys=False).strip()
+
+    def mapping(self, value: Dict[str, Any], col: int, moves: bool, dash: str = "") -> None:
+        keys = list(value)
+        if self.rng.random() < 0.3:
+            self.rng.shuffle(keys)
+        for number, key in enumerate(keys):
+            inside = moves or key in _MOVES
+            start = dash if dash and not number else " " * col
+            if not (dash and not number):
+                if self.rng.random() < 0.05:
+                    self.line("", moves)
+                self.above(col, inside or key in _HOLDERS)
+            self.member(key, value[key], start, col, inside)
+
+    def member(self, key: str, value: Any, start: str, col: int, moves: bool) -> None:
+        head = f"{start}{key}:"
+        header = moves or key in _HOLDERS
+        if key == "fluidVersion":
+            self.line(f"{head} {self.scalar(value)}{self.trailing()}", True)
+            return
+        if not isinstance(value, (dict, list)) or not value:
+            if key in ("check", "description") and self.rng.random() < 0.3:
+                self.line(f"{head} {self.rng.choice(['|-', '>-'])}{self.trailing()}", moves)
+                self.line(" " * (col + self.step) + str(value), moves)
+            else:
+                self.line(f"{head} {self.scalar(value)}{self.trailing()}", header)
+            return
+        if self.anchors and key == "identifierFormat":
+            seen = self.named.get(json.dumps(value))
+            if seen:
+                self.line(f"{head} *{seen}{self.trailing()}", moves)
+                return
+            self.named[json.dumps(value)] = name = f"a{len(self.named)}"
+            head = f"{head} &{name}"
+        if self.rng.random() < self.flow and key not in ("exposes",):
+            text = self.flowed(value)
+            if ", " in text and self.rng.random() < 0.15:
+                first, rest = text.split(", ", 1)
+                self.line(f"{head} {first},  {self.note()}", header)
+                self.line(" " * (col + self.step + 2) + rest, header)
+            else:
+                self.line(f"{head} {text}{self.trailing()}", header)
+            return
+        self.line(f"{head}{self.trailing()}", header)
+        if isinstance(value, dict):
+            self.mapping(value, col + self.step, moves)
+        else:
+            self.sequence(key, value, col + self.dash_step, moves)
+
+    def sequence(self, key: str, values: List[Any], col: int, moves: bool) -> None:
+        for value in values:
+            inside = moves or (
+                key == "rules" and isinstance(value, dict) and value.get("type") == "condition"
+            )
+            self.above(col, inside)
+            dash = " " * col + "- "
+            if not isinstance(value, dict):
+                self.line(f"{dash}{self.scalar(value)}{self.trailing()}", inside)
+            elif self.rng.random() < self.flow:
+                self.line(f"{dash}{self.flowed(value)}{self.trailing()}", inside)
+            else:
+                self.mapping(value, col + 2, inside, dash)
+            if self.rng.random() < 0.07:
+                self.line(" " * (col + 2) + self.note(), inside)
+
+
+def _column(rng: random.Random, name: str, depth: int = 0) -> Dict[str, Any]:
+    column: Dict[str, Any] = {"name": name, "type": rng.choice(["string", "integer", "date"])}
+    if rng.random() < 0.3:
+        column["identifierFormat"] = [{"prefixes": ["LIB-"], "mask": "9999"}]
+    if rng.random() < 0.3:
+        column["sharedAttribute"] = rng.choice(["branch", "city"])
+    if rng.random() < 0.2:
+        column["description"] = f"The column {name}"
+    if depth < 2 and rng.random() < 0.15:
+        column["type"] = "struct"
+        column["fields"] = [
+            _column(rng, f"{name}_{i}", depth + 1) for i in range(rng.randint(1, 3))
+        ]
+    return column
+
+
+def _rule(rng: random.Random, index: int) -> Dict[str, Any]:
+    rule: Dict[str, Any] = {"id": f"rule_{index}", "severity": rng.choice(["warn", "error"])}
+    if rng.random() < 0.5:
+        return {"type": "condition", **rule, "check": f"loan_id > {index}"}
+    return {**rule, "type": "uniqueness", "selector": "loan_id"}
+
+
+def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
+    schema = [{"name": "loan_id", "type": "integer"}]
+    schema += [_column(rng, f"c{i}") for i in range(rng.randint(0, 4))]
+    shape: Dict[str, Any] = {"schema": schema}
+    if rng.random() < 0.5:
+        shape["invariants"] = [
+            {"id": f"inv_{i}", "check": "loan_id > 0"} for i in range(rng.randint(1, 3))
+        ]
+    if rng.random() < 0.7:
+        shape["dq"] = {"rules": [_rule(rng, i) for i in range(rng.randint(1, 5))]}
+        if rng.random() < 0.3:
+            shape["dq"]["monitoring"] = {"enabled": True}
+    expose: Dict[str, Any] = {
+        "exposeId": name,
+        "kind": "table",
+        "binding": {"platform": "local", "format": "csv", "location": {"path": f"out/{name}.csv"}},
+        "contract": shape,
+    }
+    if rng.random() < 0.4:
+        entities = [{"name": f"e{i}", "type": "natural"} for i in range(rng.randint(1, 3))]
+        for entity in entities:
+            if rng.random() < 0.5:
+                entity["lifecycle"] = {"activation": "loan_id"}
+        ties = [
+            {
+                "name": f"r{i}",
+                "to": "branches",
+                "fromColumns": ["loan_id"],
+                "toColumns": ["loan_id"],
+                "cardinality": "many_to_one",
+            }
+            for i in range(rng.randint(1, 3))
+        ]
+        for tie in ties:
+            if rng.random() < 0.5:
+                tie["minChildren"] = rng.randint(0, 2)
+        expose["semantics"] = {"entities": entities, "relationships": ties}
+    return expose
+
+
+def written_contract(rng: random.Random) -> Written:
+    """A contract of 0.7.7 as a person might have written it, with something that moves."""
+    first = _expose(rng, "out_0")
+    first["contract"].setdefault("invariants", [{"id": "always", "check": "loan_id > 0"}])
+    contract = {
+        "fluidVersion": "0.7.7",
+        "kind": "DataProduct",
+        "id": "library.loans",
+        "name": "Library loans",
+        "metadata": {"layer": "Bronze", "owner": {"team": "library"}},
+        "exposes": [first] + [_expose(rng, f"out_{i}") for i in range(1, rng.randint(1, 3))],
+    }
+    writer = _Writer(rng)
+    if rng.random() < 0.3:
+        writer.line(writer.note(), False)
+    if rng.random() < 0.1:
+        writer.line("---", False)
+    writer.mapping(contract, 0, False)
+    if rng.random() < 0.2:
+        writer.line(writer.note(), False)
+    newline = "\r\n" if rng.random() < 0.2 else "\n"
+    text = newline.join(writer.lines) + ("" if rng.random() < 0.15 else newline)
+    if rng.random() < 0.1:
+        text = "\ufeff" + text
+    return Written(text, writer.movable)

@@ -1,0 +1,823 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""``fluid contract upgrade``: a contract of 0.7.7 as one of the newest preview of FLUID.
+
+Each part that an extension of Forge holds moves there (``_forge_extensions.into_extensions``),
+in the file that holds it: the contract, a file it names with ``$ref``, or an overlay. The text
+is spliced (:mod:`fluid_build.cli._upgrade_text`), and nothing is written before the new files
+are shown to say what the old ones said:
+
+* they compose to ``into_extensions`` of what the old ones composed to, with the new version,
+  for the base and for every environment with an overlay;
+* the engines read from that what they read before;
+* it passes the checks of ``fluid validate`` for the new version.
+
+A part that no extension holds yet keeps the contract on 0.7.7.
+"""
+
+from __future__ import annotations
+
+import copy
+import difflib
+import json
+import logging
+import os
+import secrets
+import stat
+import sys
+import tempfile
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Collection, Dict, Iterator, List, Mapping, Optional, Tuple
+
+from fluid_build import _forge_extensions as ext
+from fluid_build._console import shown_error
+from fluid_build._schema_versions import (
+    BUNDLED_VERSIONS,
+    older_than,
+    order_key,
+    why_no_schema,
+    why_preview_replaced,
+)
+from fluid_build.cli._upgrade_text import (
+    WHOLE_FILE,
+    Move,
+    comments_of,
+    first_difference,
+    same,
+    upgrade_yaml,
+    value_at,
+)
+from fluid_build.cli._yaml_text import SpliceRefused
+
+Steps = ext.Steps
+pointer = ext.pointer
+
+#: The version a contract is moved from, as the table of extensions names it.
+_TABLE: Dict[str, Any] = json.loads(ext._TABLE.read_text(encoding="utf-8"))
+FROM = str(_TABLE["from"])
+
+
+class UpgradeRefused(Exception):
+    """Why the contract is not upgraded; nothing is written."""
+
+
+@dataclass
+class Change:
+    """One file that an upgrade writes."""
+
+    path: Path
+    #: ``None`` for a file that is not there yet (``--out``).
+    old: Optional[bytes]
+    new: bytes
+    #: The file the text came from.
+    source: Path
+    #: The parts that were written anew, by their JSON Pointer.
+    anew: List[str] = field(default_factory=list)
+    #: The comments of the old text that the new one does not have.
+    lost: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Upgrade:
+    """What an upgrade of one contract writes, after every check of it."""
+
+    contract: Path
+    #: The contract's file is written at this place: itself, or ``--out``.
+    target: Path
+    version: str
+    changes: List[Change]
+    #: ``(file, from where, to where)`` of each part.
+    moves: List[Tuple[Path, str, str]]
+    #: What each environment composes to afterwards; ``None`` is the base.
+    expected: Dict[Optional[str], Any]
+    #: Why an environment was not checked.
+    unchecked: Dict[str, str]
+
+    def write(self) -> None:
+        """Write every file, or none: see :func:`_replace_all`."""
+        _replace_all(self)
+
+
+def target_version() -> str:
+    """The newest version of FLUID that this data-product-forge bundles."""
+    return BUNDLED_VERSIONS[-1]
+
+
+# ── what moves ───────────────────────────────────────────────────────────────
+
+
+def _moves_of(document: Any) -> List[Move]:
+    """Each part of ``document`` that ``into_extensions`` moves, by where it stands."""
+    found: List[Move] = []
+
+    def note(kind: str, node: Any, path: Steps) -> Any:
+        for name, kinds in ext._table().items():
+            for part in kinds.get(kind, []):
+                for source, target in _part_moves(part, node):
+                    found.append(Move((*path, *source), path, ("extensions", name, *target)))
+        return node
+
+    ext._each(document, note)
+    return found
+
+
+def _part_moves(part: Any, node: Any) -> Iterator[Tuple[Steps, Steps]]:
+    """``(from, to)`` below ``node`` for one row of the table."""
+    if isinstance(part, ext._Member):
+        if ext._get(node, part.old, ext._NOTHING) is not ext._NOTHING:
+            yield part.old, (part.new,)
+    elif isinstance(part, ext._Entries):
+        entries = ext._get(node, part.old)
+        ours = [i for i, e in enumerate(entries) if part.is_one(e)] if entries else []
+        for number, index in enumerate(ours):
+            yield (*part.old, index), (part.new, number)
+    else:
+        entries = part._entries(node)
+        called = [ext._get(entry, ("name",)) for entry in entries]
+        for index, entry in enumerate(entries):
+            name = called[index]
+            if ext._get(entry, (part.member,), ext._NOTHING) is ext._NOTHING:
+                continue
+            if isinstance(name, str) and called.count(name) == 1:
+                yield (*part.holder, index, part.member), (part.new, name)
+
+
+def _extensions_there(document: Any) -> List[str]:
+    """Where ``document`` holds an extension of Forge already."""
+    found: List[str] = []
+
+    def note(kind: str, node: Any, path: Steps) -> Any:
+        held = ext._get(node, ("extensions",))
+        if isinstance(held, Mapping):
+            found.extend(pointer((*path, "extensions", n)) for n in ext.names() & set(held))
+        return node
+
+    ext._each(document, note)
+    return found
+
+
+def _required(names: "set[str]") -> List[str]:
+    """Those of the extensions ``names`` that a contract has to require."""
+    return sorted(n for n in names if _TABLE["extensions"][n].get("required") != "no")
+
+
+def _upgraded(document: Any, version: str, required: List[str]) -> Any:
+    """What an environment that composed to ``document`` has to compose to."""
+    new, _left = ext.into_extensions(document)
+    new = {**new, "fluidVersion": version}
+    if required:
+        there = new.get("requiredExtensions") or []
+        new["requiredExtensions"] = [*there, *(n for n in required if n not in there)]
+    return new
+
+
+def _in_environments(document: Any, version: str, moves: List[Move]) -> Iterator[Tuple[str, str]]:
+    """``(where, why)`` for what an entry of the contract's own ``environments`` block says
+    about a part. Nothing there can take an extension, and a list it replaces would bring back
+    what has moved out of that list."""
+    from fluid_build._tool_parts import tool_parts
+
+    environments = document.get("environments") if isinstance(document, Mapping) else None
+    if not isinstance(environments, Mapping):
+        return
+    moved: Dict[Any, List[Steps]] = {}
+    for move in moves:
+        if len(move.owner) == 2 and move.owner[0] == "exposes":
+            identity = ext._get(document["exposes"][move.owner[1]], ("exposeId",))
+            moved.setdefault(identity, []).append(move.source[2:])
+    for name, entry in environments.items():
+        outputs = ext._get(entry, ("exposes",))
+        if not isinstance(outputs, list):
+            continue
+        base = ("environments", str(name), "exposes")
+        for path, what in tool_parts({"fluidVersion": version, "exposes": outputs}):
+            yield pointer((*base, *path[1:])), f"{what}, in an environment of the contract"
+        for index, output in enumerate(outputs):
+            for source in moved.get(ext._get(output, ("exposeId",)), []):
+                for end in range(1, len(source)):
+                    if isinstance(ext._get(output, source[:end]), list):
+                        yield (
+                            pointer((*base, index, *source[:end])),
+                            "a list that an environment replaces, out of which a part moves",
+                        )
+                        break
+
+
+def _check_can_move(documents: Mapping[Optional[str], Any], version: str) -> None:
+    """Refuse a contract with an extension of Forge already, or with a part none holds yet."""
+    from fluid_build._tool_parts import tool_parts
+
+    there: Dict[str, None] = {}
+    stays: Dict[str, str] = {}
+    for env, document in documents.items():
+        where = f" (env {env})" if env else ""
+        try:
+            there.update((found + where, None) for found in _extensions_there(document))
+            _new, left = ext.into_extensions(document)
+            moves = _moves_of(document)
+            stays.update(_in_environments(document, version, moves))
+            moving = [move.source for move in moves]
+            for path, name in tool_parts({**document, "fluidVersion": version}):
+                if not any(path[: len(source)] == source for source in moving):
+                    stays.setdefault(pointer(path), f"{name}{where}")
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise UpgradeRefused(
+                f"the contract{where} does not have the shape of {FROM} ({exc}); "
+                "see what fluid validate says about it"
+            ) from exc
+        for found, why in left:
+            stays[found] = f"{why}{where}"
+    if there:
+        raise UpgradeRefused(
+            f"the contract holds an extension of Forge already: {', '.join(there)}. "
+            f"{FROM} gives it no meaning and {version} does; take it out, or move the "
+            "contract by hand"
+        )
+    if stays:
+        lines = "".join(f"\n   {found}: {why}" for found, why in sorted(stays.items()))
+        raise UpgradeRefused(
+            f"these parts have no place in an extension that this data-product-forge reads:"
+            f"{lines}\nSuch a contract stays on fluidVersion {FROM} until Forge reads that "
+            "extension"
+        )
+
+
+# ── the files of the contract ────────────────────────────────────────────────
+
+
+@dataclass
+class _File:
+    path: Path
+    #: Where what it holds stands in the composed contract.
+    mount: Steps
+    data: bytes
+    document: Any
+    is_json: bool
+
+
+def _read(path: Path, mount: Steps) -> _File:
+    from fluid_build.util.safe_yaml import (
+        MAX_YAML_BYTES,
+        load_json_unique,
+        load_yaml_safe,
+        read_bounded_file,
+    )
+
+    data = read_bounded_file(path, MAX_YAML_BYTES)
+    if data is None:
+        raise UpgradeRefused(f"{path} is too large to read")
+    text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    is_json = path.suffix.lower() == ".json"
+    if not is_json and path.suffix.lower() not in (".yaml", ".yml"):
+        try:
+            json.loads(text)
+            is_json = True
+        except ValueError:
+            pass
+    if is_json:
+        document = load_json_unique(text, name=str(path))
+    else:
+        document = load_yaml_safe(text, unique_keys=True, name=str(path))
+    return _File(path, mount, data, document, is_json)
+
+
+def _refs(document: Any, at: Steps = ()) -> Iterator[Tuple[Steps, str]]:
+    """Each ``$ref`` that brings in a whole file as it is, with its place."""
+    from fluid_build.contract_refs import TEXT_REF_SUFFIXES
+
+    if isinstance(document, dict):
+        ref = document.get("$ref")
+        if isinstance(ref, str):
+            whole = len(document) == 1 and "#" not in ref
+            if whole and Path(ref).suffix.lower() not in TEXT_REF_SUFFIXES:
+                yield at, ref
+            return
+        for key, value in document.items():
+            yield from _refs(value, (*at, key))
+    elif isinstance(document, list):
+        for index, value in enumerate(document):
+            yield from _refs(value, (*at, index))
+
+
+def _with_refs(path: Path, mount: Steps) -> Iterator[_File]:
+    """The file at ``path`` and each that it brings in. The composition has read them all, so
+    they exist, lie inside the ref root and hold no circle."""
+    read = _read(path, mount)
+    yield read
+    for at, ref in _refs(read.document):
+        yield from _with_refs(Path(os.path.normpath(path.parent / ref)), (*mount, *at))
+
+
+def _new_document(file: _File, version: str) -> Tuple[Any, List[Move]]:
+    """What ``file`` has to say afterwards, and the parts of it that move."""
+    wrapped = file.document
+    for step in reversed(file.mount):
+        wrapped = {step: wrapped} if isinstance(step, str) else [*[None] * step, wrapped]
+    depth = len(file.mount)
+    moves = _moves_of(wrapped)
+    if not moves:
+        new = file.document
+    else:
+        for move in moves:
+            if move.owner[:depth] != file.mount:
+                raise UpgradeRefused(
+                    f"{file.path}: the part at {pointer(move.source)} stands in this file, and "
+                    "the extension that takes it belongs to an object of another one. Move the "
+                    "part into the file of that object"
+                )
+        new = value_at(ext.into_extensions(wrapped)[0], file.mount)
+    if not depth and isinstance(new, dict) and "fluidVersion" in new:
+        new = {**new, "fluidVersion": version}
+    here = [Move(m.source[depth:], m.owner[depth:], m.target) for m in moves]
+    return new, here
+
+
+def _new_bytes(file: _File, new: Any, moves: List[Move]) -> Tuple[bytes, List[str], List[str]]:
+    """``(data, anew, lost)``: the new content of ``file``."""
+    text = file.data.decode("utf-8")
+    mark = "\ufeff" if text.startswith("\ufeff") else ""
+    if file.is_json:
+        written = json.dumps(new, indent=2, ensure_ascii=False) + "\n"  # as split writes it
+        newline = "\r\n" if "\r\n" in text else "\n"
+        return (mark + written.replace("\n", newline)).encode("utf-8"), [], []
+    try:
+        written, anew = upgrade_yaml(text, file.document, new, moves)
+    except SpliceRefused as exc:
+        raise UpgradeRefused(f"{file.path}: {exc}") from exc
+    lost = Counter(comments_of(text[len(mark) :])) - Counter(comments_of(written[len(mark) :]))
+    return written.encode("utf-8"), anew, list(lost.elements())
+
+
+# ── the environments ─────────────────────────────────────────────────────────
+
+
+def _is_overlay(path: Path) -> bool:
+    """Whether the file ``<env>.yaml`` at ``path`` can be what an environment changes: it holds
+    members of a contract and nothing else, and is not by its name and content a contract of its
+    own, such as ``cards.fluid.yaml`` beside ``loans.fluid.yaml``."""
+    from fluid_build.loader import _parse_file
+
+    try:
+        read = _parse_file(path)
+    except Exception:  # noqa: BLE001 - what cannot be read as an object is no overlay
+        return False
+    schema = ext._TABLE.parent / f"fluid-schema-{FROM}.json"
+    members = set(json.loads(schema.read_text(encoding="utf-8"))["properties"])
+    if not read or not set(read) <= members:
+        return False
+    whole = {"fluidVersion", "kind", "id", "exposes"} <= set(read)
+    return not (whole and path.stem.endswith((".fluid", ".contract")))
+
+
+def _environments(contract: Path) -> List[str]:
+    """Every environment that ``--env`` would find an overlay for beside ``contract``. A file
+    ``<env>.yaml`` beside it counts when it can be one (:func:`_is_overlay`)."""
+    from fluid_build.loader import _OVERLAY_SUFFIXES, available_overlay_envs
+
+    found = dict.fromkeys(available_overlay_envs(contract))
+    prefix = f"{contract.stem}."
+    for file in sorted(contract.parent.iterdir()) if contract.parent.is_dir() else []:
+        if file == contract or file.suffix.lower() not in _OVERLAY_SUFFIXES:
+            continue
+        if not file.stem.startswith(prefix) and file.is_file() and _is_overlay(file):
+            found.setdefault(file.stem)
+    return list(found)
+
+
+def _overlay_of(contract: Path, env: str) -> Optional[Path]:
+    from fluid_build.loader import _overlay_candidates
+
+    return next((p for p in _overlay_candidates(contract, env) if p.is_file()), None)
+
+
+# ── checks of the new files ──────────────────────────────────────────────────
+
+
+def _composed(
+    upgrade_to: Path,
+    read: Collection[Path],
+    new: Mapping[Path, Any],
+    data: Mapping[Path, bytes],
+    contract: Path,
+    envs: List[Optional[str]],
+) -> Dict[Optional[str], Any]:
+    """What the new files compose to for each of ``envs``, before one of them is written."""
+    from fluid_build.loader import compose_contract, compose_document
+
+    overlays = {env: _overlay_of(upgrade_to, env) if env else None for env in envs}
+    in_memory = {contract, *(p for p in overlays.values() if p)}
+    composed: Dict[Optional[str], Any] = {}
+    if all(path in in_memory for path in data):
+        for env, overlay in overlays.items():
+            layer = None
+            if overlay is not None:
+                layer = new[overlay] if overlay in new else _read(overlay, ()).document
+            composed[env] = compose_document(
+                copy.deepcopy(new[contract]),
+                upgrade_to.parent,
+                overlay=copy.deepcopy(layer),
+                overlay_dir=overlay.parent if overlay else None,
+            ).document
+        return composed
+    # A file that the contract names changes too: compose from a copy of all of them.
+    root = Path(os.path.commonpath([str(p.parent) for p in read]))
+    with tempfile.TemporaryDirectory() as folder:
+        copied = Path(folder).resolve()
+        for path in read:
+            place = copied / path.relative_to(root)
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_bytes(data[path] if path in data else path.read_bytes())
+        for env in envs:
+            composed[env] = compose_contract(
+                copied / contract.relative_to(root), env, ref_root=copied
+            ).document
+    return composed
+
+
+def _stripped(node: Any) -> Any:
+    """``node`` without what Forge's extensions hold."""
+    if isinstance(node, list):
+        return [_stripped(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _stripped(value) for key, value in node.items()}
+    held = out.get("extensions")
+    if isinstance(held, dict):
+        out["extensions"] = {k: v for k, v in held.items() if k not in ext.names()}
+        if not out["extensions"]:
+            del out["extensions"]
+    return out
+
+
+def _check_engines(old: Any, new: Any) -> Optional[Steps]:
+    """The first place where the engines would read something else from ``new`` than from
+    ``old``; ``None`` when there is none."""
+    read = _stripped(ext.for_engines(new))
+    wanted = _stripped(old)
+    for name in ("fluidVersion", "requiredExtensions"):
+        read.pop(name, None)
+        wanted.pop(name, None)
+    return first_difference(read, wanted)
+
+
+def _schema_errors(manager: Any, contract: Any) -> List[str]:
+    """What ``fluid validate`` says against ``contract``, which it reads as every command does."""
+    from fluid_build import _column_type_gate
+    from fluid_build._contract_loader import (
+        _normalize_contract_aliases,
+        _normalize_map_keys,
+        _normalize_singular_build_key,
+    )
+    from fluid_build._open_names import findings
+
+    read = _normalize_contract_aliases(copy.deepcopy(contract))
+    read = _normalize_map_keys(_normalize_singular_build_key(read))
+    errors = list(manager.validate_contract(read, offline_only=True).errors)
+    errors += [message for _path, message in _column_type_gate.unread_types(read)]
+    return errors + [str(unknown) for unknown in findings(read)]
+
+
+def _check_place(contract: Path, path: Path) -> None:
+    """Refuse a file that is not the contract's own to write: outside its folder, or reached
+    through a symbolic link."""
+    from fluid_build.util.own_files import check_folder
+
+    folder = contract.parent
+    if folder not in path.parents:
+        raise UpgradeRefused(
+            f"{path}, which has to change, stands outside the folder of the contract; other "
+            "contracts may read it, so it is not written"
+        )
+    for part in (path, *path.parents):
+        if part == folder:
+            break
+        if part.is_symlink():
+            raise UpgradeRefused(f"{part} is a symbolic link; upgrade writes no file through one")
+    check_folder(path)
+
+
+# ── the plan of an upgrade ───────────────────────────────────────────────────
+
+
+def _check_version(found: Any, version: str) -> bool:
+    """``True`` when a contract of ``found`` has something to upgrade, ``False`` when it is at
+    ``version`` already; refused for any other."""
+    key = order_key(found)
+    if found in (None, ""):
+        raise UpgradeRefused("the contract names no fluidVersion")
+    if key == order_key(version):
+        return False
+    if key == order_key(FROM):
+        return True
+    if older_than(found, FROM):
+        raise UpgradeRefused(
+            f"the contract is on fluidVersion {str(found)[:64]}. Move it to {FROM} first: set "
+            f"fluidVersion: {FROM}, then run fluid validate"
+        )
+    raise UpgradeRefused(why_preview_replaced(found) or why_no_schema(str(found)[:64]))
+
+
+def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade]:
+    """What the upgrade of the contract at ``contract`` writes, with ``out`` the file to write
+    in its place; ``None`` when it is at the newest version already. Nothing is written.
+
+    Raises:
+        UpgradeRefused: the contract cannot be upgraded.
+    """
+    from fluid_build.loader import compose_contract
+    from fluid_build.schema_manager import FluidSchemaManager
+
+    contract = contract.resolve()
+    target = Path(os.path.abspath(out)) if out else contract
+    version = target_version()
+    base = compose_contract(contract)
+    if not _check_version(base.document.get("fluidVersion"), version):
+        return None
+    if out and os.path.lexists(target):
+        raise UpgradeRefused(
+            f"{target} already exists; upgrade writes over no other file. To change the "
+            "contract itself, use --write"
+        )
+
+    # Every environment, what it composes to now, and the files it reads.
+    found = _environments(contract)
+    if out:
+        found = list(dict.fromkeys([*found, *_environments(target)]))
+    old: Dict[Optional[str], Any] = {None: base.document}
+    origins: Dict[Optional[str], Any] = {None: base.origins}
+    overlays: List[Path] = []
+    read: Dict[Path, None] = dict.fromkeys(base.files)
+    unchecked: Dict[str, str] = {}
+    for name in found:
+        overlay = _overlay_of(contract, name)
+        if overlay is None:  # an environment of --out alone: the contract as it is
+            old[name], origins[name] = base.document, base.origins
+            continue
+        try:
+            composed = compose_contract(contract, name)
+        except Exception as exc:  # noqa: BLE001 - said, and the others are checked
+            unchecked[name] = str(exc)
+            continue
+        old[name], origins[name] = composed.document, composed.origins
+        read.update(dict.fromkeys(composed.files))
+        overlays.append(overlay)  # not resolved: a link there is refused, not followed
+    for env, document in old.items():
+        if env:
+            try:
+                _check_version(document.get("fluidVersion"), version)
+            except UpgradeRefused as refused:
+                raise UpgradeRefused(f"for env {env}, {refused}") from refused
+    _check_can_move(old, version)
+
+    files: Dict[Path, _File] = {}
+    new: Dict[Path, Any] = {}
+    parts: Dict[Path, List[Move]] = {}
+    moves: List[Tuple[Path, str, str]] = []
+    for start in (contract, *dict.fromkeys(overlays)):
+        for file in _with_refs(start, ()):
+            document, here = _new_document(file, version)
+            if file.path in new and not same(new[file.path], document):
+                raise UpgradeRefused(
+                    f"{file.path} is used at two places, which need it written in two ways"
+                )
+            if file.path not in new:
+                for move in here:
+                    source = (*file.mount, *move.source)
+                    goes = (*file.mount, *move.owner, *move.target)
+                    moves.append((file.path, pointer(source), pointer(goes)))
+            files[file.path], new[file.path], parts[file.path] = file, document, here
+
+    names = {move.target[1] for here in parts.values() for move in here}
+    required = _required(names)
+    if required:
+        there = new[contract].get("requiredExtensions") or []
+        added = [*there, *(n for n in required if n not in there)]
+        new[contract] = {**new[contract], "requiredExtensions": added}
+    expected = {env: _upgraded(document, version, required) for env, document in old.items()}
+
+    changes: Dict[Path, Change] = {}
+    for path, file in files.items():
+        if same(file.document, new[path]):
+            continue
+        if out and path != contract:
+            raise UpgradeRefused(
+                f"{path} has to change too, and --out writes one file. Use --write to change "
+                "the files of the contract"
+            )
+        written, anew, lost = _new_bytes(file, new[path], parts[path])
+        place = target if path == contract else path
+        changes[path] = Change(place, None if out else file.data, written, path, anew, lost)
+        if not out:
+            _check_place(contract, path)
+    if out and contract not in changes:
+        raise UpgradeRefused(f"{contract} does not hold its fluidVersion itself; use --write")
+
+    # The check that decides: the new files say what the old ones said.
+    data = {path: change.new for path, change in changes.items()}
+    try:
+        built = _composed(target, list(read), new, data, contract, list(expected))
+    except Exception as exc:  # noqa: BLE001 - reported; nothing is written
+        raise UpgradeRefused(f"the new contract would not compose: {exc}") from exc
+    for env, wanted in expected.items():
+        _check_says_the_same(env, old[env], wanted, built[env], contract, origins.get(env))
+    manager = FluidSchemaManager()
+    for env, document in built.items():
+        errors = _schema_errors(manager, document)
+        if errors:
+            where = f" for env {env}" if env else ""
+            listed = "".join(f"\n   {error}" for error in errors[:20])
+            raise UpgradeRefused(
+                f"the new contract{where} does not pass the checks of fluidVersion "
+                f"{version}:{listed}"
+            )
+    ordered = sorted(changes.values(), key=lambda change: change.source != contract)
+    return Upgrade(contract, target, version, ordered, moves, expected, unchecked)
+
+
+def _check_says_the_same(
+    env: Optional[str],
+    old: Any,
+    wanted: Any,
+    got: Any,
+    contract: Path,
+    origins: Any,
+) -> None:
+    difference = first_difference(got, wanted)
+    if difference is None:
+        try:
+            difference = _check_engines(old, got)
+        except ext.ExtensionNotRead as exc:
+            difference = exc.path
+    if difference is None:
+        return
+    found = origins.locate(difference) if origins is not None else None
+    file = found[0] if found else contract
+    overlay = _overlay_of(contract, env) if env else None
+    where = f"for env {env} ({overlay}) " if env else ""
+    raise UpgradeRefused(
+        f"{where}the new contract would not say the same as the old one: first difference at "
+        f"{pointer(difference) or '/'}, written in {file}. Move that part by hand"
+    )
+
+
+# ── writing ──────────────────────────────────────────────────────────────────
+
+
+def _beside(path: Path, kind: str) -> Path:
+    return path.with_name(f".{path.name[:80]}.{secrets.token_hex(6)}.{kind}")
+
+
+def _replace_all(upgrade: Upgrade) -> None:
+    """Write every file of ``upgrade``, or none.
+
+    Each new text, and a copy of each old one, is written beside its file first, so a full
+    disk stops it before anything changes. Then each file is renamed over, the contract last,
+    and the result is read back. An error or an interrupt renames the old texts back.
+    """
+    from fluid_build.util.own_files import write_bytes
+
+    staged: List[Tuple[Change, Path, Optional[Path]]] = []
+    made: List[Path] = []
+    replaced: List[Tuple[Change, Optional[Path]]] = []
+    try:
+        for change in reversed(upgrade.changes):
+            new, kept = _beside(change.path, "new"), None
+            mode = None
+            if change.old is None:
+                if os.path.lexists(change.path):
+                    raise OSError(f"{change.path} is there now; it is not written over")
+            else:
+                if change.path.is_symlink() or change.path.read_bytes() != change.old:
+                    raise OSError(f"{change.path} changed while it was read")
+                mode = stat.S_IMODE(change.path.stat().st_mode)
+                kept = _beside(change.path, "old")
+            for place, data in ((new, change.new), (kept, change.old)):
+                if place is None or data is None:
+                    continue
+                made.append(place)
+                write_bytes(place, data)
+                if mode is not None:
+                    os.chmod(place, mode)
+            staged.append((change, new, kept))
+        for change, new, kept in staged:
+            # Noted first: an interrupt may come right after the rename.
+            replaced.append((change, kept))
+            os.replace(new, change.path)
+        _read_back(upgrade)
+    except BaseException:
+        for change, kept in reversed(replaced):
+            try:
+                if kept is None:
+                    change.path.unlink(missing_ok=True)
+                elif change.path.read_bytes() != change.old:
+                    os.replace(kept, change.path)
+            except OSError as exc:
+                if kept is not None:
+                    made.remove(kept)  # the one copy of the old text stays
+                _say(f"Could not put back {change.path}, its old text is in {kept}: {exc}")
+        raise
+    finally:
+        for place in made:
+            place.unlink(missing_ok=True)
+
+
+def _read_back(upgrade: Upgrade) -> None:
+    from fluid_build.loader import compose_contract
+
+    for env, document in upgrade.expected.items():
+        if env and _overlay_of(upgrade.target, env) is None:
+            continue
+        if not same(compose_contract(upgrade.target, env).document, document):
+            raise ValueError("the files that were written do not say what was checked")
+
+
+# ── the command ──────────────────────────────────────────────────────────────
+
+
+def _say(text: str) -> None:
+    sys.stderr.write(shown_error(text) + "\n")
+
+
+def _shown_file(upgrade: Upgrade, path: Path) -> str:
+    return os.path.relpath(path, upgrade.contract.parent)
+
+
+def _diff(upgrade: Upgrade) -> str:
+    lines: List[str] = []
+    for change in upgrade.changes:
+        name = _shown_file(upgrade, change.source)
+        before = (change.old or b"").decode("utf-8").splitlines()
+        after = change.new.decode("utf-8").splitlines()
+        lines += difflib.unified_diff(before, after, name, name, lineterm="")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _summary(upgrade: Upgrade) -> None:
+    from fluid_build.util.masked_values import mask_pointer
+
+    _say(f"fluidVersion {FROM} -> {upgrade.version}")
+    if upgrade.moves:
+        _say("Parts that move into an extension:")
+    for path, source, target in upgrade.moves:
+        where = "" if path == upgrade.contract else f"  (in {_shown_file(upgrade, path)})"
+        _say(f"   {mask_pointer(source)} -> {mask_pointer(target)}{where}")
+    for change in upgrade.changes:
+        name = _shown_file(upgrade, change.source)
+        if change.anew:
+            what = [a if a == WHOLE_FILE else f"the part at {a}" for a in change.anew]
+            _say(f"{name}: written anew, its layout is not kept: {', '.join(what)}")
+        if change.lost:
+            _say(f"{name}: {len(change.lost)} comments were not kept:")
+            for comment in change.lost:
+                _say(f"   {comment[:100]}")
+    for env, why in upgrade.unchecked.items():
+        _say(f"Not checked for env {env}: the contract does not compose with its overlay: {why}")
+
+
+def run(args: Any, logger: logging.Logger) -> int:
+    from fluid_build.cli.security import validate_cli_path
+    from fluid_build.util.own_files import check_folder
+    from fluid_build.util.ref_confinement import RefResolutionError
+
+    try:
+        check_folder(args.contract)
+        contract = validate_cli_path(args.contract, mode="read", file_type="contract")
+        out = None
+        if args.out:
+            check_folder(args.out)
+            validate_cli_path(args.out, mode="write", must_exist=False, file_type="output")
+            out = Path(os.path.abspath(args.out))
+        upgrade = plan_upgrade(contract, out)
+    except UpgradeRefused as refused:
+        _say(f"Not upgraded: {refused}. Nothing was written.")
+        return 1
+    except (OSError, RuntimeError, ValueError, RefResolutionError) as exc:
+        _say(f"Not upgraded: {exc}. Nothing was written.")
+        return 1
+
+    if upgrade is None:
+        _say(f"{args.contract} is already on fluidVersion {target_version()}; nothing to change.")
+        return 0
+    if not args.write and out is None:
+        diff = _diff(upgrade)
+        shown = shown_error(diff)
+        sys.stdout.write(shown)
+        sys.stdout.flush()
+        _summary(upgrade)
+        if shown != diff:
+            _say("What looks like a credential is masked in the lines above.")
+        _say("Nothing was written. Run with --write to change the files.")
+        return 0
+    try:
+        upgrade.write()
+    except (OSError, ValueError, RefResolutionError) as exc:
+        _say(f"Not upgraded: {exc}. The files are as they were.")
+        return 1
+    _summary(upgrade)
+    for change in upgrade.changes:
+        _say(f"Written: {os.path.relpath(change.path)}")
+    logger.info("contract_upgrade_complete", extra={"files": len(upgrade.changes)})
+    return 0
