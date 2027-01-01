@@ -522,6 +522,9 @@ def check_bundle_env(path: str, env: Optional[str], logger: logging.Logger) -> N
     ``CLIError(1, "bundle_env_mismatch")`` when they differ.
 
     * No ``env`` requested, or ``path`` is not a bundle: nothing to check.
+    * Its contract still has an entry ``env`` in its ``environments`` block:
+      refused, whatever the MANIFEST says. What is built for an environment
+      has no such block left.
     * Bundle records no env at all (built before the block existed): WARNING,
       proceed — there is nothing to compare against.
     * Bundle built with no env and ``env`` is ``dev``: accepted, because dev
@@ -540,7 +543,10 @@ def check_bundle_env(path: str, env: Optional[str], logger: logging.Logger) -> N
         # Unreadable bundle: the loader's MANIFEST tamper gate reports that
         # with a precise event; do not pre-empt it with a vaguer one here.
         return
-    if source is None or "env" not in source:
+    loader = _imp("fluid_build.loader")
+    # Whatever the MANIFEST says: a contract that still has the entry was not composed for it.
+    left_out = loader.has_environment(_read_bundle_contract(path, logger)[0], env)
+    if not left_out and (source is None or "env" not in source):
         logger.warning(
             "bundle_env_unrecorded: %s does not record the environment it was built for, "
             "and --env %r is never re-applied to a bundle. Rebuild it with "
@@ -549,11 +555,12 @@ def check_bundle_env(path: str, env: Optional[str], logger: logging.Logger) -> N
             env,
         )
         return
+    source = source or {}
     built = source.get("env")
-    if built == env:
+    if built == env and not left_out:
         return
-    loader = _imp("fluid_build.loader")
-    if built is None and env == loader.BASE_ENV_BY_CONVENTION and source.get("overlay") is None:
+    base = built is None and source.get("overlay") is None and not left_out
+    if base and env == loader.BASE_ENV_BY_CONVENTION:
         src_contract = bundle_source_contract(Path(path), source)
         if src_contract is None or loader.load_overlay_document(src_contract, env) is None:
             logger.info(
@@ -563,7 +570,20 @@ def check_bundle_env(path: str, env: Optional[str], logger: logging.Logger) -> N
                 env,
             )
             return
-    built_for = f"env {built!r}" if built else "no --env (the base contract)"
+    if left_out:
+        reason = (
+            f"the contract in the bundle still has the entry environments.{env}, so the bundle was "
+            f"built without applying it, and nothing is applied to a bundle. Build it again with "
+            f"`fluid bundle <contract> --env {env} --format tgz`."
+        )
+    else:
+        built_for = f"env {built!r}" if built else "no --env (the base contract)"
+        reason = (
+            f"the bundle was built for {built_for} but this stage was asked for "
+            f"env {env!r}. A bundle is never re-overlaid; rebuild it with "
+            f"`fluid bundle <contract> --env {env} --format tgz`, or pass the env "
+            "it was built for."
+        )
     raise CLIError(
         1,
         "bundle_env_mismatch",
@@ -571,12 +591,7 @@ def check_bundle_env(path: str, env: Optional[str], logger: logging.Logger) -> N
             "bundle": str(path),
             "bundle_env": built,
             "requested_env": env,
-            "hint": (
-                f"the bundle was built for {built_for} but this stage was asked for "
-                f"env {env!r}. A bundle is never re-overlaid; rebuild it with "
-                f"`fluid bundle <contract> --env {env} --format tgz`, or pass the env "
-                "it was built for."
-            ),
+            "hint": reason,
         },
     )
 

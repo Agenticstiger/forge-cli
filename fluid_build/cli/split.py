@@ -238,17 +238,17 @@ def _composed(contract_path: Path) -> Tuple[Dict[str, Any], Optional[str]]:
 
 def _composed_in_envs(root: Path) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
     """``(documents, broken)``: what the contract at ``root``, where the split writes,
-    composes to for each environment with an overlay beside it; and why, for each that
+    composes to for each environment of it; and why, for each that
     does not compose already, which a split can neither break nor be checked against.
     No contract is at ``root`` yet when it is split into another directory, and then no
     environment there is one that works."""
-    from fluid_build.loader import available_overlay_envs, compose_contract
+    from fluid_build.loader import available_environments, compose_contract
 
     documents: Dict[str, Dict[str, Any]] = {}
     broken: Dict[str, str] = {}
     if not root.exists():
         return documents, broken
-    named = available_overlay_envs(root)
+    named = available_environments(root)
     for env in (*named, *_files_that_name(root, named)):
         try:
             documents[env] = compose_contract(root, env).document

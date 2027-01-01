@@ -295,6 +295,18 @@ def materialize_contract(
     return composed.document, composed.overlay
 
 
+def _applied_for(contract_path: str | Path, env: str, source: Dict[str, Any]) -> str:
+    """What made the bundled contract the one of ``env``."""
+    from ..loader import available_environments, available_overlay_envs
+
+    declared = env in available_environments(contract_path)
+    own = declared and env not in available_overlay_envs(contract_path)
+    overlay = source.get("overlay")
+    if own and not overlay:
+        return f"environments.{env} of the contract"
+    return f"overlay: {overlay or 'none (base contract)'}"
+
+
 def bundle_contract_id(compiled: Dict[str, Any]) -> str:
     """The ``contractId`` ``fluid bundle --format tgz`` records for ``compiled``."""
     data_product = compiled.get("dataProduct")
@@ -624,8 +636,7 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         if policy_bytes is not None:
             sys.stderr.write("   compute policy: fluid.compute.yaml (all its environments)\n")
         if env:
-            applied = source.get("overlay") or "none (base contract)"
-            sys.stderr.write(f"   env: {env} (overlay: {applied})\n")
+            sys.stderr.write(f"   env: {env} ({_applied_for(contract_path, env, source)})\n")
         if overlay_warnings:
             sys.stderr.write(
                 f"   overlay warnings: {len(overlay_warnings)} recorded in the bundle; "

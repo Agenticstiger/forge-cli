@@ -1706,28 +1706,54 @@ def _check_plan_mode(plan_data: Dict[str, Any], resolved_mode) -> None:
         )
 
 
-def _refuse_env_other_than_the_plan(planned_env: Any, applied_env: Any, plan: Any) -> None:
+def _refuse_env_other_than_the_plan(
+    planned_env: Any, applied_env: Any, plan: Any, contract: Any = None
+) -> None:
     """Refuse an ``--env`` other than the one the plan was made for, before anything runs.
 
     The plan digest covers the environment the plan names, so a different one named here would
-    write keys the approved plan never held (prod's cost on dev's plan).
+    write keys the approved plan never held (prod's cost on dev's plan). So is a plan refused whose
+    ``contract`` still has an entry of the environment's name, whatever environment the plan names:
+    it was made without applying the entry, as releases before 0.60.0 did.
     """
-    if not (applied_env and planned_env and applied_env != planned_env):
+    from fluid_build.loader import has_environment
+
+    env = applied_env or planned_env
+    left_out = bool(env) and isinstance(contract, dict) and has_environment(contract, str(env))
+    if left_out and planned_env:
+        refusal = CLIError(
+            1,
+            "apply_env_differs_from_plan",
+            {
+                "error": f"the contract in the plan still has the entry environments.{env}, so "
+                "the plan was made without applying it",
+                "planned": str(planned_env),
+                "applied": str(applied_env or ""),
+                "plan": str(plan),
+            },
+        )
+        refusal.suggestions = list(refusal.suggestions) + [
+            f"Run fluid plan again with --env {shlex.quote(str(env))}"
+        ]
+        raise refusal
+    if not left_out and not (applied_env and planned_env and applied_env != planned_env):
         return
+    made_for = f"environment {str(planned_env)!r}" if planned_env else "no environment"
     err = CLIError(
         1,
         "apply_env_differs_from_plan",
         {
-            "error": f"the plan was made for environment {str(planned_env)!r} and this apply "
+            "error": f"the plan was made for {made_for} and this apply "
             f"names {str(applied_env)!r}; the plan's digest covers its environment, so "
             "another one would write keys the approved plan never held",
-            "planned": str(planned_env),
+            "planned": str(planned_env) if planned_env else "",
             "applied": str(applied_env),
             "plan": str(plan),
         },
     )
+    as_planned = f"with --env {shlex.quote(str(planned_env))}" if planned_env else "without --env"
     err.suggestions = list(err.suggestions) + [
-        f"Run fluid apply with --env {shlex.quote(str(planned_env))}, or run fluid plan "
+        f"Run fluid apply {as_planned}, or run fluid plan "
         f"again with --env {shlex.quote(str(applied_env))}"
     ]
     raise err
@@ -1800,7 +1826,9 @@ def _load_verified_plan(args, resolved_mode, logger: logging.Logger) -> Dict[str
     plan_meta = plan_data.get("contract_metadata")
     planned_env = plan_meta.get("env") if isinstance(plan_meta, dict) else None
     applied_env = _applied_env_of(args)
-    _refuse_env_other_than_the_plan(planned_env, applied_env, args.contract)
+    _refuse_env_other_than_the_plan(
+        planned_env, applied_env, args.contract, plan_data.get("contract")
+    )
     if planned_env:
         set_environment(planned_env)
     else:

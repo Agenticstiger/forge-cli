@@ -54,7 +54,7 @@ from .source import (
 from .state import Cursor, RunLock, StateStore, Watermark
 from .verify_report import report_verdict
 
-__api_version__ = "1.5"
+__api_version__ = "1.6"
 
 __all__ = [
     "__api_version__",
