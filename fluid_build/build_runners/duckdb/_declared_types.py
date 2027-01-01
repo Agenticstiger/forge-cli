@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
+from fluid_build.providers._duckdb_compat import json_read, reads_every_record
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
 from fluid_build.util.location_scheme import url_scheme
 
@@ -122,6 +123,15 @@ def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
     if key not in kept:
         kept[key] = con.execute(f"DESCRIBE {select_sql}").fetchall()
     return kept[key]
+
+
+def json_of_every_record(con: Any, ctx: Any, select_sql: str) -> str:
+    """``select_sql``, the read of a JSON file, that loses no value of a field which is null at
+    first (:func:`json_read`)."""
+    try:
+        return json_read(select_sql, lambda sql: describe(con, ctx, sql))
+    except Exception:  # noqa: BLE001 - the stream's own run reports it
+        return select_sql
 
 
 def described(ctx: Any, select_sql: str) -> Optional[List[Any]]:
@@ -528,7 +538,10 @@ def _typed_json(
             read_as[name] = "JSON" if duck == "JSON" else "VARCHAR"
     if not casts:
         return select_sql, taken
-    whole = describe(con, ctx, f"{select_sql[:-1]}, sample_size=-1)")
+    if not reads_every_record(select_sql):
+        whole = describe(con, ctx, f"{select_sql[:-1]}, sample_size=-1)")
+    else:
+        whole = describe(con, ctx, select_sql)
     if {str(r[0]) for r in whole} - set(guesses):
         raise DeclaredValueError(
             f"a key that first comes after the records the columns are read from: "

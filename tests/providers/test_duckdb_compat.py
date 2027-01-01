@@ -23,8 +23,10 @@ duckdb = pytest.importorskip("duckdb")
 from fluid_build.providers._duckdb_compat import (  # noqa: E402
     STORAGE_COMPATIBILITY_VERSION,
     first_row,
+    json_read,
     one_row,
     query_relation,
+    reads_every_record,
     relation_view,
     storage_compat_config,
 )
@@ -259,6 +261,50 @@ def test_relation_view_reads_rows_duckdb_already_holds(sql, rows, tmp_path):
     assert con.execute(left.format("table")).fetchall() == [(0,)]
 
 
+# ── a field of a JSON file that is null at first ─────────────────────────
+
+
+def _returned(tmp_path: Path, *late: str) -> Path:
+    """As many records as DuckDB samples with ``returned`` null, then one for each of ``late``."""
+    path = tmp_path / "parcels.json"
+    early = "".join(f'{{"id": {n}, "returned": null}}\n' for n in range(20_480))
+    last = "".join(f'{{"id": {90_001 + n}, "returned": {v}}}\n' for n, v in enumerate(late))
+    path.write_text(early + last, encoding="utf-8")
+    return path
+
+
+def _read(path: Path) -> Any:
+    con = duckdb.connect()
+    asked: List[str] = []
+
+    def describe(sql: str) -> Any:
+        asked.append(sql)
+        return con.execute(f"DESCRIBE {sql}").fetchall()
+
+    select = f"SELECT * FROM read_json_auto('{path.as_posix()}')"
+    return con, select, json_read(select, describe), asked
+
+
+def test_json_read_keeps_a_value_that_comes_after_the_nulls(tmp_path):
+    con, _, read, _ = _read(_returned(tmp_path, '"2026-01-31"', "null"))
+    late = con.execute(f"SELECT returned FROM ({read}) WHERE id > 90000 ORDER BY id").fetchall()
+    assert [str(row[0]).strip('"') for row in late] == ["2026-01-31", "None"]
+
+
+@pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 gives such a field the type JSON")
+def test_json_read_takes_the_types_of_the_whole_file_only_there(tmp_path):
+    con, select, read, _ = _read(_returned(tmp_path, '"2026-01-31"'))
+    assert read != select and reads_every_record(read)
+    assert json_read(read, lambda sql: con.execute(f"DESCRIBE {sql}").fetchall()) == read
+    # A field without any value, and a file without such a field, are read as they were.
+    _, select, read, asked = _read(_returned(tmp_path, "null"))
+    assert read == select and len(asked) == 2
+    path = tmp_path / "full.json"
+    path.write_text('{"id": 1, "returned": "2026-01-31"}\n', encoding="utf-8")
+    _, select, read, asked = _read(path)
+    assert read == select and len(asked) == 1
+
+
 # ── the engine, end to end ───────────────────────────────────────────────
 
 
@@ -305,6 +351,23 @@ def test_local_apply_counts_rows_and_materializes(product):
         "1,10",
         "2,20",
     ]
+
+
+def test_a_sql_build_reads_a_json_field_that_is_null_at_first(product):
+    from fluid_build.providers.local.local import LocalProvider
+
+    out = product / "out" / "back.csv"
+    load = {"op": "load_data", "table_name": "parcels", "format": "json"}
+    sql = "SELECT id, returned FROM parcels WHERE returned IS NOT NULL"
+    results = LocalProvider(project="local", region="local", anchor_dir=product).apply(
+        actions=[
+            {**load, "path": str(_returned(product / "data", '"2026-01-31"'))},
+            {"op": "sql", "sql": sql, "output_table": "back", "outputs": [str(out)]},
+        ]
+    )["results"]
+    assert [r["status"] for r in results] == ["ok", "ok"], results
+    assert "90001" in out.read_text(encoding="utf-8")
+    assert "2026-01-31" in out.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

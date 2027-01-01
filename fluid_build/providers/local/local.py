@@ -1808,7 +1808,13 @@ class LocalProvider(BaseProvider):
         # split that left six shipped examples generating SQL that will not run.
         con.execute(
             build_register_view_sql(
-                table, path, fmt, options, quote_identifier=quote_identifier, files=files
+                table,
+                path,
+                fmt,
+                options,
+                quote_identifier=quote_identifier,
+                files=files,
+                describe=lambda sql: con.execute(f"DESCRIBE {sql}").fetchall(),
             )
         )
 

@@ -32,6 +32,10 @@ These 2.0 changes reach the engine (duckdb-python v2.0.0 release notes,
   open ("can only read versions between 64 and 68"). :func:`storage_compat_config`
   has 2.x write the format 1.5 itself writes, so a file forge-cli creates is the
   same whichever DuckDB created it.
+* A field of a JSON file that is null in every record the reader samples (20,480 records, 32
+  files) is a column of type ``"NULL"`` where 1.5 made it ``JSON``, and every value the field
+  has further down is read as null, without an error. :func:`json_read` takes the types of the
+  whole file there.
 
 Nothing here imports duckdb at module level: callers pass what they hold, and
 :func:`query_relation` reads the installed version when it runs.
@@ -41,7 +45,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Set, Tuple
 
 LOG = logging.getLogger(__name__)
 
@@ -131,6 +135,35 @@ def one_row(result: Any) -> Tuple[Any, ...]:
     if row is None:
         raise ValueError("an aggregate query returned no row")
     return row
+
+
+#: How DuckDB 2.0 says that it saw no value of a JSON field, of an element of a list or of a
+#: field of an object: ``"NULL"``, ``"NULL"[]``, ``STRUCT(a "NULL")``.
+_NO_VALUE_SEEN = '"NULL"'
+#: The options with which ``read_json`` types a column by every record of every file.
+_EVERY_RECORD = ", sample_size=-1, maximum_sample_files=-1)"
+
+
+def json_read(select_sql: str, describe: Callable[[str], Sequence[Any]]) -> str:
+    """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of the whole file where
+    a field is null in every record DuckDB samples and has a value after them.
+
+    DuckDB 2.0 reads those values as null, without an error. Any other file is read as it was:
+    also one in which the field has no value at all, for which the file is read once more.
+    ``describe`` gives the rows of the ``DESCRIBE`` of a select.
+    """
+    sampled = {str(row[0]): str(row[1]) for row in describe(select_sql)}
+    unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN in said]
+    if not unseen or reads_every_record(select_sql):
+        return select_sql
+    whole = f"{select_sql[:-1]}{_EVERY_RECORD}"
+    found = {str(row[0]): str(row[1]) for row in describe(whole)}
+    return whole if any(found.get(name) != sampled[name] for name in unseen) else select_sql
+
+
+def reads_every_record(select_sql: str) -> bool:
+    """Whether ``select_sql`` is a read :func:`json_read` gave the types of the whole file."""
+    return select_sql.endswith(_EVERY_RECORD)
 
 
 #: Statement types whose result is a query result, whatever it holds: DuckDB 1.5
@@ -278,8 +311,10 @@ __all__ = [
     "NO_ROWS_TO_WRITE",
     "STORAGE_COMPATIBILITY_VERSION",
     "first_row",
+    "json_read",
     "one_row",
     "query_relation",
+    "reads_every_record",
     "relation_view",
     "storage_compat_config",
 ]

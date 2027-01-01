@@ -104,6 +104,11 @@ def lines(caplog: pytest.LogCaptureFixture, what: str) -> List[str]:
     return [r.getMessage() for r in caplog.records if what in r.getMessage()]
 
 
+def _nulls(name: str, count: int, first: int = 0) -> str:
+    """``count`` records with an ``id``, and ``name`` null in each of them."""
+    return "".join(f'{{"id": {n}, "{name}": null}}\n' for n in range(first, first + count))
+
+
 def nothing_landed(where: Path) -> bool:
     return not (where / "out" / "loans.parquet").exists()
 
@@ -397,6 +402,59 @@ class TestJsonFiles:
         else:
             assert code == 1 and nothing_landed(work)
         assert "zebracorn" not in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", [None, "string", "date"])
+    @pytest.mark.parametrize("layout", ["rows", "files"])
+    def test_a_field_that_is_null_at_first_keeps_its_later_values(
+        self, work: Path, version: str, declared: Optional[str], layout: str
+    ) -> None:
+        """DuckDB 2.0 samples 20,480 records, or 32 files. A field that is null in all of them
+        was null in every row, and the values after them were lost without a word."""
+        late = '{"id": 90001, "returned": "2026-01-31"}\n{"id": 90002, "returned": null}\n'
+        if layout == "rows":
+            put("parcels.ndjson", _nulls("returned", 20_480) + late)
+        else:
+            for number in range(32):
+                put(f"in/p{number:02d}.ndjson", _nulls("returned", 2, first=2 * number))
+            put("in/p32.ndjson", late)
+        streams = ["parcels.ndjson" if layout == "rows" else "in/*.ndjson"]
+        columns = {"id": "bigint", **({"returned": declared} if declared else {})}
+        assert load(contract(version, columns=columns, streams=streams), work) == 0
+        held = dict(_file("out/loans.parquet")[1])
+        assert str(held.pop(90001)).strip('"') == "2026-01-31"
+        assert len(held) == (20_481 if layout == "rows" else 65)
+        assert set(held.values()) == {None}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        ("first", "late"),
+        [
+            ({"kg": None, "sent": True}, {"kg": 3.75, "sent": True}),
+            ([None], [3.75]),
+            ([{"kg": None}], [{"kg": 3.75}]),
+        ],
+        ids=["of an object", "in a list", "of an object in a list"],
+    )
+    def test_also_one_inside_of_another(
+        self, work: Path, version: str, first: Any, late: Any
+    ) -> None:
+        many = "".join(json.dumps({"id": n, "box": first}) + "\n" for n in range(20_480))
+        put("parcels.ndjson", many + json.dumps({"id": 90001, "box": late}) + "\n")
+        document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        assert "3.75" in str(dict(_file("out/loans.parquet")[1])[90001])
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_a_field_without_any_value_is_read_as_before(self, work: Path, version: str) -> None:
+        """The other columns too: what such a file lands does not change."""
+        put("parcels.ndjson", _nulls("returned", 20_500))
+        document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        con = duckdb.connect()
+        con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
+        con.close()
+        assert _file("out/loans.parquet") == _file("plain.parquet")
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(

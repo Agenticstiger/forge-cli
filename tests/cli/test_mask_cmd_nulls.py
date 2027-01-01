@@ -93,3 +93,24 @@ def test_a_null_stays_null(tmp_path, monkeypatch, rule, column):
         con.close()
     assert rows[2][1] is None
     assert all(r[1] is not None for i, r in enumerate(rows) if i != 2)
+
+
+def test_a_json_field_that_is_null_at_first_keeps_its_later_values(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rules = [{"column": "fee", "strategy": "scale"}]
+    (tmp_path / "contract.fluid.yaml").write_text(yaml.safe_dump(_contract(rules)), "utf-8")
+    (tmp_path / "records").mkdir()
+    early = "".join(
+        f'{{"loan_id": {n}, "fee": 1.50, "borrowed_on": null, "shelf": "fiction"}}\n'
+        for n in range(20_480)
+    )
+    late = '{"loan_id": 90001, "fee": 2.50, "borrowed_on": "2026-01-31", "shelf": "garden"}\n'
+    (tmp_path / "records" / "loans.jsonl").write_text(early + late, "utf-8")
+    assert main(["mask", "contract.fluid.yaml", "--in", "records", "--out", "masked"]) == 0
+    masked = f"read_parquet('{(tmp_path / 'masked' / 'loans.parquet').as_posix()}')"
+    con = duckdb.connect()
+    sent = con.execute(
+        f"SELECT loan_id, borrowed_on FROM {masked} WHERE borrowed_on IS NOT NULL"
+    ).fetchall()
+    con.close()
+    assert [(row[0], str(row[1]).strip('"')) for row in sent] == [(90001, "2026-01-31")]

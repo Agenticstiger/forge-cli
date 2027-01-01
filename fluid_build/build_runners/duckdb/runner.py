@@ -2049,7 +2049,10 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
         fmt = stream_format(ctx.source, stream)
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
-        return build(uri, fmt, opts)
+        select_sql = build(uri, fmt, opts)
+        if _declared_types.reader_of(ctx, stream) == "json":
+            return _declared_types.json_of_every_record(con, ctx, select_sql)
+        return select_sql
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)

@@ -128,13 +128,18 @@ def _rel(prefix: str, expose_id: str) -> str:
     return quote_identifier_for("duckdb", f"{prefix}_{expose_id}")
 
 
-def _reader(path: Path) -> str:
+def _reader(con: Any, path: Path) -> str:
+    from fluid_build.providers._duckdb_compat import json_read
+
     literal = _literal(path)
     if path.suffix == ".parquet":
         return f"SELECT * FROM read_parquet({literal})"
     if path.suffix == ".csv":
         return f"SELECT * FROM read_csv({literal}, header = true, auto_detect = true)"
-    return f"SELECT * FROM read_json({literal}, format = 'newline_delimited', auto_detect = true)"
+    return json_read(
+        f"SELECT * FROM read_json({literal}, format = 'newline_delimited', auto_detect = true)",
+        lambda sql: con.execute(f"DESCRIBE {sql}").fetchall(),
+    )
 
 
 def _needed(plan: Any, chosen: Sequence[str]) -> List[str]:
@@ -277,7 +282,7 @@ def _mask(
             raise _refusal("mask_rule_refused", str(exc)) from None
         for expose_id, path in files.items():
             try:
-                con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(path)}")
+                con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(con, path)}")
             except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
                 raise _refusal(
                     "mask_failed",
