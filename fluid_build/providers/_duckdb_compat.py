@@ -300,7 +300,7 @@ def _changes(sampled: Dict[str, str], found: Dict[str, str]) -> _Changes:
 
 
 #: The types that hold any value of a JSON file as it is, and any list.
-_HOLDS_ALL = re.compile(r"VARCHAR$|JSON")
+_HOLDS_ALL = re.compile(r"VARCHAR\Z|JSON")
 
 
 _PART = re.compile(r'"(?:[^"]|"")*"|[(),]|[^\s(),"]+')
