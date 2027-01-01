@@ -12,6 +12,7 @@ BigQuery is a stand-in in this process and S3 is moto: no account and no network
 
 from __future__ import annotations
 
+import copy
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from tests.build_runners.test_position_belongs_to_its_place import (  # noqa: E4
     BASE,
     NEW,
     OLD,
+    PRODUCT,
     Library,
     _contract,
     _local,
@@ -261,6 +263,143 @@ class TestTheGreatestValue:
         assert seen == ["loans", "fines"] and "'fines'" in said and "a reason" in said
 
 
+class _Branches:
+    """Two builds of one contract that fill one file, each from a source of its own. The greatest
+    id in the file is the one of ``load``."""
+
+    def __init__(self, library: Library, binding: Any = BASE, version: str = NEW) -> None:
+        self.library = library
+        self.contract = _contract(library.folder, binding, version)
+        west = copy.deepcopy(self.contract["builds"][0])
+        west["id"] = "west"
+        west["properties"]["source"]["connection"]["uri"] = str(library.folder / "west.csv")
+        self.contract["builds"].append(west)
+        self.rows = {"load": [1, 2, 3, 10], "west": [4, 5, 6]}
+
+    def run(self, build: str, *more: int, mode: str = "incremental_append") -> str:
+        self.rows[build] += more
+        file = {"load": "loans.csv", "west": "west.csv"}[build]
+        rows = "".join(f"{number},Bern\n" for number in self.rows[build])
+        (self.library.folder / file).write_text("id,town\n" + rows, encoding="utf-8")
+        index = ["load", "west"].index(build)
+        contract = copy.deepcopy(self.contract)
+        contract["builds"][index]["properties"]["source"]["mode"] = mode
+        return self.library.run_contract(contract, build=index)
+
+    def every_row(self) -> List[int]:
+        return sorted(self.rows["load"] + self.rows["west"])
+
+    def start_anew(self) -> None:
+        """The way the message names."""
+        named = self.library.caplog.text.split("delete the folders ")[1].split(" beside")[0]
+        for folder in named.replace(" and ", ", ").split(", "):
+            assert (self.library.folder / folder).is_dir() or "load" in folder or "west" in folder
+            shutil.rmtree(self.library.folder / folder, ignore_errors=True)
+        (self.library.folder / BASE).unlink()
+
+
+@pytest.mark.parametrize("version", [NEW, OLD])
+class TestBuildsThatFillOnePlace:
+    def test_each_row_of_both_comes_once(self, library, version):
+        """The rows that are there when the second one loads for the first time are not its own.
+        With a position after the greatest of them, its rows with lower ids never came."""
+        branches = _Branches(library, version=version)
+        assert branches.run("load") == ""
+        assert branches.run("west") == "first_beside"
+        assert library.ids(BASE) == branches.every_row()
+        for build, more in (("load", 11), ("west", 7), ("west", 20), ("load", 12)):
+            assert branches.run(build, more) == ""
+            assert library.code == 0 and library.ids(BASE) == branches.every_row()
+
+    def test_the_rows_of_another_product_are_named(self, library, version):
+        """It can be this product under the id that it had before, and then they come twice."""
+        branches = _Branches(library, version=version)
+        branches.run("load")
+        branches.contract["id"] = "library.returns"
+        assert branches.run("west") == "first_beside!"
+        assert f"came from {PRODUCT}/load" in library.said
+        assert library.ids(BASE) == branches.every_row()
+        assert branches.run("west", 7) == ""
+        assert library.ids(BASE) == branches.every_row()
+
+    @pytest.mark.parametrize("order", [("load", "west"), ("west", "load")])
+    def test_without_the_state_the_way_that_is_named_brings_each_row_once(
+        self, library, version, order
+    ):
+        """To empty the place for one of them would take the rows of the other away."""
+        branches = _Branches(library, version=version)
+        for build in order:
+            branches.run(build)
+        _lose_the_state(library)
+        kept = (library.folder / BASE).read_bytes()
+        said = branches.run("west", 7)
+        text = library.caplog.text
+        assert "west" in text and "load fills" in text
+        assert f".fluid/runs/{PRODUCT}/west and .fluid/runs/{PRODUCT}/load" in text
+        if version == NEW:
+            assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        else:  # as before, with a warning
+            assert library.code == 0 and said == "none_kept!"
+            assert library.ids(BASE).count(4) == 2
+        branches.start_anew()
+        for build in order:
+            branches.run(build)
+            assert library.code == 0
+        assert library.ids(BASE) == branches.every_row()
+
+
+class TestBuildsThatFillOnePlaceFrom08:
+    def test_after_a_full_refresh_the_rows_are_its_own(self, library):
+        branches = _Branches(library)
+        branches.run("load")
+        branches.run("west", mode=FULL)  # takes the rows of the other one away, as ever
+        assert branches.run("west", 7) == "from_the_place"
+        assert library.ids(BASE) == [4, 5, 6, 7]
+
+    def test_but_not_when_the_other_one_has_landed_since(self, library):
+        branches = _Branches(library)
+        branches.run("west", mode=FULL)
+        branches.run("load")
+        kept = (library.folder / BASE).read_bytes()
+        branches.run("west", 7)
+        assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        branches.start_anew()
+        for build in ("load", "west"):
+            branches.run(build)
+        assert library.ids(BASE) == branches.every_row()
+
+    def test_a_build_with_a_new_name_goes_on_after_its_rows(self, library):
+        contract = _contract(library.folder, BASE)
+        library.run_contract(contract)
+        contract["builds"][0]["id"] = "load_of_loans"
+        library.source(5)
+        assert library.run_contract(contract) == "from_the_place!"
+        assert library.ids(BASE) == upto(5)
+
+    def test_with_another_one_beside_it_the_run_stops(self, library):
+        """The rows can be its own or the other one's."""
+        branches = _Branches(library)
+        branches.run("load")
+        branches.run("west")
+        branches.contract["builds"][1]["id"] = "west_of_the_river"
+        kept = (library.folder / BASE).read_bytes()
+        branches.run("west", 7)
+        assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        assert "load fills the place too" in library.caplog.text
+
+    def test_one_that_writes_to_a_file_of_its_own_is_not_beside(self, library):
+        """Two streams go to a file each, whatever the output names."""
+        contract = _contract(library.folder, BASE)
+        contract["builds"].append(copy.deepcopy(contract["builds"][0]))
+        contract["builds"][1]["id"] = "west"
+        contract["builds"][1]["properties"]["source"]["streams"] = ["a.csv", "b.csv"]
+        library.run_contract(contract)
+        _lose_the_state(library)
+        library.source(4)
+        assert library.run_contract(contract) == "from_the_place!"
+        assert library.ids(BASE) == upto(4)
+
+
 class TestBefore08:
     """One position and every row, as before: only the warning is new."""
 
@@ -324,6 +463,13 @@ class TestBigQuery:
             assert library.code == 0
             assert tables.ids["shelf.base.loans"] == upto(loans)
             _lose_the_state(library)
+
+    @pytest.mark.parametrize("version", [NEW, OLD])
+    def test_two_builds_fill_one_table(self, library, tables, version):
+        branches = _Branches(library, self.TABLE, version)
+        said = [branches.run("load"), branches.run("west"), branches.run("west", 7)]
+        assert said == ["", "first_beside", ""]
+        assert sorted(tables.ids["shelf.base.loans"]) == branches.every_row()
 
     def test_before_0_8(self, library, tables):
         tables.ids["shelf.base.loans"] = upto(3)
@@ -414,3 +560,18 @@ class TestABucket:
             _lose_the_state(library)
         assert said == "from_the_place!"
         assert sorted(i for ids in self._ids(shelf, library).values() for i in ids) == upto(5)
+
+    @pytest.mark.emulated
+    @pytest.mark.parametrize("version", [NEW, OLD])
+    def test_two_builds_fill_one_partitioned_table(self, library, shelf, version):
+        """Each run adds files of its own, and its next position comes from them alone."""
+        binding = self._at("base/loans/", database="library", table="loans", partitionBy=["town"])
+        branches = _Branches(library, binding, version)
+        said = [branches.run("load"), branches.run("west"), branches.run("west")]
+        for build, more in (("west", 7), ("load", 11), ("west", 8)):
+            said.append(branches.run(build, more))
+            assert library.code == 0
+            assert sorted(i for ids in self._ids(shelf, library).values() for i in ids) == (
+                branches.every_row()
+            )
+        assert said == ["", "first_beside", "", "", "", ""]

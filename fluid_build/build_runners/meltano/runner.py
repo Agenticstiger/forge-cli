@@ -746,12 +746,12 @@ def _execute(ctx: RunContext, runner: MeltanoRunner) -> RunResult:
     if note and not _has_a_target(expose.get("binding") or {}):
         LOG.warning("meltano.whole_source build=%s %s", ctx.build_id, note)
     elif note:
-        from .._position import Place, UnreadablePosition, place_of, settle
+        from .._position import NoPosition, Place, place_of, settle
 
         # Nothing here can look into the target, and the run record does not name its place.
         try:
             settle(ctx, "_singer", Place(place_of(expose.get("binding") or {})))
-        except UnreadablePosition as exc:
+        except NoPosition as exc:
             return _failed(ctx, started_at, t_start, str(exc))
         cursor = ctx.state_store.get_cursor(ctx.product_id, ctx.build_id, "_singer")
         if cursor is not None and cursor.value:

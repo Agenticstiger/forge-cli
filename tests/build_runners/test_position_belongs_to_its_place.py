@@ -114,11 +114,13 @@ class Library:
         contract = _contract(self.folder, binding, version, **source)
         return self.run_contract(contract, env)
 
-    def run_contract(self, contract: Dict[str, Any], env: Optional[str] = None) -> str:
+    def run_contract(
+        self, contract: Dict[str, Any], env: Optional[str] = None, build: int = 0
+    ) -> str:
         self.caplog.clear()
         with self.caplog.at_level(logging.INFO):
             self.code = _execute_acquisition_build(
-                contract["builds"][0], contract, self.folder, dry_run=False, env=env
+                contract["builds"][build], contract, self.folder, dry_run=False, env=env
             )
         said = [r for r in self.caplog.records if r.msg.startswith("acquisition.position.")]
         said, self.shared = said[:1], [r.getMessage() for r in said[1:]]
@@ -373,6 +375,49 @@ class TestOnlyTheVersionChanges:
         assert library.ids(PROD) == upto(5)
 
 
+class TestAnOlderReleaseInBetween:
+    """0.59.0 and earlier know the one position of a build. Somebody can go back to one, and
+    forward again: the rows that it landed do not come once more."""
+
+    def _as_0_59(self, library: Library, place: str) -> None:
+        """A run into ``place`` as 0.59.0 does it: on from the build's own position, whosever it
+        is, without a look at the others, and with nothing written beside the one it reaches."""
+        places, aside = library.state / "places", library.state / "aside"
+        library.as_kept_before_0_60()
+        places.rename(aside)
+        library.run(place, version=OLD)
+        assert library.code == 0
+        library.as_kept_before_0_60()
+        aside.rename(places)
+
+    def _with_two_places(self, library: Library) -> None:
+        for loans, place, env in ((3, DEV, "dev"), (4, PROD, "prod")):
+            library.source(loans)
+            library.run(place, env)
+
+    def test_the_place_it_wrote_to_goes_on_after_its_rows(self, library):
+        self._with_two_places(library)
+        library.source(5)
+        self._as_0_59(library, PROD)
+        landed = library.ids(PROD)
+        assert landed == [1, 2, 3, 4, 4, 5]  # its own doing: on from the position of the other
+        library.source(6)
+        assert library.run(PROD, "prod") == "from_the_place!"
+        assert library.ids(PROD) == [*landed, 6]
+        # The other place lost its position to that run, and has its rows.
+        assert library.run(DEV, "dev") == "from_the_place!"
+        assert library.ids(DEV) == upto(6)
+        assert library.run(PROD, "prod") == library.run(DEV, "dev") == ""
+
+    def test_another_place_goes_on_from_its_own(self, library):
+        self._with_two_places(library)
+        library.source(5)
+        self._as_0_59(library, DEV)
+        library.source(6)
+        assert library.run(PROD, "prod") == ""
+        assert library.ids(PROD) == upto(6)
+
+
 class TestAPlaceWithADate:
     """It is one place on every date."""
 
@@ -559,6 +604,16 @@ class TestBefore08:
             library.source(loans)
             assert library.run(place, env, version=OLD) == "other_place!"
         assert library.run(PROD, "prod", version=OLD) == ""
+
+    def test_a_place_that_was_left_behind_catches_up(self, library):
+        """A run that finds no new row takes the position back to the last row of its place, and
+        the next one brings what went to the other place alone."""
+        library.run(DEV, "dev", version=OLD)
+        library.source(4)
+        library.run(PROD, "prod", version=OLD)
+        for landed in (3, 4):
+            library.run(DEV, "dev", version=OLD)
+            assert library.ids(DEV) == upto(landed)
 
     def test_the_same_place_is_told_nothing(self, library):
         for loans in (3, 4, 5):
@@ -993,6 +1048,20 @@ class TestASingerTarget:
         file.unlink()
         store, proven = self._settled(tmp_path, "PROD", "prod")
         assert proven and self._goes_on_from(store) is None
+
+    def test_an_older_release_in_between_moves_it_on(self, tmp_path):
+        """It reads and writes the position of the build alone. Passed over, the next run loaded
+        the rows of the older release again, without a word."""
+        own = FileStateStore(tmp_path / ".fluid")
+        self._landed(own, 20)
+        store, _ = self._settled(tmp_path, "PROD", "prod")
+        store.set_cursor(PRODUCT, BUILD, Cursor("_singer", {"at": 40}, "2027-01-02T00:00:00Z"))
+        own.set_cursor(PRODUCT, BUILD, Cursor("_singer", {"at": 60}, "2027-01-03T00:00:00Z"))
+        store, proven = self._settled(tmp_path, "PROD", "prod")
+        assert not proven and self._goes_on_from(store) == 60
+        store.set_cursor(PRODUCT, BUILD, Cursor("_singer", {"at": 70}, "2027-01-04T00:00:00Z"))
+        store, proven = self._settled(tmp_path, "PROD", "prod")
+        assert proven and self._goes_on_from(store) == 70
 
     def test_a_place_is_found_among_more_than_are_listed(self, tmp_path, monkeypatch):
         """With a place for each run a build gets there. Passed over, the position of a place

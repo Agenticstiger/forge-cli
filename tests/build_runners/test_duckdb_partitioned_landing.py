@@ -168,7 +168,10 @@ def test_a_full_refresh_copy_rewrites_each_partition_under_one_name():
 def test_an_append_copy_gives_each_file_a_new_name():
     assert _build_copy_destination(
         "s3://b/p", "csv", PartitionedWrite(("region",), append=True)
-    ) == ("COPY ({select}) TO 's3://b/p' (FORMAT 'csv', HEADER, PARTITION_BY (\"region\"), APPEND)")
+    ) == (
+        "COPY ({select}) TO 's3://b/p' "
+        "(FORMAT 'csv', HEADER, PARTITION_BY (\"region\"), APPEND, RETURN_FILES)"
+    )
 
 
 def test_braces_in_the_path_reach_the_copy_as_written(tmp_path):

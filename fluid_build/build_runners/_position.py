@@ -23,7 +23,9 @@ A place without rows gets all of them, as dbt builds an incremental model whole 
 does not exist (https://docs.getdbt.com/docs/build/incremental-models). A place with rows and no
 position of its own, as after a full refresh or where the folder ``.fluid`` was not kept, would get
 every row a second time. From 0.8 on the run goes on after the greatest value there
-(``duckdb/_rows_alone.py``); before that it says so. Meltano keeps the state
+(``duckdb/_rows_alone.py``); before that it says so. That value says nothing where several builds
+fill one place, since it can be the one of another build: there the first load of a build brings all
+of its rows, and a later one without a position stops. Meltano keeps the state
 of a pipeline by the name of the environment (https://docs.meltano.com/guide/integration); here
 the name does not count, because it does not say whether two environments share a place.
 """
@@ -31,6 +33,7 @@ the name does not count, because it does not say whether two environments share 
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -39,9 +42,10 @@ import sys
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Iterator, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build._schema_versions import from_08_on
+from fluid_build.util.contract import get_builds
 from fluid_build.util.excerpt import excerpt
 
 from ._acquisition_destination import Landing, landings
@@ -78,9 +82,15 @@ class Place:
     is_gone: Callable[[], bool] = lambda: False
     #: Whether a load adds its rows to the ones that are there. An object in a bucket is replaced.
     adds: bool = True
+    #: The ids of the other builds in the contract that write there.
+    beside: Callable[[], List[str]] = list
 
 
-class UnreadablePosition(RuntimeError):
+class NoPosition(RuntimeError):
+    """Nothing shows how far the rows in the place go, and the run has to stop before it writes."""
+
+
+class UnreadablePosition(NoPosition):
     """The file of a position is damaged, and nobody can look which rows are in the place."""
 
 
@@ -103,7 +113,7 @@ class Known(Enum):
 def settle(ctx: Any, stream: str, place: Place) -> Known:
     """Choose the position that ``stream`` goes on from, and where this run keeps it. What an
     operator has to know, that rows may be left out or that the whole source is read, is logged.
-    Raises :class:`UnreadablePosition`."""
+    Raises :class:`NoPosition`."""
     if not isinstance(ctx.state_store, FileStateStore):
         return Known.ALL
     choice = _Choice(ctx, stream, place)
@@ -123,6 +133,8 @@ class _Choice:
         self.product, self.build, self.stream = ctx.product_id, ctx.build_id, stream
         self.place, self.environment, self.run = place, _ENVIRONMENT.get(), str(ctx.run_id)
         self.from_08 = from_08_on(ctx.contract.get("fluidVersion"))
+        builds = (build for build in get_builds(ctx.contract) if isinstance(build, Mapping))
+        self.builds = {str(build.get("id")) for build in builds}
         key = json.dumps([stream, undated(place.name)])
         self.folder = hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:16]
         # A Meltano build into a local file leaves an empty position: nothing to go on from.
@@ -172,14 +184,17 @@ class _Choice:
             return self.without_a_position(self.folder)
         if self._is_new(unnamed is not None):
             return self._start_anew(unnamed is not None)
-        return self._go_on_unproven(unnamed or _newest(self.kept))
+        return self._go_on_unproven(unnamed or _newest(self.kept), self.folder)
 
     def one_for_every_place(self) -> Known:
         """Before FLUID 0.8. Says when the run goes on into another place than the last one."""
         self._keep("")
         own = next((p for p in self.kept if not p.folder), None)
         if own is None:
-            if self._holds_rows_already() is not False:
+            rows = self._holds_rows_already()
+            if rows and self._has_landed_none():
+                self._say_first_beside()
+            elif rows is not False:
                 self._say_rows_twice()
             return Known.ALL
         written = self._written_until(own)
@@ -240,6 +255,42 @@ class _Choice:
                 return landings(records, self.stream)
             limit *= 8
 
+    @functools.cached_property
+    def _landed_here(self) -> Dict[str, Landing]:
+        """The newest landing of each other build in this place, by the run records. The name of
+        one in another product has the product in front."""
+        found = {}
+        for name, landed in _landings_beside(self.store, self.product, self.build, self.run):
+            newest = next((landing for landing in landed if self.is_here(landing.place)), None)
+            if newest is not None:
+                found[name] = newest
+        return found
+
+    def _was_renamed(self, build: str) -> bool:
+        """Whether ``build`` can be this one under the name that it had before."""
+        return "/" not in build and build not in self.builds
+
+    @functools.cached_property
+    def _others(self) -> List[str]:
+        """The other builds that fill this place: the ones that have landed there, and the ones
+        that the contract lets write there."""
+        landed = (build for build in self._landed_here if not self._was_renamed(build))
+        return sorted({*landed, *self.place.beside()})
+
+    @functools.cached_property
+    def _own_landing(self) -> Optional[Landing]:
+        """The newest landing of this build in this place."""
+        here = (landing for landing in self._landings(None) if self.is_here(landing.place))
+        return next(here, None)
+
+    def _has_landed_none(self) -> bool:
+        """Whether the run records show that the rows in this place are other builds' alone."""
+        return (
+            bool(self._landed_here)
+            and not any(map(self._was_renamed, self._landed_here))
+            and self._own_landing is None
+        )
+
     def _holds_rows_already(self) -> Optional[bool]:
         """Whether rows are there that this run would add its own to, ``None`` when a look at the
         place fails."""
@@ -260,13 +311,49 @@ class _Choice:
             self._say_rows_twice()
         if not rows:
             return Known.ALL
-        here = (landing for landing in self._landings(None) if self.is_here(landing.place))
-        newest = next(here, None)
-        refreshed = newest is not None and newest.mode == "full_refresh"
-        return Known.REFRESHED if refreshed else Known.ROWS_ALONE
+        if self._has_landed_none():
+            self._say_first_beside()
+            return Known.ALL
+        own = self._own_landing
+        if own is not None and own.mode == "full_refresh":
+            if all(landing.run < own.run for landing in self._landed_here.values()):
+                return Known.REFRESHED
+        if self._others:
+            raise NoPosition(
+                f"{excerpt(self.place.name)} holds rows, and no position is kept for stream "
+                f"{self.stream} of build {self.build}. This run would add every row again. The "
+                "greatest value there does not say where to go on, because "
+                f"{_listed(self._others)} {_fills(self._others)} the place too. Nothing was "
+                "loaded. Bring back the folder .fluid, if the one of the last runs was lost. Else "
+                f"{self._how_to_start_anew(folder)}"
+            )
+        return Known.ROWS_ALONE
+
+    def _after_an_older_release(self, position: KeptPosition) -> Optional[Known]:
+        """What the run does where a release before 0.60.0 has loaded since ``position`` was
+        reached, else ``None``. That release knows the build's own position alone and moved it, so
+        there can be rows here that ``position`` does not know of."""
+        moved = next((p for p in self.kept if not p.folder and p.place is None), None)
+        since = position.cursor.updated_at
+        if moved is None or not position.folder or moved.cursor.updated_at < since:
+            return None
+        until = moved.cursor.updated_at
+        newest = next((x for x in self._landings(since) if x.started_at <= until), None)
+        if newest is not None:
+            if newest.run > position.run and self.is_here(newest.place):
+                return self.without_a_position(position.folder)
+            return None
+        if until == since:
+            return None
+        if self.place.holds is None:
+            return self._go_on_unproven(moved, position.folder)
+        return self.without_a_position(position.folder)
 
     def go_on_from(self, position: KeptPosition, last: str) -> Known:
         """``position`` is the one of this place. The run that reached it wrote to ``last``."""
+        known = self._after_an_older_release(position) if self.from_08 else None
+        if known is not None:
+            return known
         if self._was_refreshed_after(position):
             if self.from_08:
                 return self.without_a_position(position.folder)
@@ -279,8 +366,8 @@ class _Choice:
             self._say_another_date(position, last)
         return Known.ANOTHER_DATE
 
-    def _go_on_unproven(self, position: KeptPosition) -> Known:
-        self._keep(self.folder, instead=position.cursor)
+    def _go_on_unproven(self, position: KeptPosition, folder: str) -> Known:
+        self._keep(folder, instead=position.cursor, anew=True)
         LOG.warning(
             "acquisition.position.not_proven stream=%s: nothing shows how far the rows in %s go. "
             "This run goes on from the last position of the build, as releases before 0.60.0 did, "
@@ -288,7 +375,7 @@ class _Choice:
             "row once, %s",
             self.stream,
             excerpt(self.place.name),
-            self._how_to_start_anew(self.folder),
+            self._how_to_start_anew(folder),
         )
         return Known.NOTHING
 
@@ -314,6 +401,19 @@ class _Choice:
     def _how_to_start_anew(self, folder: str) -> str:
         dated = undated(self.place.name) != self.place.name
         file = self.store.position_file(self.product, self.build, self.stream, folder)
+        if self._others:
+            # Their rows go too, and their positions would not bring them back. Without the
+            # records, each of them has its first load again.
+            builds = [self.build, *self._others]
+            folders = [
+                f".fluid/runs/{name if '/' in name else f'{self.product}/{name}'}"
+                for name in builds
+            ]
+            return (
+                f"empty it{' on every date' if dated else ''}, delete the folders "
+                f"{_listed(folders)} beside the contract and run each of these builds again: "
+                f"{_listed(builds)}. Each of them reads its whole source then."
+            )
         return (
             f"empty it{' on every date' if dated else ''}, delete the file {file} beside the "
             "contract (only the file, not its folder) and run again: that run reads the whole "
@@ -335,13 +435,40 @@ class _Choice:
         )
 
     def _say_rows_twice(self) -> None:
+        way_out = (
+            f". {_listed(self._others)} {_fills(self._others)} the place too: to have each row "
+            f"once, {self._how_to_start_anew('')}"
+            if self._others
+            else ", or empty the place before this run."
+        )
         LOG.warning(
             "acquisition.position.none_kept stream=%s: no position is kept for %s, and it holds "
             "rows already or could not be looked at. This run reads the whole source and adds it, "
             "so rows can be there twice. Keep the folder .fluid beside the contract from one run "
-            "to the next, or empty the place before this run.",
+            "to the next%s",
             self.stream,
             excerpt(self.place.name),
+            way_out,
+        )
+
+    def _say_first_beside(self) -> None:
+        """The first load of a build into a place that others fill. That is how it is meant, for
+        builds of one contract. Another product can be this one under the id it had before."""
+        landed = sorted(self._landed_here)
+        strange = [name for name in landed if "/" in name]
+        LOG.log(
+            logging.WARNING if strange else logging.INFO,
+            "acquisition.position.first_beside stream=%s: the rows in %s came from %s. This build "
+            "has landed none there yet, so the run reads its whole source and adds it.%s",
+            self.stream,
+            excerpt(self.place.name),
+            _listed(landed),
+            (
+                f" If {_listed(strange)} {'are' if len(strange) > 1 else 'is'} this product under "
+                "the id it had before, rows come twice."
+                if strange
+                else ""
+            ),
         )
 
     def _say_refreshed(self, folder: str) -> None:
@@ -380,6 +507,34 @@ class _Choice:
             excerpt(self.place.name),
             self._how_to_start_anew(""),
         )
+
+
+@functools.lru_cache(maxsize=1)
+def _landings_beside(
+    store: FileStateStore, product: str, build: str, run: str
+) -> List[Tuple[str, List[Landing]]]:
+    """The landings of each other build whose state is in ``store``, the newest first, with the
+    name of the build; of one in another product with the product in front. Read once for all the
+    streams of a ``run``."""
+    found = []
+    for folder in sorted(store.root.glob("runs/*/*")):
+        whose, name = folder.parent.name, folder.name
+        if (whose, name) == (product, build):
+            continue
+        with contextlib.suppress(ValueError, OSError):  # a link that leads out of the store
+            landed = landings(store.list_runs(whose, name, limit=sys.maxsize), None)
+            found.append((name if whose == product else f"{whose}/{name}", landed))
+    return found
+
+
+def _listed(names: Sequence[str]) -> str:
+    """``a``, ``a and b`` or ``a, b and c``."""
+    *front, last = names
+    return f"{', '.join(front)} and {last}" if front else last
+
+
+def _fills(names: Sequence[str]) -> str:
+    return "fill" if len(names) > 1 else "fills"
 
 
 def _newest(positions: Sequence[KeptPosition]) -> KeptPosition:

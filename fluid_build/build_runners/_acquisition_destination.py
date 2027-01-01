@@ -16,7 +16,7 @@ any other platform lands in its object store or its table, or the build is refus
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, NamedTuple, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from fluid_build.util.location_scheme import url_scheme
 
@@ -263,19 +263,21 @@ class Landing(NamedTuple):
     mode: str
 
 
-def landings(records: Sequence[Any], stream: str) -> List[Landing]:
-    """Each run in ``records`` that landed ``stream``, in the order of ``records``. The place is the
-    table a BigQuery load names, else what :func:`run_that_wrote` compares."""
+def landings(records: Sequence[Any], stream: Optional[str]) -> List[Landing]:
+    """Each run in ``records`` that landed ``stream``, any stream for ``None``, in the order of
+    ``records``. The place is the table a BigQuery load names, else what :func:`run_that_wrote`
+    compares."""
     found = []
     for record in map(_mapping, records):
         facets = _mapping(record.get("facets"))
         table = _mapping(facets.get("bigquery_load")).get("table")
         landed = _mapping(facets.get("landed"))
-        by_stream = _mapping(landed.get("destinations")).get(stream)
+        by_stream = _mapping(landed.get("destinations"))
         streams = record.get("streams")
         for result in map(_mapping, streams if isinstance(streams, list) else []):
-            if (result.get("name"), result.get("state")) == (stream, "succeeded"):
-                place = table or result.get("destination") or by_stream
+            name = result.get("name")
+            if stream in (None, name) and result.get("state") == "succeeded":
+                place = table or result.get("destination") or by_stream.get(str(name))
                 if place:
                     run, began = (str(record.get(k) or "") for k in ("run_id", "started_at"))
                     found.append(Landing(run, str(place), began, str(landed.get("mode") or "")))
