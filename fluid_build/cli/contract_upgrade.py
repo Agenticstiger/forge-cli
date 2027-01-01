@@ -45,7 +45,6 @@ from fluid_build._schema_versions import (
 )
 from fluid_build.cli._upgrade_text import (
     WHOLE_FILE,
-    Move,
     comments_of,
     differences,
     first_difference,
@@ -56,11 +55,11 @@ from fluid_build.cli._upgrade_text import (
 from fluid_build.cli._yaml_text import SpliceRefused
 
 Steps = ext.Steps
+Move = ext.Move
 pointer = ext.pointer
 
-#: The version a contract is moved from, as the table of extensions names it.
-_TABLE: Dict[str, Any] = json.loads(ext._TABLE.read_text(encoding="utf-8"))
-FROM = str(_TABLE["from"])
+#: The version a contract is moved from.
+FROM = ext.moved_from()
 
 #: What differs in a composed contract by the version alone: an environment that is chosen has no
 #: block left.
@@ -119,59 +118,13 @@ def target_version() -> str:
 # ── what moves ───────────────────────────────────────────────────────────────
 
 
-def _moves_of(document: Any) -> List[Move]:
-    """Each part of ``document`` that ``into_extensions`` moves, by where it stands."""
-    found: List[Move] = []
-
-    def note(kind: str, node: Any, path: Steps) -> Any:
-        for name, kinds in ext._table().items():
-            for part in kinds.get(kind, []):
-                for source, target in _part_moves(part, node):
-                    found.append(Move((*path, *source), path, ("extensions", name, *target)))
-        return node
-
-    ext._each(document, note)
-    return found
-
-
-def _part_moves(part: Any, node: Any) -> Iterator[Tuple[Steps, Steps]]:
-    """``(from, to)`` below ``node`` for one row of the table."""
-    if isinstance(part, ext._Member):
-        if ext._get(node, part.old, ext._NOTHING) is not ext._NOTHING:
-            yield part.old, (part.new,)
-    elif isinstance(part, ext._Entries):
-        entries = ext._get(node, part.old)
-        ours = [i for i, e in enumerate(entries) if part.is_one(e)] if entries else []
-        for number, index in enumerate(ours):
-            yield (*part.old, index), (part.new, number)
-    else:
-        entries = part._entries(node)
-        called = [ext._get(entry, ("name",)) for entry in entries]
-        for index, entry in enumerate(entries):
-            name = called[index]
-            if ext._get(entry, (part.member,), ext._NOTHING) is ext._NOTHING:
-                continue
-            if isinstance(name, str) and called.count(name) == 1:
-                yield (*part.holder, index, part.member), (part.new, name)
-
-
-def _extensions_there(document: Any) -> List[str]:
-    """Where ``document`` holds an extension of Forge already."""
-    found: List[str] = []
-
-    def note(kind: str, node: Any, path: Steps) -> Any:
-        held = ext._get(node, ("extensions",))
-        if isinstance(held, Mapping):
-            found.extend(pointer((*path, "extensions", n)) for n in ext.names() & set(held))
-        return node
-
-    ext._each(document, note)
-    return found
-
-
 def _required(names: "set[str]") -> List[str]:
     """Those of the extensions ``names`` that a contract has to require."""
-    return sorted(n for n in names if _TABLE["extensions"][n].get("required") != "no")
+    return sorted(
+        extension.name
+        for extension in ext.forge_extensions()
+        if extension.name in names and extension.required != "no"
+    )
 
 
 def _upgraded(document: Any, version: str, required: List[str]) -> Any:
@@ -196,19 +149,19 @@ def _in_environments(document: Any, version: str, moves: List[Move]) -> Iterator
     moved: Dict[Any, List[Steps]] = {}
     for move in moves:
         if len(move.owner) == 2 and move.owner[0] == "exposes":
-            identity = ext._get(document["exposes"][move.owner[1]], ("exposeId",))
+            identity = value_at(document, (*move.owner, "exposeId"))
             moved.setdefault(identity, []).append(move.source[2:])
     for name, entry in environments.items():
-        outputs = ext._get(entry, ("exposes",))
+        outputs = value_at(entry, ("exposes",))
         if not isinstance(outputs, list):
             continue
         base = ("environments", str(name), "exposes")
         for path, what in tool_parts({"fluidVersion": version, "exposes": outputs}):
             yield pointer((*base, *path[1:])), f"{what}, in an environment of the contract"
         for index, output in enumerate(outputs):
-            for source in moved.get(ext._get(output, ("exposeId",)), []):
+            for source in moved.get(value_at(output, ("exposeId",)), []):
                 for end in range(1, len(source)):
-                    if isinstance(ext._get(output, source[:end]), list):
+                    if isinstance(value_at(output, source[:end]), list):
                         yield (
                             pointer((*base, index, *source[:end])),
                             "a list that an environment replaces, out of which a part moves",
@@ -225,9 +178,9 @@ def _check_can_move(documents: Mapping[Optional[str], Any], version: str) -> Non
     for env, document in documents.items():
         where = f" (env {env})" if env else ""
         try:
-            there.update((found + where, None) for found in _extensions_there(document))
+            there.update((pointer(place) + where, None) for place in ext.places(document))
             _new, left = ext.into_extensions(document)
-            moves = _moves_of(document)
+            moves = ext.moves(document)
             stays.update(_in_environments(document, version, moves))
             moving = [move.source for move in moves]
             for path, name in tool_parts({**document, "fluidVersion": version}):
@@ -327,7 +280,7 @@ def _new_document(file: _File, version: str) -> Tuple[Any, List[Move]]:
     for step in reversed(file.mount):
         wrapped = {step: wrapped} if isinstance(step, str) else [*[None] * step, wrapped]
     depth = len(file.mount)
-    moves = _moves_of(wrapped)
+    moves = ext.moves(wrapped)
     if not moves:
         new = file.document
     else:
@@ -374,7 +327,7 @@ def _is_overlay(path: Path) -> bool:
         read = _parse_file(path)
     except Exception:  # noqa: BLE001 - what cannot be read as an object is no overlay
         return False
-    schema = ext._TABLE.parent / f"fluid-schema-{FROM}.json"
+    schema = Path(ext.__file__).parent / "schemas" / f"fluid-schema-{FROM}.json"
     members = set(json.loads(schema.read_text(encoding="utf-8"))["properties"])
     if not read or not set(read) <= members:
         return False

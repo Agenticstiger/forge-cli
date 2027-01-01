@@ -24,7 +24,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
-from fluid_build._forge_extensions import pointer
+from fluid_build._forge_extensions import Move, pointer
 from fluid_build.cli._yaml_text import (
     HEADER_COMMENT,
     SpliceRefused,
@@ -34,7 +34,7 @@ from fluid_build.cli._yaml_text import (
 )
 from fluid_build.util.safe_yaml import compose_yaml_safe, load_yaml_safe
 
-__all__ = ["Move", "WHOLE_FILE", "comments_of", "same", "upgrade_yaml", "value_at"]
+__all__ = ["WHOLE_FILE", "comments_of", "differences", "same", "upgrade_yaml", "value_at"]
 
 Path = Tuple[Any, ...]
 
@@ -48,18 +48,6 @@ _ALIAS = re.compile(r"^:[ \t]*\*[^ \t,\[\]{}]+")
 _OTHER_BREAKS = ("\x85", "\u2028", "\u2029")
 
 _NOTHING = object()
-
-
-@dataclass(frozen=True)
-class Move:
-    """One part of one file that goes into an extension."""
-
-    #: Where it stands in the old document.
-    source: Path
-    #: The object that takes the extension.
-    owner: Path
-    #: Where it stands below the owner: ``("extensions", name, member[, index or entry name])``.
-    target: Path
 
 
 def same(left: Any, right: Any) -> bool:
