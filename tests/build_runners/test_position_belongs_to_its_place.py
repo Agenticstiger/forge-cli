@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
 import shutil
 from pathlib import Path
@@ -758,7 +757,7 @@ class TestOnePlaceInManySpellings:
     def test_a_name_holds_no_credential(self, word):
         location = {
             "host": f"loader:{word}@db.example.org",
-            "uri": "https://loader:s3c@s3cret@db.example.org/x?sig=s3cret",
+            "uri": "https://loader:s3c@s3cret@db.example.org/x?sig=s3cret",  # pragma: allowlist secret
             "table": "loans",
         }
         place = place_of({"platform": "postgres", "location": location})
@@ -846,7 +845,8 @@ class _Tables:
         return SimpleNamespace(result=lambda: [row] if ids else [])
 
     def _load(self, file: Any, name: str, job_config: Any = None, location: Any = None) -> Any:
-        ids = [row[0] for row in duckdb.connect().read_parquet(file).project("id").fetchall()]
+        rows = duckdb.connect().read_parquet(file.name)  # 1.5.0 takes no open file
+        ids = [row[0] for row in rows.project("id").fetchall()]
         self.ids[name] += ids
         return SimpleNamespace(result=lambda: None, output_rows=len(ids), job_id="job")
 
