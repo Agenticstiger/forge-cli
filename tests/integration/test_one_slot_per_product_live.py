@@ -114,7 +114,9 @@ services:
       start_period: 10s
 
   connect:
-    image: quay.io/debezium/connect:3.7.1.Final@sha256:ac4d659c896b701f2f60be4397862bc0435c438d244bf4a28fb39f20e48e1737
+    # Not the newest patch release: its image is built anew every night and the old one deleted,
+    # so a digest of it is gone the next day.
+    image: quay.io/debezium/connect:3.7.0.Final@sha256:b9b983eda59570c526ddffa86ff73e56c53180d2676158ba5a5184cfd1b59a79
     depends_on:
       pg:
         condition: service_healthy
