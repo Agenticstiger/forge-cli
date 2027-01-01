@@ -656,6 +656,21 @@ def written_path(contract: Any, path: Steps) -> Steps:
     return path
 
 
+def at_old_places_only(contract: Any) -> Any:
+    """``contract``, in the form for the engines, without the extensions of Forge themselves: each
+    part stands at its place of 0.7.7 and nowhere else, as a comparison of two contracts reads
+    it. ``contract`` itself when it has none; it is never changed."""
+
+    def drop(kind: str, node: Any, path: Steps) -> Any:
+        extensions = _get(node, ("extensions",))
+        if not isinstance(extensions, Mapping) or not names() & set(extensions):
+            return node
+        rest = {name: held for name, held in extensions.items() if name not in names()}
+        return {**node, "extensions": rest} if rest else _without(node, ("extensions",))
+
+    return _each(contract, drop)
+
+
 def used(contract: Any) -> FrozenSet[str]:
     """The extensions of Forge that stand anywhere in ``contract``."""
     return frozenset(path[-1] for path, _content in _ours(contract))

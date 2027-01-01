@@ -36,6 +36,10 @@
 - **A 0.8.0 contract that writes one of these parts at its place of 0.7.7 is told where it
   stands now**, as a JSON Pointer.
 
+- **`fluid diff --baseline` grades a change of these rules as it grades the same change in
+  0.7.7**, and names the place in the extension. A move of a contract from 0.7.7 to the
+  extension removes no rule.
+
 - **`fluid_build.api` reads the extensions of Forge** (API 1.6): `expand_extensions`,
   `written_contract`, `written_path`, `forge_extensions` and `ExtensionNotRead`.
 
@@ -43,9 +47,3 @@
 
 - A 0.8.0 contract may now list `io.github.agenticstiger.forge.data-rules` in
   `requiredExtensions`. Versions before this one refuse such a contract.
-
-### Known issues
-
-- `fluid diff --baseline` does not grade the data rules of the extension yet. A removed
-  condition rule is breaking in a 0.7.7 contract; in the extension it is reported as
-  `extensions` changed and not compared, so review such a change in the contract.
