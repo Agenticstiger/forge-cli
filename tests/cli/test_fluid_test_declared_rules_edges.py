@@ -155,8 +155,22 @@ def test_a_condition_nested_too_deeply_to_print_is_not_executed_not_a_crash() ->
         [{"name": "a"}],
     )
     assert result.passed is False and result.actual == "not executed"
-    # Where the recursion gives out, parsing or printing, depends on the stack left. Both say so.
     assert "nests too deeply to be checked" in result.message
+
+
+def test_the_reason_is_the_same_wherever_the_stack_gives_out() -> None:
+    """In parsing the text, in printing it, or in reading back what was printed: that depends on
+    how deep the caller stands."""
+    rule = {"id": "deep", "severity": "error", "expression": "a" + " IS NOT NULL" * 110}
+
+    def from_depth(calls: int) -> Any:
+        if calls:
+            return from_depth(calls - 1)
+        return qe.check_expression(rule, "t", lambda sql: [(1, 0)], "databricks", [{"name": "a"}])
+
+    said = {from_depth(calls).message for calls in range(0, 600, 15)}
+    refused = [message for message in said if "not executed" in message or "deep" in message]
+    assert refused and all("nests too deeply to be checked" in message for message in refused), said
 
 
 class TestAConditionTooDeepToPrint:
