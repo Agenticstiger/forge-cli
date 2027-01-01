@@ -27,6 +27,7 @@ from typing import Any, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._errors import FluidUserError, doc_url
 from fluid_build._schema_versions import from_08_on
+from fluid_build._written_places import place
 from fluid_build.util.quality_rule_readers import allowed_by_column
 
 #: A quote, a backslash, ``${``, a control character or one of dbt-glue's control words.
@@ -124,7 +125,7 @@ def _sites(
         for k, rule in enumerate(rules if isinstance(rules, list) else []):
             if not isinstance(rule, Mapping):
                 continue
-            where = f"exposes[{i}].contract.dq.rules[{k}]"
+            where = f"exposes[{i}].{place(expose, 'contract', 'dq', 'rules', k)}"
             yield f"{where}.selector", rule.get("selector")
             values = list(tm.valid_values(rule))
             of_0_8 = from_08_on((contract or {}).get("fluidVersion"))

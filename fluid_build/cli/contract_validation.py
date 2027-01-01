@@ -23,6 +23,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 import stat
 import time
 from dataclasses import dataclass, field, replace
@@ -44,6 +45,7 @@ try:
 except ImportError:
     RICH_AVAILABLE = False
 
+from .._schema_versions import from_08_on
 from ..providers.validation_cache import ValidationCache, ValidationResultHistory
 from ..providers.validation_provider import ValidationProvider
 from ..severity import is_error as _is_error_severity
@@ -1009,7 +1011,7 @@ class ContractValidator:
                 "error",
                 "quality",
                 f"The contract's invariants could not be read ({type(exc).__name__})",
-                "exposes[].contract.invariants",
+                f"exposes[].{self._rules_about_data()}",
                 suggestion="Run fluid validate on the contract",
             )
             return
@@ -1062,13 +1064,12 @@ class ContractValidator:
             expose_id = rule.expose if rule is not None else None
             name = f"{expose_id}.{result.rule_id}" if expose_id else str(result.rule_id)
             is_condition = rule is not None and rule.kind == "condition"
-            where = "contract.dq.rules" if is_condition else "contract.invariants"
             if not result.passed:
                 self.report.add_issue(
                     result.severity,
                     "quality",
                     result.message,
-                    f"{where}.{result.rule_id}",
+                    self._place_of_rule(rule, result.rule_id),
                     expected=result.expected,
                     actual=result.actual,
                 )
@@ -1086,6 +1087,24 @@ class ContractValidator:
                     expose_id=expose_id,
                 )
             )
+
+    def _rules_about_data(self) -> str:
+        """The place in an output that holds its rules about valid data."""
+        from fluid_build._forge_extensions import DATA_RULES
+
+        of_08 = from_08_on((self.contract or {}).get("fluidVersion"))
+        return f"extensions.{DATA_RULES}" if of_08 else "contract.invariants"
+
+    def _place_of_rule(self, rule: Any, rule_id: Any) -> str:
+        """Where the output holds ``rule``, one about valid data: the list it is in and its id.
+        From 0.8 on that is the extension, and what stands in no list has its place alone."""
+        if rule is None or not from_08_on((self.contract or {}).get("fluidVersion")):
+            is_condition = rule is not None and rule.kind == "condition"
+            return f"{'contract.dq.rules' if is_condition else 'contract.invariants'}.{rule_id}"
+        from fluid_build._written_places import place
+
+        below_the_output = place(self.contract, *rule.path).partition(".")[2]
+        return re.sub(r"\[\d+\]$", lambda _entry: f".{rule_id}", below_the_output)
 
     def _record_not_executed(
         self, expose_id: str, rule: Dict[str, Any], message: str, path_prefix: str

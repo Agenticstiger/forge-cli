@@ -24,6 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from fluid_build._written_places import place
 from fluid_build.severity import INFO_SEVERITIES, WARNING_SEVERITIES
 from fluid_build.util.quality_rule_readers import extract_valid_values, parse_range_exact
 
@@ -105,7 +106,8 @@ def declared_by(
             found = dq.get("rules")
             if isinstance(found, list):
                 for i, item in enumerate(found):
-                    rules.append(_rule(item, f"{base}.contract.dq.rules[{i}]", i, "dq"))
+                    where = place(expose, "contract", "dq", "rules", i)
+                    rules.append(_rule(item, f"{base}.{where}", i, "dq"))
             elif found is not None:
                 rules.append(DeclaredRule(f"{base}.contract.dq.rules", "rules", "error"))
             for key in sorted(set(dq) - {"rules", "monitoring", "tags", "labels"}):
