@@ -562,7 +562,7 @@ def _asks(name: str, kind: str, content: Mapping[str, Any]) -> Optional[str]:
     if entry["required"] != "when it says so":
         return None
     for row in entry["moves"]:
-        wanted, member = row.get("requires"), row["new"].split("/")[0]
+        wanted, member = row.get("requires"), str(row["new"]).split("/")[0]
         if row["at"] == kind and wanted and member in content:
             if wanted is True or content[member] in wanted:
                 return member
@@ -678,7 +678,11 @@ def _topics_of_no_topic(contract: Any) -> List[Tuple[Steps, str]]:
     """``(its path, what to say)`` of each topic in the Kafka extension of a binding that is no
     Kafka topic, where nothing reads it."""
     found: List[Tuple[Steps, str]] = []
-    (part,) = (p for p in _table()[KAFKA]["exposes/*/binding"] if p.new == "topic")
+    (part,) = (
+        p
+        for p in _table()[KAFKA]["exposes/*/binding"]
+        if isinstance(p, _Member) and p.new == "topic"
+    )
 
     def note(kind: str, node: Any, path: Steps) -> Any:
         content = _get(node, ("extensions", KAFKA))
@@ -889,7 +893,9 @@ def held_below(node: Any) -> List[Tuple[Steps, Steps]]:
     found: List[Tuple[Steps, Steps]] = []
     for name in extensions if isinstance(extensions, Mapping) else ():
         read = _read_by(extensions, name)
-        for part in read.parts if read else ():
+        if read is None:
+            continue
+        for part in read.parts:
             if isinstance(part, _Member) and part.new in read.content:
                 found.append((part.old, ("extensions", name, part.new)))
     return found
