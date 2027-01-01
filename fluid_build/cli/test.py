@@ -458,6 +458,9 @@ def run(args: argparse.Namespace, logger: logging.Logger) -> int:
         LOG.debug("test_error", exc_info=True)
         context = dict(getattr(e, "context", None) or {})
         raise CLIError(1, e.event, context or {"error": str(e)})
+    except CLIError:
+        LOG.debug("test_error", exc_info=True)
+        raise
     except Exception as e:
         # ``_errors.py``: "No raw stack traces in user-facing output unless
         # --debug is set." ``LOG.exception`` ignored that — it emits at ERROR
