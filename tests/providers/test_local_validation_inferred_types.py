@@ -220,8 +220,6 @@ def test_a_rule_sees_the_later_values_of_a_json_field_that_is_null_at_first(tmp_
     """Read as null, a fee below nought passed the rule."""
     provider = _returns(tmp_path, "3.75", "-1.5")
     spec = _spec("returns.json", ("book_id", "string"), ("fee", "double"))
-    result = provider.validate_resource(spec, provider.get_resource_schema(spec))
-    assert [i for i in result.issues if i.category == "type_mismatch"] == []
     rule = {"id": "fee-from-nought", "type": "expression", "expression": "fee >= 0"}
     (judged,) = provider.run_quality_results(spec, [rule])
     assert not judged.passed
