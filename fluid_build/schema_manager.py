@@ -38,10 +38,10 @@ import yaml
 
 from . import _schema_versions, _spec_results, _tool_parts, _written_places
 from ._forge_extensions import (
-    NO_PLACE,
     ExtensionNotRead,
     as_written,
     for_engines,
+    no_place,
     refuse_mark,
     used,
 )
@@ -1045,6 +1045,22 @@ def _written_form(contract: Dict[str, Any]) -> Dict[str, Any]:
     return cast(Dict[str, Any], as_written(contract))
 
 
+def extension_errors(contract: Mapping[str, Any]) -> List[Tuple[Any, Optional[str]]]:
+    """What the schemas of Forge's extensions refuse in ``contract``, a written one of 0.8.0:
+    each error, with the words for it where the extension does not belong there, else ``None``."""
+    found = []
+    for name in sorted(used(contract)):
+        path = Path(__file__).parent / "schemas" / f"fluid-extension-{name}.json"
+        schema = json.loads(path.read_text(encoding="utf-8"))
+        errors = schema_validator(schema).iter_errors(contract)
+        found.extend(sorted(errors, key=lambda e: [str(step) for step in e.absolute_path]))
+    # ``not: {}`` is how a schema says that the extension does not belong there.
+    return [
+        (error, no_place(tuple(error.absolute_path)) if error.validator_value == {} else None)
+        for error in found
+    ]
+
+
 def _check_forge_extensions(
     contract: Dict[str, Any],
     result: ValidationResult,
@@ -1056,18 +1072,11 @@ def _check_forge_extensions(
     error."""
     if not _schema_versions.from_08_on(contract.get("fluidVersion")):
         return contract, True
-    found = []
-    for name in sorted(used(contract)):
-        path = Path(__file__).parent / "schemas" / f"fluid-extension-{name}.json"
-        schema = json.loads(path.read_text(encoding="utf-8"))
-        errors = schema_validator(schema).iter_errors(contract)
-        found.extend(sorted(errors, key=lambda e: [str(step) for step in e.absolute_path]))
-    for error in found:
+    found = extension_errors(contract)
+    for error, misplaced in found:
         at = schema_error_pointer(error)
         where = _locate_error(error, locate) if locate is not None else None
-        # ``not: {}`` is how the schema says that the extension does not belong there.
-        elsewhere = error.validator == "not" and error.validator_value == {}
-        said = NO_PLACE if elsewhere else format_schema_error(error)
+        said = misplaced or format_schema_error(error)
         result.add_error(
             f"{where} ({at}): {said}" if where else f"{at}: {said}",
             event=schema_error_event(error),

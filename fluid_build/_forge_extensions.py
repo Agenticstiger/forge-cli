@@ -57,6 +57,10 @@ Steps = Tuple[Any, ...]
 
 _TWICE = "the contract has one at the old place too, {}."
 NO_PLACE = "this extension has no meaning at this place."
+_NOT_IN_AN_ENVIRONMENT = (
+    "an environment does not change this extension here. Change it in the contract, or in the "
+    "overlay file of the environment."
+)
 _TOO_DEEP = "the contract is nested too deeply to be read"
 
 #: What :func:`_get` finds where nothing stands, a ``null`` being something.
@@ -80,6 +84,11 @@ class ExtensionNotRead(ValueError):
 def pointer(path: Steps) -> str:
     """``path`` as a JSON Pointer."""
     return "".join(f"/{str(step).replace('~', '~0').replace('/', '~1')}" for step in path)
+
+
+def no_place(path: Steps) -> str:
+    """What to say of an extension at ``path``, which is none of its places."""
+    return _NOT_IN_AN_ENVIRONMENT if path[:1] == ("environments",) else NO_PLACE
 
 
 # ── walking a contract ────────────────────────────────────────────────────────

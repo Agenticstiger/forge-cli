@@ -31,7 +31,8 @@
   entity or relationship. `plan.json`, bundles, digests and what `fluid publish` sends to the
   Command Center hold the contract as you wrote it. Exports, catalog entries and the page of a
   plan leave the extension out. An extension that Forge cannot read is refused
-  (`contract_extension_not_read`), never passed over.
+  (`contract_extension_not_read`), never passed over. An entry of `environments` changes where
+  an output is, not its rules: it cannot hold this extension. An overlay file still can.
 
 - **A 0.8.0 contract that writes one of these parts at its place of 0.7.7 is told where it
   stands now**, as a JSON Pointer.

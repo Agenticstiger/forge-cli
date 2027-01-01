@@ -17,6 +17,7 @@ import pytest
 import yaml
 
 from fluid_build import _forge_extensions as ext
+from fluid_build import api
 from fluid_build._contract_loader import (
     CLIError,
     contract_for_engines,
@@ -165,6 +166,74 @@ class TestTheLoader:
 
 
 # ── what carries a contract, and what tells others about it ───────────────────
+
+
+class TestAnEnvironment:
+    """One changes where an output is, not the rules about its data, with ``--env`` and without."""
+
+    @pytest.mark.parametrize(
+        ("change", "place"),
+        [
+            ({"exposes": [{"exposeId": "sales", "extensions": {RULES: {}}}]}, "/exposes/0"),
+            (
+                {
+                    "exposes": [
+                        {
+                            "exposeId": "sales",
+                            "extensions": {RULES: {"conditions": []}, "com.example.costs": {}},
+                        }
+                    ]
+                },
+                "/exposes/0",
+            ),
+            ({"extensions": {RULES: {"invariants": []}}}, ""),
+        ],
+        ids=["an output", "a list of it", "the contract"],
+    )
+    def test_it_does_not_change_the_extension(
+        self, work: Path, change: Dict[str, Any], place: str, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        product = {**new_product(), "environments": {"prod": change}}
+        said = (
+            f"/environments/prod{place}/extensions/{RULES}: an environment does not change this "
+            "extension here. Change it in the contract, or in the overlay file of the environment."
+        )
+
+        code, report = _report(work, product)
+
+        assert code == 1
+        assert [issue["message"] for issue in _issues(report)] == [said]
+        for command in (["validate"], ["plan", "--out", "plan.json"], ["test"]):
+            assert main([command[0], "contract.fluid.yaml", "--env", "prod", *command[1:]]) == 1
+        assert not Path("plan.json").exists()
+        with pytest.raises(RuntimeError) as caught:
+            load_contract_with_overlay("contract.fluid.yaml", "prod", LOG)
+        assert str(caught.value).endswith(f"{said} Nothing was applied.")
+        with pytest.raises(api.ContractLoadError) as refused:
+            api.load_contract_from_dict(product, env="prod")
+        assert said in str(refused.value)
+
+    def test_it_may_change_the_extension_of_somebody_else(self, work: Path) -> None:
+        theirs = {"com.example.costs": {"centre": "7"}}
+        change = {"exposes": [{"exposeId": "sales", "extensions": theirs}]}
+        path = write_product(work, {**new_product(), "environments": {"prod": change}})
+
+        read = load_contract_with_overlay(str(path), "prod", LOG)
+
+        assert ext.as_written(read)["exposes"][1]["extensions"] == {
+            **new_product()["exposes"][1]["extensions"],
+            **theirs,
+        }
+
+    def test_the_overlay_file_may_change_a_rule(self, work: Path) -> None:
+        path = write_product(work, new_product())
+        more = [{"id": "amount_small", "description": "small", "check": "amount < 100"}]
+        overlay = {"exposes": [{"exposeId": "sales", "extensions": {RULES: {"invariants": more}}}]}
+        (work / "contract.fluid.prod.yaml").write_text(yaml.safe_dump(overlay), "utf-8")
+
+        read = load_contract_with_overlay(str(path), "prod", LOG)
+
+        assert read["exposes"][1]["contract"]["invariants"] == more
 
 
 class TestTheWrittenFormGoesOut:
