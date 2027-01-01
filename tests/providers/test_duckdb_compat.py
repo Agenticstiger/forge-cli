@@ -393,6 +393,27 @@ def test_json_read_says_where_it_has_to_leave_a_field_out(tmp_path, caplog):
     assert "f9, ...)" in line and "f10" not in line
 
 
+@pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5.0 samples every record of this file")
+@pytest.mark.parametrize("inside", [False, True], ids=["the table", "an object"])
+def test_json_read_keeps_the_shape_of_one_file_too(tmp_path, inside):
+    """The sixty fields are in a fifth of the records DuckDB samples, and in a thirtieth of all."""
+    few = {f"few{number}": number for number in range(60)}
+    path = tmp_path / "orders.json"
+    with path.open("w", encoding="utf-8") as file:
+        for n in range(120_000):
+            now = few if n < 4_000 else {}
+            box = {"kg": 1.5, **(now if inside else {})}
+            back = "2026-01-31" if n == 119_999 else None
+            record = {"id": n, "box": box, **({} if inside else now), "returned": back}
+            file.write(json.dumps(record) + "\n")
+    con, _, read, _ = _read(path)
+    types = {str(row[0]): str(row[1]) for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    assert list(types)[:2] == ["id", "box"] and len(types) == (3 if inside else 63)
+    assert types["box"].startswith("STRUCT(kg DOUBLE")
+    late = con.execute(f"SELECT returned FROM ({read}) WHERE id = 119999").fetchall()
+    assert "2026-01-31" in str(late[0][0])
+
+
 def test_json_read_keeps_an_object_inside_of_an_object(tmp_path):
     """Thirty new fields make a MAP of ``box.seal``, while a new object beside it comes too."""
     rows = [{"id": n, "box": {"seal": {"no": n}, "kg": 1}} for n in range(400)]
