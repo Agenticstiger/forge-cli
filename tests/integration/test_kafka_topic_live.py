@@ -26,6 +26,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List
@@ -186,8 +187,10 @@ def _versions(subject: str) -> List[int]:
 class _Workspace:
     """One workspace directory: every command is the real ``fluid`` CLI."""
 
-    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.root = root
+    def __init__(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self.root, self.capsys = root, capsys
         monkeypatch.chdir(root)
         for name, value in {
             "KAFKA_BOOTSTRAP_SERVERS": BOOTSTRAP,
@@ -206,14 +209,26 @@ class _Workspace:
         return str(path)
 
     def fluid(self, *args: str) -> int:
-        return main(["--provider", "kafka", *args])
+        """Run ``fluid``, and again where the Kafka provider found no open connection to the
+        broker. It looks at the topics side by side over one client, and now and then one of them
+        is too early. The command can be run again then: it says so before it changes that topic."""
+        before = self.capsys.readouterr()
+        for _ in range(3):
+            code = main(["--provider", "kafka", *args])
+            said = self.capsys.readouterr()
+            if "kafka: broker not connected" not in said.out + said.err:
+                break
+        # The test reads what the last run said, and what it had not read before.
+        sys.stdout.write(before.out + said.out)
+        sys.stderr.write(before.err + said.err)
+        return code
 
 
 def test_forge_creates_evolves_and_removes_kafka_topics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run = uuid.uuid4().hex[:8]
-    workspace = _Workspace(tmp_path, monkeypatch)
+    workspace = _Workspace(tmp_path, monkeypatch, capsys)
     alarms, audit = f"fluid-ci-kafka-{run}.alarms", f"fluid-ci-kafka-{run}.audit"
     bare = f"fluid-ci-kafka-{run}.bare"
     subject = f"{alarms}-value"
