@@ -1078,7 +1078,7 @@ def _add_required_extension_errors(contract: Any, result: ValidationResult) -> b
     found = required_extension_errors(contract)
     for said, at in found:
         if said not in result.errors:
-            result.add_error(said, event="contract_required_extension_missing", pointer=at)
+            result.add_error(said, event="contract_extension_not_read", pointer=at)
     return bool(found)
 
 
