@@ -265,6 +265,39 @@ def test_incremental_append_adds_files_and_reads_its_cursor_across_partitions(tm
     assert len(_files(root)) == 4
 
 
+@pytest.mark.parametrize("version", ["0.7.7", "0.8.0-preview.1"])
+@pytest.mark.parametrize("folder", ["orders#1", "{orders}", "orders ü"])
+def test_a_folder_whose_name_looks_like_a_pattern_keeps_its_position(tmp_path, folder, version):
+    """The files of a run were given to the reader by name, which takes a name for a pattern: the
+    run failed after its rows had landed, and the next one brought them again."""
+    path = {"path": f"lake/{folder}", "database": "sales", "table": "orders"}
+    contract = _contract(
+        tmp_path,
+        mode="incremental_append",
+        source_extra={"cursor_field": "amount"},
+        location={**path, "partitionBy": ["order_date", "region"]},
+    )
+    contract["fluidVersion"] = version
+    if not folder.isascii() and duckdb.__version__.startswith("1."):
+        rc, record = _run(tmp_path, contract)
+        assert rc == 1 and not (tmp_path / "lake").exists()
+        assert "into another folder. Install DuckDB 2.0 or later" in json.dumps(record)
+        return
+    rows = list(ROWS)
+    for number, region in ((4, "eu"), (5, "a b"), (6, "x#y"), (7, "{z}"), (8, "ü%")):
+        _source(tmp_path, rows=rows)
+        rc, record = _run(tmp_path, contract)
+        assert rc == 0, record
+        rows.append((f"o{number}", "2024-01-06", region, str(number * 10)))
+    _source(tmp_path, rows=rows)
+    for _ in range(2):
+        assert _run(tmp_path, contract)[0] == 0
+    cursor = tmp_path / ".fluid" / "runs" / PRODUCT / BUILD / "cursors" / "orders.json"
+    assert json.loads(cursor.read_text(encoding="utf-8"))["value"] == "80"
+    # A folder lies below the one of its key, whatever the value is: eight rows, a file for each.
+    assert len(_files(tmp_path / "lake" / folder)) == 8
+
+
 @pytest.mark.parametrize(
     "shape, says",
     [

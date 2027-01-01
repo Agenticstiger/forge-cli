@@ -400,6 +400,172 @@ class TestBuildsThatFillOnePlaceFrom08:
         assert library.ids(BASE) == upto(4)
 
 
+@pytest.mark.parametrize("version", [NEW, OLD])
+class TestARunThatFindsNoRow:
+    """It has landed none, and its record says so: what is in the place is another build's. The
+    greatest value there was kept as its position, and its rows with lower values never came."""
+
+    @pytest.mark.parametrize("order", [("load", "west"), ("west", "load")])
+    def test_the_rows_that_come_later_are_loaded(self, library, version, order):
+        branches = _Branches(library, version=version)
+        branches.rows["load"] = []
+        for build in order:
+            branches.run(build)
+        assert branches.run("load", 1, 2) == "first_beside" and library.code == 0
+        assert library.ids(BASE) == branches.every_row()
+        assert branches.run("load", 3) == "" and branches.run("west", 20) == ""
+        assert library.ids(BASE) == branches.every_row()
+
+    @pytest.mark.parametrize("apart", ["output", "product"])
+    def test_also_where_the_contract_does_not_say_who_writes_there(self, library, version, apart):
+        """Another output with the same path, or another product in the same folder."""
+        branches = _Branches(library, version=version)
+        branches.rows["load"] = []
+        other = copy.deepcopy(branches.contract["exposes"][0])
+        other["exposeId"] = "returns"
+        if apart == "output":
+            branches.contract["exposes"].append(other)
+            branches.contract["builds"][1]["outputs"] = ["returns"]
+        branches.run("west")
+        if apart == "product":
+            branches.contract["id"] = "library.returns"
+        branches.run("load")
+        assert branches.run("load", 1, 2).startswith("first_beside") and library.code == 0
+        assert library.ids(BASE) == branches.every_row()
+        assert branches.run("load", 3) == ""
+        assert library.ids(BASE) == branches.every_row()
+
+
+@pytest.mark.parametrize("version", [NEW, OLD])
+class TestWhoseRowsAreThere:
+    def test_rows_that_no_record_explains_can_be_its_own(self, library, version):
+        """The state of one build alone is gone. Its rows were taken for the other one's."""
+        branches = _Branches(library, version=version)
+        branches.run("load")
+        branches.run("west")
+        shutil.rmtree(library.folder / f".fluid/runs/{PRODUCT}/west")
+        kept = (library.folder / BASE).read_bytes()
+        said = branches.run("west", 7)
+        if version == NEW:
+            assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        else:
+            assert library.code == 0 and said == "none_kept!"
+        branches.start_anew()
+        for build in ("load", "west"):
+            branches.run(build)
+        assert library.ids(BASE) == branches.every_row()
+
+    def test_without_the_state_where_two_outputs_name_one_path(self, library, version):
+        """The contract does say who writes there: the other output has the same path."""
+        branches = _Branches(library, version=version)
+        other = copy.deepcopy(branches.contract["exposes"][0])
+        other["exposeId"] = "returns"
+        other["binding"]["location"]["path"] = f"./{BASE}"
+        branches.contract["exposes"].append(other)
+        branches.contract["builds"][1]["outputs"] = ["returns"]
+        branches.run("load")
+        branches.run("west")
+        _lose_the_state(library)
+        kept = (library.folder / BASE).read_bytes()
+        said = branches.run("west")
+        if version == NEW:
+            assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        else:
+            assert library.code == 0 and said == "none_kept!"
+        assert "load fills the place too" in library.caplog.text
+
+    def test_a_full_refresh_of_the_other_one_takes_them_away(self, library, version):
+        branches = _Branches(library, version=version)
+        branches.run("load")
+        branches.run("west")
+        branches.run("load", mode=FULL)
+        assert library.ids(BASE) == branches.rows["load"]
+        said = branches.run("west", 7)
+        assert library.code == 0
+        if version == OLD:  # the one position goes on, as ever, now with a word
+            assert said == "replaced_since!" and "full refresh of load" in library.said
+            branches.start_anew()
+            for build in ("load", "west"):
+                branches.run(build)
+        else:
+            assert said == "first_beside"
+        assert library.ids(BASE) == branches.every_row()
+        assert branches.run("west", 8) == ""
+        assert library.ids(BASE) == branches.every_row()
+
+    def test_a_position_that_an_older_release_took_from_every_row(self, library, version):
+        """Two builds ran with a release that took the greatest value of the whole file."""
+        branches = _Branches(library, version=version)
+        branches.run("west")
+        library.state = library.folder / f".fluid/runs/{PRODUCT}/load"
+        branches.run("load")
+        library.as_kept_before_0_60()
+        kept = (library.folder / BASE).read_bytes()
+        said = [branches.run("load"), branches.run("load", 7), branches.run("load", 11)]
+        assert "where the rows of west are too" in library.caplog.text
+        if version == NEW:
+            assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        else:  # in each run, until the position is the one of a row of its own
+            assert said == ["of_every_build!"] * 3 and library.code == 0
+            assert branches.run("load", 12) == ""
+            assert 7 not in library.ids(BASE) and 12 in library.ids(BASE)
+            branches.run("load")
+            library.as_kept_before_0_60()
+            branches.run("load")
+        branches.start_anew()
+        for build in ("load", "west"):
+            branches.run(build)
+        assert library.ids(BASE) == branches.every_row()
+
+
+class TestABuildThatTheContractHasNoMore:
+    """Its rows can be the ones of this build under the name that it had before, or not."""
+
+    def _stopped(self, library: Library) -> Tuple[_Branches, Dict[str, Any]]:
+        branches = _Branches(library)
+        branches.run("load")
+        branches.run("west")
+        contract = copy.deepcopy(branches.contract)
+        contract["builds"][1]["id"] = "river"
+        kept = (library.folder / BASE).read_bytes()
+        library.run_contract(contract, build=1)
+        assert library.code == 1 and (library.folder / BASE).read_bytes() == kept
+        assert "The contract has no build west any more" in library.caplog.text
+        return branches, contract
+
+    def _moves(self, library: Library, first: str) -> None:
+        """Follow the message from ``first`` on: ``delete``, ``rename`` or ``move``."""
+        text = library.caplog.text.split(first, 1)[1].split("run again", 1)[0]
+        words = text.replace(",", " ").split()
+        state = library.folder
+        named = [word for word in words if word.startswith(".fluid/runs/")]
+        if first == "under a new name":
+            gone, before, after = named
+            shutil.rmtree(state / gone)
+        else:
+            before, after = named
+        assert (state / before).is_dir() and not (state / after).exists()
+        (state / after).parent.mkdir(exist_ok=True)
+        (state / before).rename(state / after)
+
+    def test_a_new_name_takes_the_folder_along(self, library):
+        branches, contract = self._stopped(library)
+        self._moves(library, "under a new name")
+        (library.folder / "west.csv").write_text(
+            "id,town\n" + "".join(f"{n},Bern\n" for n in (4, 5, 6, 7)), encoding="utf-8"
+        )
+        assert library.run_contract(contract, build=1) == "" and library.code == 0
+        assert library.ids(BASE) == sorted([*branches.rows["load"], 4, 5, 6, 7])
+
+    def test_another_build_reads_its_whole_source(self, library):
+        branches, contract = self._stopped(library)
+        self._moves(library, "is another one")
+        (library.folder / "west.csv").write_text("id,town\n2,Bern\n8,Bern\n", encoding="utf-8")
+        assert library.run_contract(contract, build=1) == "first_beside!" and library.code == 0
+        assert library.ids(BASE) == sorted([*branches.every_row(), 2, 8])
+        assert library.run_contract(contract, build=1) == "" and library.code == 0
+
+
 class TestBefore08:
     """One position and every row, as before: only the warning is new."""
 

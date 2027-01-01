@@ -334,6 +334,23 @@ def table_has_rows(target: Mapping[str, Any]) -> bool:
     return bool(table.num_rows or table.streaming_buffer)
 
 
+def table_rows(target: Mapping[str, Any]) -> Optional[int]:
+    """How many rows the table of ``target`` holds, as BigQuery keeps the number, without a query.
+    ``None`` when it cannot be asked, and while rows that were streamed in are not counted yet."""
+    bigquery = _bigquery_module()
+    try:
+        client = bigquery_client(bigquery, target["project"])
+        if emulator_host() is not None:  # it keeps no row count
+            return _count_table(client, table_name(target), target.get("location"))
+        table = client.get_table(table_name(target))
+    except Exception as exc:  # noqa: BLE001 - what cannot be asked is not counted
+        logging.getLogger("fluid.build_runners._bigquery_load").info(
+            "bigquery.table.not_counted err=%s", type(exc).__name__
+        )
+        return None
+    return None if table.streaming_buffer else int(table.num_rows or 0)
+
+
 def greatest_value(
     target: Mapping[str, Any], column: str
 ) -> Optional[Tuple[Any, str, int, int, int]]:

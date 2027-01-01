@@ -76,6 +76,9 @@ class _Keeping:
     #: A position that is there does not count: the run goes on from ``instead``, and without one
     #: it reads the whole source.
     anew: bool
+    #: The position that is there can be another build's. Until this build moves it, nothing is
+    #: written beside it, as by the release that kept it, so that the next run can tell.
+    unproven: bool = False
 
 
 def _atomic_write_json(
@@ -255,13 +258,14 @@ class FileStateStore(StateStore):
         run: str = "",
         instead: Optional[Cursor] = None,
         anew: bool = False,
+        unproven: bool = False,
     ) -> None:
         """Read and write the position of ``stream`` in ``folder`` from now on, and write
-        ``place``, ``environment`` and ``run`` beside it. ``instead`` counts while the folder has
-        none, and with ``anew`` one that is there does not count. Nothing is written before a run has landed
-        its rows."""
+        ``place``, ``environment`` and ``run`` beside it, for an ``unproven`` one only once it
+        moves. ``instead`` counts while the folder has none, and with ``anew`` one that is there
+        does not count. Nothing is written before a run has landed its rows."""
         self._keeping[(product_id, build_id, stream)] = _Keeping(
-            folder, place, environment, run, instead, anew
+            folder, place, environment, run, instead, anew, unproven
         )
 
     def position_file(
@@ -286,7 +290,7 @@ class FileStateStore(StateStore):
         prev = self.get_cursor(product_id, build_id, cursor.stream)
         keeping = self._keeping.get((product_id, build_id, cursor.stream))
         beside = {}
-        if keeping:
+        if keeping and not (keeping.unproven and prev is not None and prev.value == cursor.value):
             said = ("place", "environment", "run")
             beside = {name: getattr(keeping, name) for name in said}
         _atomic_write_json(

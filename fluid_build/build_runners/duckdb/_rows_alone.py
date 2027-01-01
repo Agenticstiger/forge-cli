@@ -18,11 +18,12 @@ which, so none of them is loaded, as in every incremental load, and the run says
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import logging
 import os
 from pathlib import Path
-from typing import Any, List, NamedTuple, Optional, Sequence
+from typing import Any, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from fluid_build.api.state import Cursor
 
@@ -99,16 +100,14 @@ def holds_rows(ctx: Any, path: str, sink_format: str) -> Optional[bool]:
         return None
 
 
-# ── the greatest value there ─────────────────────────────────────────────
-
-
-def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
+@contextlib.contextmanager
+def _rows_in(ctx: Any, path: str, sink_format: str) -> Iterator[Tuple[Any, str]]:
+    """A connection and what it reads the rows of the place of ``path`` from: on any date, with
+    the late ones in the file beside each."""
     from fluid_build.providers._sql_safety import quote_ansi_string_literal
 
     from . import runner
 
-    sink_format = (ctx.sink.format or "parquet").lower()
-    path = runner._resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
     reader = runner._SINK_READERS[sink_format]
     files = files_on_any_date(ctx, path)
     if runner._late_split_plan(ctx) is not None:
@@ -123,6 +122,35 @@ def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
         else:
             names = ", ".join(quote_ansi_string_literal(file) for file in files)
             rows = f"{reader}([{names}], union_by_name = true)"
+        yield con, rows
+    finally:
+        con.close()
+
+
+def count_rows(ctx: Any, path: str, sink_format: str) -> Optional[int]:
+    """How many rows the place of ``path`` holds, on any date. ``None`` for a bucket, where the
+    answer would read every file, and when a look at it fails."""
+    from . import runner
+
+    if runner._is_remote_uri(path):
+        return None
+    try:
+        with _rows_in(ctx, path, sink_format) as (con, rows):
+            return int(con.execute(f"SELECT count(*) FROM {rows}").fetchall()[0][0])
+    except Exception as exc:  # noqa: BLE001 - what cannot be looked at is not counted
+        LOG.info("duckdb.position.place_not_read err=%s", type(exc).__name__)
+        return None
+
+
+# ── the greatest value there ─────────────────────────────────────────────
+
+
+def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
+    from . import runner
+
+    sink_format = (ctx.sink.format or "parquet").lower()
+    path = runner._resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
+    with _rows_in(ctx, path, sink_format) as (con, rows):
         columns = con.execute(f"DESCRIBE SELECT * FROM {rows}").fetchall()
         types = {str(column[0]).lower(): str(column[1]).upper() for column in columns}
         if field.lower() not in types:
@@ -140,8 +168,6 @@ def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
             f"SELECT count(*) FROM {rows} WHERE {field} = (SELECT arg_max({field}, {field}) "
             f"FROM {rows})"
         ).fetchall()[0][0]
-    finally:
-        con.close()
     return Greatest(top, types[field.lower()], int(shared))
 
 

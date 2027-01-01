@@ -106,7 +106,7 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
-from .._position import NoPosition
+from .._position import NoPosition, holds_rows_of_others_alone
 from .._source_format import (
     check_files,
     no_row_landed,
@@ -1587,6 +1587,10 @@ def _list_files(ctx: RunContext, con: Any, pattern: str) -> List[str]:
     return [str(row[0]) for row in rows]
 
 
+#: What a reader of DuckDB can take for a pattern in the name of a file.
+_LOOKS_LIKE_A_PATTERN = re.compile(r"[*?#\[\]{}\\]")
+
+
 def _landed_relation_of(
     ctx: RunContext,
     con: Any,
@@ -1600,15 +1604,26 @@ def _landed_relation_of(
 
     The connection that reads them takes ``*`` literally on DuckDB 1.5.x, so the files are
     listed first (:func:`_list_files`). With none listed the glob stays, and the read fails as
-    it does for any pattern that matches nothing.
+    it does for any pattern that matches nothing. Elsewhere a folder can have a ``#`` or a ``{``
+    in its name, which a reader that is given the file takes for a pattern: then ``only`` is
+    compared with the names that the glob finds.
     """
-    if partition_by and (only or lower_scheme(out_path).startswith("s3://")):
+    on_s3 = lower_scheme(out_path).startswith("s3://")
+    if only and not on_s3 and any(map(_LOOKS_LIKE_A_PATTERN.search, only)):
+        found = _partition_glob(out_path, partition_by, _READER_EXT.get(reader, "parquet"))
+        names = ", ".join(quote_ansi_string_literal(name) for name in only)
+        return (
+            f"(SELECT * EXCLUDE (__fl_file) FROM {reader}({quote_ansi_string_literal(found)}, "
+            f"hive_partitioning = true, filename = '__fl_file') WHERE __fl_file IN ({names}))"
+        )
+    if partition_by and (only or on_s3):
         ext = _READER_EXT.get(reader, "parquet")
         files = only or _list_files(ctx, con, _partition_glob(out_path, partition_by, ext))
         if files:
             from fluid_build.providers._s3_listing import refuse_unreadable_names
 
-            refuse_unreadable_names(files)
+            if on_s3:
+                refuse_unreadable_names(files)
             names = ", ".join(quote_ansi_string_literal(name) for name in files)
             return f"{reader}([{names}], hive_partitioning = true)"
     return _landed_relation(out_path, reader, partition_by)
@@ -2965,8 +2980,11 @@ def _cursor_after_run(
         return None  # unsupported sink for cursor read-back
 
     new_value = appended.get("cursor_max")
+    files = appended.get("files") or ()
+    no_new_row = bool(appended) and new_value is None and not files
+    if no_new_row and before is not None and from_08_on(ctx.contract.get("fluidVersion")):
+        new_value = before  # the position of this place, which no row has moved
     if new_value is None:
-        files = appended.get("files") or ()
         con = _connect_for_destination(ctx)
         try:
             relation = _landed_relation_of(
@@ -2977,8 +2995,24 @@ def _cursor_after_run(
             top = f"arg_max({cursor_field_safe}, {cursor_field_safe})"
             row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
             new_value = row[0] if row is not None else None
-            if appended and not files and new_value is not None:
+            if new_value is None and files:  # named in another way: the whole table, as ever
+                relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
+                row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
+                new_value = row[0] if row is not None else None
+            if no_new_row and new_value is not None:
+                late = _late_file_path(out_path)
+                if _late_split_plan(ctx) is not None and os.path.isfile(late):
+                    # A late row is landed too: without it the position would fall back, and the
+                    # row would come again and again.
+                    relation = (
+                        f"(SELECT {cursor_field_safe} FROM {relation} UNION ALL SELECT "
+                        f"{cursor_field_safe} FROM {reader}({quote_ansi_string_literal(late)}))"
+                    )
                 new_value = _without_a_new_row(ctx, con, stream, relation, top, new_value, before)
+        except duckdb.Error:
+            if not no_new_row or before is None:
+                raise
+            new_value = before  # nothing was written, so the position can stay
         finally:
             con.close()
     if new_value is None:
@@ -2998,14 +3032,19 @@ def _without_a_new_row(
     0.8 a build has one position for every place, and the last run can have been into another
     one: a place that is behind it takes the position back, so that its next run catches up."""
     if before is None:
-        return None if _builds_beside(ctx, stream) else greatest
+        others = bool(_builds_beside(ctx, stream)) or holds_rows_of_others_alone(
+            ctx, stream, _place_of_stream(ctx, stream)
+        )
+        return None if others else greatest
     try:
         kind = str(con.execute(f"DESCRIBE SELECT {top} AS top FROM {relation}").fetchall()[0][1])
         behind = _cursor_comparison("top", before, kind, "<")
-        row = first_row(con.execute(f"SELECT {behind} FROM (SELECT {top} AS top FROM {relation})"))
+        row = first_row(
+            con.execute(f"SELECT {behind}, top FROM (SELECT {top} AS top FROM {relation})")
+        )
     except Exception:  # noqa: BLE001 - two kinds of values: the place counts, as it always did
         return greatest
-    return greatest if row is not None and row[0] else before
+    return row[1] if row is not None and row[0] else before
 
 
 def _save_cursor(ctx: RunContext, cursor: Optional["Cursor"]) -> bool:
@@ -4418,12 +4457,14 @@ def _place_of_stream(ctx: RunContext, stream: str) -> "Place":
     beside = functools.partial(_builds_beside, ctx, stream)
     target = _bigquery_target(ctx)
     if target is not None:
-        from .._bigquery_load import table_name
+        from .._bigquery_load import table_name, table_rows
 
         look = functools.partial(_place_has_rows, ctx, "", sink_format)
-        return Place(table_name(target), look, beside=beside)
+        count = functools.partial(table_rows, target)
+        return Place(table_name(target), look, beside=beside, count=count)
     path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
     holds = functools.partial(_rows_alone.holds_rows, ctx, path, sink_format)
+    count = functools.partial(_rows_alone.count_rows, ctx, path, sink_format)
     name = str(redact_value(_place_name(path, ctx.workdir)))
 
     def spelled(other: str) -> str:
@@ -4441,16 +4482,19 @@ def _place_of_stream(ctx: RunContext, stream: str) -> "Place":
         adds = bool(_partition_columns(ctx)) or undated(name) != name
         return Place(name, holds, spelled, adds=adds, beside=beside)
     gone = functools.partial(_is_not_there, path)
-    return Place(name, holds, spelled, gone, adds=sink_format in _SINK_READERS, beside=beside)
+    adds = sink_format in _SINK_READERS
+    return Place(name, holds, spelled, gone, adds=adds, beside=beside, count=count)
 
 
 def _builds_beside(ctx: RunContext, stream: str) -> List[str]:
     """The ids of the other builds that the contract lets write to the place of ``stream``: to
-    the same output, and there to the same file, where each stream has a file of its own
-    (:func:`_resolve_destination_path`)."""
+    the same output or to one that names the same file or table, and there to the same file,
+    where each stream has a file of its own (:func:`_resolve_destination_path`)."""
     from fluid_build.util.contract import BuildOutputsError, build_output_exposes, get_builds
 
-    own = _build_expose(ctx)
+    from .._acquisition_destination import at_one_place
+
+    own = _build_expose(ctx) or {}
     has_one = _bigquery_target(ctx) is not None or bool(_binding_and_location(ctx)[1].get("path"))
 
     def writes_there(build: Dict[str, Any]) -> bool:
@@ -4465,7 +4509,7 @@ def _builds_beside(ctx: RunContext, stream: str) -> List[str]:
             continue
         with contextlib.suppress(BuildOutputsError, AttributeError, TypeError):
             exposes = build_output_exposes(ctx.contract, build)  # what is wrong there its run says
-            if any(expose is own for expose in exposes) and writes_there(build):
+            if any(at_one_place(expose, own) for expose in exposes) and writes_there(build):
                 found.append(str(build.get("id")))
     return found
 
@@ -4575,6 +4619,23 @@ def _refused_append(ctx: RunContext, stream: str, known: Optional["Known"] = Non
     return refused_append(_build_expose(ctx) or {}, uri, run_id, partitions=folder)
 
 
+def _cut_by_duckdb(path: str) -> str:
+    """Why DuckDB would write the partitions of ``path`` into another folder, else ``""``. Until
+    2.0 it cuts the name of the folder at the first letter outside of ASCII: ``orders ü`` is
+    written as ``orders ``, where nothing reads the rows."""
+    import duckdb
+
+    from fluid_build.providers._duckdb_sandbox import duckdb_version
+
+    if path.isascii() or duckdb_version(duckdb) >= (2, 0, 0):
+        return ""
+    return (
+        f"DuckDB {duckdb.__version__} writes the partitions of a folder whose path holds a letter "
+        "such as ü into another folder. Install DuckDB 2.0 or later, or use a path with the "
+        "letters a to z alone."
+    )
+
+
 def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str:
     """Why this build cannot write its partitioned Glue table, else ``""``.
 
@@ -4610,9 +4671,12 @@ def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str
             "write partitioned. Land it as parquet or csv."
         )
     path = loc.get("path")
-    if path and not _is_remote_uri(str(path)) and not loc.get("bucket"):
-        local = Path(str(path))
-        local = local if local.is_absolute() else Path(ctx.workdir) / local
+    on_this_machine = bool(path) and not _is_remote_uri(str(path)) and not loc.get("bucket")
+    cut = _cut_by_duckdb(str(Path(ctx.workdir, str(path)) if on_this_machine else path or ""))
+    if cut:
+        return f"{where}, and {cut}"
+    if on_this_machine:
+        local = Path(ctx.workdir, str(path))
         if local.exists() and not local.is_dir():
             return (
                 f"{where}, and {local} is a file (an unpartitioned run's), where the "

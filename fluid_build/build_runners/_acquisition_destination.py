@@ -181,6 +181,11 @@ def _place(expose: Mapping[str, Any]) -> Tuple[str, ...]:
     return (_platform(binding), str(loc.get("bucket") or ""), path) if path else own
 
 
+def at_one_place(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two outputs are one, or name one file or table."""
+    return one is other or _place(one) == _place(other)
+
+
 def refused_outputs(exposes: Sequence[Mapping[str, Any]], stream_count: int) -> str:
     """Why this build cannot fill each of ``exposes``, its outputs, else ``""``: it writes one
     per stream, and the others would stay empty with exit 0. Two exposes at one place are one
@@ -261,6 +266,8 @@ class Landing(NamedTuple):
     place: str
     started_at: str
     mode: str
+    #: How many rows it put there; ``None`` where its record does not say so for sure.
+    rows: Optional[int] = None
 
 
 def landings(records: Sequence[Any], stream: Optional[str]) -> List[Landing]:
@@ -270,7 +277,8 @@ def landings(records: Sequence[Any], stream: Optional[str]) -> List[Landing]:
     found = []
     for record in map(_mapping, records):
         facets = _mapping(record.get("facets"))
-        table = _mapping(facets.get("bigquery_load")).get("table")
+        load = _mapping(facets.get("bigquery_load"))
+        table = load.get("table")
         landed = _mapping(facets.get("landed"))
         by_stream = _mapping(landed.get("destinations"))
         streams = record.get("streams")
@@ -280,8 +288,18 @@ def landings(records: Sequence[Any], stream: Optional[str]) -> List[Landing]:
                 place = table or result.get("destination") or by_stream.get(str(name))
                 if place:
                     run, began = (str(record.get(k) or "") for k in ("run_id", "started_at"))
-                    found.append(Landing(run, str(place), began, str(landed.get("mode") or "")))
+                    mode = str(landed.get("mode") or "")
+                    rows = _rows_of(load, "output_rows") if table else None
+                    if not table and landed.get("rows_from") == "write":
+                        rows = result.get("records")
+                    counted = rows if isinstance(rows, int) else None
+                    found.append(Landing(run, str(place), began, mode, counted))
     return found
+
+
+def _rows_of(load: Mapping[str, Any], counted: str) -> Any:
+    """The rows of a BigQuery load whose job counted them itself, not the table after it."""
+    return load.get("rows") if load.get("rows_from") == counted else None
 
 
 def refused_append(expose: Mapping[str, Any], uri: str, run_id: str, *, partitions: str) -> str:

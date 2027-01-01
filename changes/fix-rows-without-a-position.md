@@ -14,9 +14,20 @@
 - **Builds that fill one output lose no row any more.** A DuckDB build took the greatest value in the
   whole file or partitioned table for its next position. That could be the value of another build, and
   then its own later rows with lower values never came, with success, in every version. Now the
-  position comes from the rows that the run itself has landed. The first load of a build into a place
-  that others fill brings all of its rows. Where such a build has no position any more, the run stops
-  from FLUID 0.8 on and names the way to start anew; before 0.8 a warning names it.
+  position comes from the rows that the run itself has landed, and the run records say whose rows are
+  in the place.
+  - The first load of a build into a place that others fill brings all of its rows, also when an
+    earlier run of it found no row.
+  - Where rows can be its own and no position is kept, the run stops from FLUID 0.8 on and names the
+    way out. Before 0.8 a warning names it.
+  - After a full refresh of another build, whose file replaces the rows of every build, a build of a
+    contract of FLUID 0.8 brings its rows back. Before 0.8 a warning says that they are gone.
+
+- **A late row comes once.** With a late-arrival split, a run without a new row set the position back
+  behind a late row with a greater value, and the next run added that row again.
+
+- **Partitions below a folder with a letter such as `ü` are refused with DuckDB before 2.0**, which
+  writes them into another folder.
 
 - **A damaged position file stops a Meltano build instead of loading everything again.** It counted as
   one that was taken away, and the target got the whole source a second time. From FLUID 0.8 on the
@@ -27,9 +38,10 @@
 
 ### Upgrade notes
 
-- Rows that were left out because two builds fill one output do not come by themselves. To get them,
-  empty the output once, delete the folders of these builds below `.fluid/runs/`, and run each of them
-  again.
+- Rows that were left out because two builds fill one output do not come by themselves, and a position
+  that 0.59.0 or earlier kept can be the one of the other build. The next run says so: it warns before
+  FLUID 0.8 and stops from 0.8 on. To have each row once, empty the output, delete the folders of these
+  builds below `.fluid/runs/`, and run each of them again.
 - After a run of this version, a run of 0.59.0 or earlier in the same folder knows only one position
   for a build. It can load rows a second time in a contract of the FLUID 0.8.0 preview with more than
   one place, and with Meltano in each. The next run of this version goes on after the rows that are
