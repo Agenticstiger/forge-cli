@@ -426,6 +426,7 @@ def _build_neutral(
         fields,
         (target_expose.get("contract") or {}).get("schema"),
         unroutable=SQL_BUILD_REASON if props.get("sql") is not None else None,
+        fluid_version=contract.get("fluidVersion"),
     )
     refuse_unenforced(declared, plan, dead_letter)
     rules = plan.compiled

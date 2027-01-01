@@ -150,6 +150,74 @@ def test_a_dq_valid_values_rule_and_a_simplified_expression_compile(contract):
     assert "THEN 'shelf-known' END" in dead and "THEN 'id-present' END" in dead
 
 
+NEW, OLD = "0.8.0-preview.1", "0.7.7"
+
+#: A ``valid_values`` rule whose description reads like a list of values before FLUID 0.8.0.
+SHELF_RULE = {
+    "id": "shelf-known",
+    "type": "valid_values",
+    "selector": "shelf",
+    "severity": "error",
+    "description": "Only valid values: the states a door can have",
+}
+
+
+def shelf_check(version, type_="string", *rules, **more):
+    """The row check of :data:`SHELF_RULE` over a ``shelf`` column, as SQL."""
+    from fluid_build.streaming import flink_sql
+    from fluid_build.streaming.rules import _dq_predicate
+    from fluid_build.streaming.types import parse_fields
+
+    model = flink_sql.column_model(parse_fields([{"name": "shelf", "type": "string"}]))
+    shelf = {"name": "shelf", "type": type_, "validationRules": list(rules), **more}
+    return flink_sql.print_predicate(_dq_predicate(SHELF_RULE, model, [shelf], version), model)
+
+
+@pytest.mark.parametrize(
+    ("version", "listed", "unlisted"),
+    [(NEW, "('open', 'shut')", "the states"), (OLD, "('the states a door can have')", "'open'")],
+)
+def test_a_rules_description_lists_values_only_before_0_8(contract, version, listed, unlisted):
+    contract["fluidVersion"] = version
+    add_column(contract, "shelf", "string")
+    column(contract, "shelf")["validationRules"] = [{"type": "enum", "constraint": "open,shut"}]
+    contract["exposes"][0]["contract"]["dq"] = {"rules": [SHELF_RULE]}
+    good, _ = inserts(routed(contract))
+    assert f"`shelf` IN {listed}" in good
+    if version == NEW:
+        assert unlisted not in good
+
+
+def test_an_enum_type_beside_a_regex_holds_both_from_0_8():
+    check = shelf_check(NEW, "enum('open','shut')", {"type": "regex", "constraint": "^[a-z]+$"})
+    assert "`shelf` IN ('open', 'shut')" in check and "^[a-z]+$" in check
+
+
+@pytest.mark.parametrize(("version", "listed"), [(NEW, "('A|B', 'C')"), (OLD, "('A', 'B', 'C')")])
+def test_an_enum_list_is_split_at_commas_only_from_0_8(contract, version, listed):
+    contract["fluidVersion"] = version
+    column(contract, "event_id")["validationRules"] = [{"type": "enum", "constraint": "A|B,C"}]
+    good, _ = inserts(routed(contract))
+    assert f"`event_id` IN {listed}" in good
+
+
+@pytest.mark.parametrize(
+    ("more", "why"),
+    [
+        ({"labels": {"references": "gold.library.shelves.code"}}, "cannot look up"),
+        ({"validationRules": [{"type": "custom", "constraint": "short"}]}, "cannot read"),
+        ({}, "does not say what is allowed"),
+    ],
+)
+def test_a_rule_the_job_cannot_say_on_one_row_is_refused_from_0_8(contract, more, why):
+    contract["fluidVersion"] = NEW
+    add_column(contract, "shelf", "string")
+    column(contract, "shelf").update(more)
+    contract["exposes"][0]["contract"]["dq"] = {"rules": [SHELF_RULE]}
+    with pytest.raises(ValueError, match=f"shelf-known.*{why}"):
+        compile_contract(routed(contract))
+
+
 def test_a_custom_constraint_is_a_whole_predicate_and_two_valued(contract):
     add_column(contract, "copies", "int")
     column(contract, "event_id")["validationRules"] = [
