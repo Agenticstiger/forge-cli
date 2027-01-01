@@ -365,6 +365,28 @@ def test_an_unfilled_extension_is_never_passed_over(seed: int) -> None:
     assert any(f"extensions/{name}" in error for error in result.errors), result.errors
 
 
+def test_an_environment_changes_one_setting_of_a_topic(
+    work: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "kafka.example:9092")
+    product = new_product()
+    events = product["exposes"][1]
+    binding = {key: events["binding"][key] for key in ("platform", "format", "location")}
+    binding["extensions"] = {ext.KAFKA: {"topic": {"partitions": 12}}}
+    entry = {"exposes": [{"exposeId": "events", "binding": binding}]}
+    product["environments"] = {"prod": entry}
+    write(work, product)
+
+    assert main("validate contract.fluid.yaml --env prod --report report.json".split()) == 0
+    argv = "generate iac contract.fluid.yaml --env prod --provider kafka --out tofu"
+    assert main(argv.split()) == 0
+
+    module = json.loads(Path("tofu/main.tf.json").read_text(encoding="utf-8"))
+    (topic,) = module["resource"]["kafka_topic"].values()
+    assert topic["partitions"] == 12
+    assert topic["config"]["segment.ms"] == "MARKERretention", "the other settings stay"
+
+
 # ── fluid diff ────────────────────────────────────────────────────────────────
 
 

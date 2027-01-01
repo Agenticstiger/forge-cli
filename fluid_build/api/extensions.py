@@ -59,9 +59,10 @@ def expand_extensions(contract: Any) -> Any:
     gave is not taken again.
 
     Raises:
-        ExtensionNotRead: an extension of Forge holds something that cannot be read, or stands
-            where nothing reads it; or the contract is nested too deeply (``path`` is ``()``).
-            An extension of Forge is never passed over.
+        ExtensionNotRead: an extension of Forge holds something that cannot be read, stands
+            where nothing reads it, or has to stand in ``requiredExtensions`` and does not; or
+            the contract is nested too deeply (``path`` is ``()``). An extension of Forge is
+            never passed over.
     """
     refuse_read(contract)
     return for_engines(contract)
