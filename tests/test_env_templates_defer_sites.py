@@ -30,6 +30,10 @@ DEFERRING_CALLERS = {
         "variable stays as written and that name is not judged"
     ),
     "build_runners/base.py": "the preload of a contract a plan embeds: each build renders it strictly when it runs",
+    "cli/_apply_environment.py": (
+        "the data-loss gate compares the places of the contract without --env, for a message "
+        "only: a variable that is set for the environment alone stays as written there"
+    ),
     "cli/_export_env.py": "a catalog export shows the template of a variable this machine does not hold",
     "cli/contract_validation.py": "the validation report reads the contract; fluid validate warns about the name",
     "cli/publish.py": "a catalog shows the template of a variable this machine does not hold",
