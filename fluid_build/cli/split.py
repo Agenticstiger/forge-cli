@@ -242,6 +242,7 @@ def _composed_in_envs(root: Path) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, 
     does not compose already, which a split can neither break nor be checked against.
     No contract is at ``root`` yet when it is split into another directory, and then no
     environment there is one that works."""
+    from fluid_build.cli._overlay_envs import files_that_name
     from fluid_build.loader import available_environments, compose_contract
 
     documents: Dict[str, Dict[str, Any]] = {}
@@ -249,37 +250,13 @@ def _composed_in_envs(root: Path) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, 
     if not root.exists():
         return documents, broken
     named = available_environments(root)
-    for env in (*named, *_files_that_name(root, named)):
+    for env in (*named, *files_that_name(root, named)):
         try:
             documents[env] = compose_contract(root, env).document
         except Exception as exc:  # noqa: BLE001 - named; the split goes on
             if env in named:
                 broken[env] = str(exc)
     return documents, broken
-
-
-def _files_that_name(root: Path, named: Collection[str]) -> List[str]:
-    """The environments, not in ``named``, whose overlay may be a file beside ``root`` that names
-    it: ``--env dev`` reads a ``dev.yaml`` too. Most files there are no overlay, and one that does
-    not name the root cannot refer to a part that moves, so only those that do are looked at."""
-    from fluid_build.loader import _OVERLAY_SUFFIXES
-
-    found: List[str] = []
-    for file in sorted(root.parent.iterdir()):
-        if file.name == root.name or file.suffix.lower() not in _OVERLAY_SUFFIXES:
-            continue
-        env = file.stem
-        if env.startswith(f"{root.stem}."):
-            env = env[len(root.stem) + 1 :]
-        if env in named or env in found or not file.is_file():
-            continue
-        try:
-            names_it = root.name.encode("utf-8") in file.read_bytes()
-        except OSError:
-            continue  # --env could not read it either
-        if names_it:
-            found.append(env)
-    return found
 
 
 def _is_there(path: Path) -> bool:
