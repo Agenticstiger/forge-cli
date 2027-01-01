@@ -1054,6 +1054,46 @@ class TestAFileThatAnotherContractReads:
         assert "Only the first 2 files" in capsys.readouterr().err
 
 
+class TestAContractOnTheNewestVersionAlready:
+    @pytest.mark.parametrize(
+        "base, overlay, said",
+        [
+            (CONTRACT.replace('"0.7.7"', f'"{NEWEST}"'), None, "/exposes/0/contract/invariants"),
+            (EXPECTED, STRICTER, "env prod: /exposes/0/contract/invariants"),
+            (EXPECTED, 'fluidVersion: "0.7.7"\n', "env prod: fluidVersion is 0.7.7"),
+        ],
+        ids=["a-part-at-its-old-place", "in-an-overlay", "an-overlay-of-an-older-version"],
+    )
+    def test_what_does_not_pass_is_said(
+        self,
+        folder: Path,
+        capsys: pytest.CaptureFixture[str],
+        base: str,
+        overlay: "str | None",
+        said: str,
+    ) -> None:
+        _put(folder, "c.fluid.yaml", base)
+        if overlay:
+            _put(folder, "overlays/prod.yaml", overlay)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+
+        err = capsys.readouterr().err
+        assert said in err and "fluid validate" in err
+        assert "nothing to change" not in err and _tree(folder) == before
+
+    def test_one_that_passes_has_nothing_to_change(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "c.fluid.yaml", EXPECTED + "environments:\n  dev: {labels: {shift: night}}\n")
+        _put(folder, "overlays/prod.yaml", "name: Loans in production\n")
+
+        assert _run("c.fluid.yaml") == 0
+
+        assert "nothing to change" in capsys.readouterr().err
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only

@@ -471,14 +471,15 @@ def _composed_now(contract: Path, base: Any, names: List[str], block: bool = Fal
         if overlay:
             now.overlays[name] = overlay
     if failed:
-        lines = ""
+        lines, files = "", any(overlay for _name, overlay, _why in failed)
         for name, overlay, why in failed:
             where = os.path.relpath(overlay, contract.parent) if overlay else "its block"
             reason = " ".join(str(why).split())
             lines += f"\n   env {_one(name)} ({_one(where)}): {reason}"
         raise UpgradeRefused(
             "the contract does not compose for every environment, so what those say cannot be "
-            f"checked:{lines}\nRepair it, or move the file away first"
+            f"checked:{lines}\n"
+            + ("Repair it, or move the file away first" if files else "Repair that entry")
         )
     return now
 
@@ -764,12 +765,38 @@ def _check_version(found: Any, version: str) -> bool:
     raise UpgradeRefused(why_preview_replaced(found) or why_no_schema(str(found)[:64]))
 
 
+def _check_newest(contract: Path, base: Any, version: str) -> None:
+    """Refuse a contract on ``version`` already, which composes to ``base``, that does not pass
+    what a contract that was upgraded passes."""
+    from fluid_build.schema_manager import FluidSchemaManager
+
+    names = [*_environments(contract), *_declared(base.document, version)]
+    now = _composed_now(contract, base, list(dict.fromkeys(names)), block=True)
+    manager = FluidSchemaManager()
+    wrong: List[str] = []
+    for env, document in now.documents.items():
+        where = f"env {_one(env)}: " if env else ""
+        found = document.get("fluidVersion")
+        if found in (None, "") or order_key(found) != order_key(version):
+            wrong.append(f"{where}fluidVersion is {_one(str(found)[:64])}")
+        else:
+            wrong += [f"{where}{error}" for error in _schema_errors(manager, document)]
+    if wrong:
+        listed = "".join(f"\n   {line}" for line in wrong[:20])
+        raise UpgradeRefused(
+            f"the contract is on fluidVersion {version} already, and does not pass the checks "
+            f"of that version:{listed}\nRun fluid validate on it, with --env for an environment "
+            "named above, and repair what it says"
+        )
+
+
 def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade]:
     """What the upgrade of the contract at ``contract`` writes, with ``out`` the file to write
     in its place; ``None`` when it is at the newest version already. Nothing is written.
 
     Raises:
-        UpgradeRefused: the contract cannot be upgraded.
+        UpgradeRefused: the contract cannot be upgraded, or is at the newest version already
+            and does not pass its checks.
     """
     from fluid_build.loader import compose_contract
     from fluid_build.schema_manager import FluidSchemaManager
@@ -779,6 +806,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     version = target_version()
     base = compose_contract(contract)
     if not _check_version(base.document.get("fluidVersion"), version):
+        _check_newest(contract, base, version)
         return None
     if out and os.path.lexists(target):
         raise UpgradeRefused(
