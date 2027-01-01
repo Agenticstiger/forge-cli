@@ -13,17 +13,31 @@ each part where 0.7.7 has it, so a contract has two forms:
   of it again, equal to the one it came from.
 
 A part that cannot be put at its place is refused (:class:`ExtensionNotRead`), never left out: a
-rule that nobody runs looks like one that holds. Standard library only, as
+rule that nobody runs looks like one that holds. Both forms take time in proportion to the size of
+the contract, and one nested too deeply is refused. Standard library only, as
 :mod:`fluid_build._schema_versions`, which asks this module what it reads.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Hashable
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, wraps
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    Union,
+)
 
 from ._schema_versions import at_least
 
@@ -39,18 +53,25 @@ _TABLE = Path(__file__).parent / "schemas" / "forge-extensions.json"
 Steps = Tuple[Any, ...]
 
 _TWICE = "the contract has one at the old place too, {}."
+_NO_PLACE = "this extension has no meaning at this place."
+_TOO_DEEP = "the contract is nested too deeply to be read"
 
 #: What :func:`_get` finds where nothing stands, a ``null`` being something.
 _NOTHING: Any = object()
 
 
 class ExtensionNotRead(ValueError):
-    """An extension of Forge that says something at a place where Forge cannot read it."""
+    """An extension of Forge that says something at a place where Forge cannot read it.
+
+    ``path`` is the place as the author wrote it, ``()`` for the whole contract, ``pointer`` the
+    same as a JSON Pointer, and ``why`` what is wrong there.
+    """
 
     def __init__(self, path: Steps, why: str) -> None:
-        super().__init__(f"{pointer(path)}: {why}")
-        self.path = path
+        self.path = tuple(path)
+        self.pointer = pointer(self.path)
         self.why = why
+        super().__init__(f"{self.pointer}: {why}" if self.path else why)
 
 
 def pointer(path: Steps) -> str:
@@ -81,16 +102,20 @@ def _each(contract: Any, change: _Change) -> Any:
         out = {key: one(node[key], (*path, key)) for key, one in members.items() if key in node}
         return {**node, **out} if any(out[key] is not node[key] for key in out) else node
 
+    columns: Dict[int, Any] = {}  # one that a YAML alias repeats is walked once
+
     def column(node: Any, path: Steps) -> Any:
-        node = below(
-            node,
-            path,
-            fields=lambda items, at: listed(items, at, column),
-            element=column,
-            key=column,
-            value=column,
-        )
-        return change("column", node, path)
+        if id(node) not in columns:
+            walked = below(
+                node,
+                path,
+                fields=lambda items, at: listed(items, at, column),
+                element=column,
+                key=column,
+                value=column,
+            )
+            columns[id(node)] = change("column", walked, path)
+        return columns[id(node)]
 
     def leaf(kind: str) -> Callable[[Any, Steps], Any]:
         return lambda node, path: change(kind, node, path)
@@ -300,8 +325,13 @@ class _Named:
         if not isinstance(values, Mapping):
             raise ExtensionNotRead(where, f"this is an object, with the names of {place}.")
         entries = self._entries(node)
+        at: Dict[Any, List[int]] = {}
+        for index, entry in enumerate(entries):
+            called = _get(entry, ("name",))
+            if isinstance(called, Hashable):
+                at.setdefault(called, []).append(index)
         for name, value in values.items():
-            named = [i for i, entry in enumerate(entries) if _get(entry, ("name",)) == name]
+            named = at.get(name, [])
             if len(named) != 1:
                 found = f"{len(named)} entries have" if named else "no entry has"
                 raise ExtensionNotRead((*where, name), f"{found} this name in {place}.")
@@ -312,10 +342,13 @@ class _Named:
         return _with(node, self.holder, entries) if values else node
 
     def take(self, node: Any, content: Mapping[str, Any]) -> Any:
+        ours = content[self.new]
         entries = [
             (
                 _without(entry, (self.member,))
-                if isinstance(entry, Mapping) and entry.get("name") in content[self.new]
+                if isinstance(entry, Mapping)
+                and isinstance(entry.get("name"), Hashable)
+                and entry.get("name") in ours
                 else entry
             )
             for entry in self._entries(node)
@@ -331,11 +364,12 @@ class _Named:
     def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
         entries = self._entries(node)
         called = [_get(entry, ("name",)) for entry in entries]
+        times = Counter(each for each in called if isinstance(each, str))
         for index, entry in enumerate(entries):
             value = _get(entry, (self.member,), _NOTHING)
             if value is _NOTHING:
                 continue
-            if not isinstance(called[index], str) or called.count(called[index]) > 1:
+            if not isinstance(called[index], str) or times[called[index]] > 1:
                 why = "the extension keeps it by the name of its entry, which one alone has to have"
                 left.append(((*self.holder, index, self.member), why))
                 continue
@@ -377,10 +411,16 @@ def _part(row: Mapping[str, Any]) -> _Part:
 
 
 @lru_cache(maxsize=1)
+def _entries() -> Dict[str, Dict[str, Any]]:
+    """The rows of the table, in its order; read once."""
+    return json.loads(_TABLE.read_text(encoding="utf-8"))["extensions"]
+
+
+@lru_cache(maxsize=1)
 def _table() -> Dict[str, Dict[str, List[_Part]]]:
     """Of each extension: its parts, by the kind of object that takes it."""
     found: Dict[str, Dict[str, List[_Part]]] = {}
-    for name, entry in json.loads(_TABLE.read_text(encoding="utf-8"))["extensions"].items():
+    for name, entry in _entries().items():
         found[name] = {}
         for row in entry["moves"]:
             found[name].setdefault(row["at"], []).append(_part(row))
@@ -392,21 +432,114 @@ def names() -> FrozenSet[str]:
     return frozenset(_table())
 
 
+@dataclass(frozen=True)
+class ForgeExtension:
+    """One extension that this version of Forge reads."""
+
+    name: str
+    #: The first ``fluidVersion`` whose contracts have it.
+    since: str
+    #: Whether what it holds can limit access or hide values.
+    protects: bool
+    #: Whether a contract lists it in ``requiredExtensions``: ``no``, ``always`` or
+    #: ``when it says so``.
+    required: str
+    description: str
+
+
+def forge_extensions() -> Tuple[ForgeExtension, ...]:
+    """The extensions that this version of Forge reads, in the order of its table."""
+    return tuple(
+        ForgeExtension(name, row["since"], row["protects"], row["required"], row["description"])
+        for name, row in _entries().items()
+    )
+
+
 # ── the form for the engines, and back ────────────────────────────────────────
 
+_Reader = Callable[[Any], Any]
 
+
+def _bounded(read: _Reader) -> _Reader:
+    """``read`` with a refusal where a contract is nested too deeply for it to walk."""
+
+    @wraps(read)
+    def bounded(contract: Any) -> Any:
+        try:
+            return read(contract)
+        except RecursionError:
+            raise ExtensionNotRead((), _TOO_DEEP) from None
+
+    return bounded
+
+
+def _ours(contract: Any) -> Iterator[Tuple[Steps, Any]]:
+    """``(its path, its content)`` of each extension of Forge, wherever it stands in
+    ``contract``; an object that two places share is visited once."""
+
+    def steps(trail: Any) -> Steps:
+        found: List[Any] = []
+        while trail:
+            trail, step = trail
+            found.append(step)
+        return tuple(reversed(found))
+
+    ours, seen, pending = names(), set(), [(contract, None)]
+    while pending:
+        node, trail = pending.pop()
+        if not isinstance(node, (Mapping, list)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        items = list(node.items() if isinstance(node, Mapping) else enumerate(node))
+        for key, value in reversed(items):
+            if key == "extensions" and isinstance(value, Mapping):
+                for name in value:
+                    if name in ours:
+                        yield steps(((trail, key), name)), value[name]
+            pending.append((value, (trail, key)))
+
+
+def _marked(content: Any) -> bool:
+    return isinstance(content, Mapping) and READ_MARK in content
+
+
+@_bounded
+def refuse_mark(contract: Any) -> None:
+    """Refuse a contract of 0.8.0 that holds :data:`READ_MARK`, where it has to be a written one:
+    read from a file, or taken from a program. Nobody writes the mark, and :func:`for_engines`
+    passes over an extension that holds it.
+
+    Raises:
+        ExtensionNotRead: at the extension that holds it.
+    """
+    if isinstance(contract, Mapping) and at_least(contract.get("fluidVersion"), SINCE):
+        for path, content in _ours(contract):
+            if _marked(content):
+                why = (
+                    "this holds a member that only Forge itself writes: take out each x-forge- one."
+                )
+                raise ExtensionNotRead(path, why)
+
+
+@_bounded
 def for_engines(contract: Any) -> Any:
     """``contract`` as the engines read it: each part that an extension of Forge holds stands at
     its place of 0.7.7 too. ``contract`` itself when it has none, is older than 0.8.0 or has
-    this form already; it is never changed.
+    this form already; it is never changed. What an environment says is read once it is chosen.
 
     Raises:
         ExtensionNotRead: an extension of Forge stands where it does not belong, holds a member
-            that is not its own, or names something that the contract does not have.
+            that is not its own or a part that the old place has too, equal or not, or names
+            something that the contract does not have.
     """
     if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
         return contract
-    return _each(contract, _read)
+    read = _each(contract, _read)
+    chosen = {key: value for key, value in read.items() if key != "environments"}
+    for path, content in _ours(chosen):  # one that nothing read is never passed over
+        if not _marked(content):
+            raise ExtensionNotRead(written_path(read, path), _NO_PLACE)
+    return read
 
 
 def _read(kind: str, node: Any, path: Steps) -> Any:
@@ -418,7 +551,7 @@ def _read(kind: str, node: Any, path: Steps) -> Any:
         content, here = extensions[name], (*path, "extensions", name)
         parts = _table()[name].get(kind)
         if parts is None:
-            raise ExtensionNotRead(here, "this extension has no meaning at this place.")
+            raise ExtensionNotRead(here, _NO_PLACE)
         if not isinstance(content, Mapping):
             raise ExtensionNotRead(here, "an extension is an object.")
         if READ_MARK in content:
@@ -459,15 +592,26 @@ def _read_by(extensions: Any, name: Any) -> Optional[_Read]:
     )
 
 
+@_bounded
 def as_written(value: Any) -> Any:
     """``value``, a contract or any piece of one, as its author wrote it: without what
     :func:`for_engines` put into it. ``value`` itself when that did nothing to it."""
-    if isinstance(value, list):
-        items = [as_written(item) for item in value]
-        return items if any(a is not b for a, b in zip(items, value, strict=True)) else value
-    if not isinstance(value, Mapping):
+    return _written(value, {})
+
+
+def _written(value: Any, done: Dict[int, Any]) -> Any:
+    """:func:`as_written` of ``value``; ``done`` holds what was made of each object and list, so
+    that one a YAML alias repeats is walked once."""
+    if not isinstance(value, (Mapping, list)):
         return value
-    out: Any = {key: as_written(item) for key, item in value.items()}
+    if id(value) in done:
+        return done[id(value)]
+    if isinstance(value, list):
+        items = [_written(item, done) for item in value]
+        changed = any(a is not b for a, b in zip(items, value, strict=True))
+        done[id(value)] = items if changed else value
+        return done[id(value)]
+    out: Any = {key: _written(item, done) for key, item in value.items()}
     changed = any(out[key] is not value[key] for key in value)
     extensions = value.get("extensions")
     for name in extensions if isinstance(extensions, Mapping) else ():
@@ -482,13 +626,15 @@ def as_written(value: Any) -> Any:
             if not _get(out, tuple(place.split("/"))):
                 out = _without(out, tuple(place.split("/")))
         out = _with(out, ("extensions", name), read.content)
-    return out if changed else value
+    done[id(value)] = out if changed else value
+    return done[id(value)]
 
 
 def written_path(contract: Any, path: Steps) -> Steps:
     """Where the author wrote what stands at ``path`` of ``contract``, which has the form for the
     engines. A rule of the core has another number too: in the written form the rules of the
     extension do not stand before it."""
+    path = tuple(path)
     node = contract
     for end in range(len(path)):
         extensions = _get(node, ("extensions",))

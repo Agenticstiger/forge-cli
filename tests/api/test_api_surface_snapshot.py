@@ -81,6 +81,13 @@ EXPECTED_ALL = {
     "verify_release",
     # verify report verdict (added in 1.4)
     "report_verdict",
+    # Forge's extensions of a 0.8 contract (added in 1.6)
+    "ExtensionNotRead",
+    "ForgeExtension",
+    "expand_extensions",
+    "forge_extensions",
+    "written_contract",
+    "written_path",
 }
 
 

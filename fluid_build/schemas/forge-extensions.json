@@ -1,9 +1,11 @@
 {
-  "description": "Where each part of FLUID 0.7.7 that belongs to Forge stands in a contract of FLUID 0.8.0: in an extension of Forge. 'at' is the object that takes the extension, 'old' the place below it in 0.7.7, and 'new' the member of the extension. An old place that ends in '*' names the entries of a list that 'where' describes; 'positions' holds their places in that list, and without it they stand at its end. A '{name}' in the new place is the name of the entry that held the member. This version of Forge reads the extensions that are listed here.",
+  "description": "Where each part of FLUID 0.7.7 that belongs to Forge stands in a contract of FLUID 0.8.0: in an extension of Forge. 'at' is the object that takes the extension, 'old' the place below it in 0.7.7, and 'new' the member of the extension. An old place that ends in '*' names the entries of a list that 'where' describes; 'positions' holds their places in that list, and without it they stand at its end. A '{name}' in the new place is the name of the entry that held the member. This version of Forge reads the extensions that are listed here. Of each, 'since' is the first fluidVersion that has it, 'protects' whether it can limit access or hide values, and 'required' whether a contract lists it in requiredExtensions: 'no', 'always' or 'when it says so'.",
   "from": "0.7.7",
   "extensions": {
     "io.github.agenticstiger.forge.data-rules": {
       "description": "Rules about valid data.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
       "required": "no",
       "moves": [
         {"at": "exposes/*", "old": "contract/invariants", "new": "invariants"},
