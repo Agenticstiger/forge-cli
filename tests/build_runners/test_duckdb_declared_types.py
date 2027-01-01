@@ -446,6 +446,29 @@ class TestJsonFiles:
         assert "3.75" in str(dict(_file("out/loans.parquet")[1])[90001])
 
     @pytest.mark.parametrize("version", VERSIONS)
+    def test_and_so_it_does_where_late_rows_are_split_off(self, work: Path, version: str) -> None:
+        """A JSON output is read and written again then."""
+        early = "".join(
+            f'{{"id": {n}, "event_at": "2026-01-31T10:00:00", "returned": null}}\n'
+            for n in range(20_480)
+        )
+        kept = '{"id": 90001, "event_at": "2026-01-31T10:00:00", "returned": "2026-02-01"}\n'
+        late = '{"id": 90002, "event_at": "2026-01-01T10:00:00", "returned": null}\n'
+        put("parcels.ndjson", early + kept + late)
+        columns = {"id": "bigint", "event_at": "timestamp", "returned": "string"}
+        document = contract(version, columns=columns, streams=["parcels.ndjson"])
+        build = document["builds"][0]["properties"]
+        build["source"]["watermark"] = {"strategy": "high_water_mark", "allowedLateness": "P7D"}
+        build["sink"] = {"format": "json"}
+        binding = document["exposes"][0]["binding"]
+        binding.update(format="json", location={"path": "./out/loans.json"})
+        assert load(document, work) == 0
+        with open("out/loans.json", encoding="utf-8") as file:
+            landed_rows = {row["id"]: row.get("returned") for row in map(json.loads, file)}
+        assert 90002 not in landed_rows and len(landed_rows) == 20_481
+        assert {n for n, value in landed_rows.items() if value} == {90001}
+
+    @pytest.mark.parametrize("version", VERSIONS)
     def test_a_field_without_any_value_is_read_as_before(self, work: Path, version: str) -> None:
         """The other columns too: what such a file lands does not change."""
         put("parcels.ndjson", _nulls("returned", 20_500))

@@ -69,7 +69,7 @@ from fluid_build.api.runner import (
 from fluid_build.api.schema import SchemaFingerprint
 from fluid_build.api.source import AcquisitionMode
 from fluid_build.credentials.host_db_env import ATTACH_HOST_ENV, host_credential_env_suppressed
-from fluid_build.providers._duckdb_compat import first_row, pin_session_zone_to_utc
+from fluid_build.providers._duckdb_compat import first_row, json_read, pin_session_zone_to_utc
 from fluid_build.providers._duckdb_sandbox import (
     DuckDBAllowlist,
     DuckDBSandboxError,
@@ -2291,9 +2291,13 @@ def _enforce_late_arrival_split(
                 # overwrite the main file + write the late-events file.
                 quoted_main = quote_ansi_string_literal(str(main_path_obj))
                 quoted_late = quote_ansi_string_literal(str(late_path_obj))
-                con.execute(
-                    f"CREATE OR REPLACE TABLE __la_main AS SELECT * FROM {reader_func}({quoted_main})"
-                )
+                landed_rows = f"SELECT * FROM {reader_func}({quoted_main})"
+                if reader_func == "read_json_auto":
+                    # The file is written again from what is read here.
+                    landed_rows = json_read(
+                        landed_rows, lambda sql: con.execute(f"DESCRIBE {sql}").fetchall()
+                    )
+                con.execute(f"CREATE OR REPLACE TABLE __la_main AS {landed_rows}")
                 # The splitter appends to a side table that exists. The stream before this one
                 # left its late rows there, and maybe other columns.
                 con.execute("DROP TABLE IF EXISTS __la_side")
