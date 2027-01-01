@@ -27,6 +27,7 @@ from fluid_build.providers._duckdb_compat import (
     json_read,
     reads_every_record,
 )
+from fluid_build.providers._duckdb_types import Tree, parts_of, text_of, tree_of
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
 from fluid_build.util.location_scheme import url_scheme
 
@@ -809,16 +810,31 @@ def _keeps(old: str, joined: str) -> bool:
     return int(after[2]) >= places and int(after[1]) - int(after[2]) >= whole
 
 
-def refuse_changing_append(con: Any, old_sql: str, new_sql: str, columns: Sequence[str]) -> None:
-    """Refuse an append of ``new_sql`` to the rows of ``old_sql`` that would give one of
-    ``columns``, as an earlier run wrote it, another type."""
-    if not columns:
-        return
-    old = {str(r[0]).lower(): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
+def stops_at_a_changed_value(ctx: Any) -> bool:
+    """Whether an append stops where it would change a value: from FLUID 0.8 on, and before it in a
+    run that the schema gate would have refused, of which a column is read as declared instead. Any
+    other run ended with success so far, and goes on with a warning."""
+    reads: Dict[Tuple[str, str], _Read] = ctx.extras.get(_READS, {})
+    return from_08_on(ctx.contract.get("fluidVersion")) or any(
+        read.as_declared for (run_id, _stream), read in reads.items() if run_id == ctx.run_id
+    )
+
+
+def refuse_changing_append(
+    con: Any, old_sql: str, new_sql: str, columns: Sequence[str], stops: bool = True
+) -> None:
+    """Refuse an append of ``new_sql`` to the rows of ``old_sql``, a Parquet file, that would give
+    one of ``columns``, as an earlier run wrote it, another type, or change a value of any other
+    column, in these rows or in the new ones: one fraction makes a ``DOUBLE`` of whole numbers,
+    which holds not every one above 2**53. Without ``stops``, for a contract before FLUID 0.8, a
+    changed value is only told: such a run ended with success."""
+    old = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
     new = {str(r[0]).lower(): str(r[1]) for r in con.execute(f"DESCRIBE {new_sql}").fetchall()}
-    shared = [name for name in columns if name.lower() in old and name.lower() in new]
-    for name in shared:
-        was, now = old[name.lower()], new[name.lower()]
+    declared = {name.lower(): name for name in columns}
+    others: List[Tuple[str, str, str]] = []
+    added: List[Tuple[str, str, str]] = []
+    for name, was in old.items():
+        now = new.get(name.lower(), was)
         if was == now or has_no_value(was):
             continue
         column = quote_identifier_for("duckdb", name)
@@ -831,13 +847,94 @@ def refuse_changing_append(con: Any, old_sql: str, new_sql: str, columns: Sequen
             )
         except Exception:  # noqa: BLE001 - two types DuckDB cannot join
             joined = ""
-        if not _keeps(was, joined):
+        if name.lower() not in declared:
+            stored = _in_parquet(joined)
+            if stored and not _keeps(was, stored):
+                others.append((name, was, stored))
+            if stored and _in_parquet(now) != stored and not _keeps(now, stored):
+                added.append((name, now, stored))
+        elif not _keeps(was, joined):
             raise DeclaredAppendError(
-                f"column '{name}' is read as {now}, as declared, but the file holds it as {was} "
-                "from an earlier run: appending would change the earlier rows. Nothing was "
-                "written and the position did not move. Move the file aside and load it again, "
-                f"or declare the column as {was}."
+                f"column '{declared[name.lower()]}' is read as {now}, as declared, but the file "
+                f"holds it as {was} from an earlier run: appending would change the earlier rows. "
+                "Nothing was written and the position did not move. Move the file aside and load "
+                f"it again, or declare the column as {was}."
             )
+    advice = (
+        "Declare the column as decimal(38,9) or as string, move the file aside and load it again."
+    )
+    changed = [
+        f"column '{name}' of the file is {was}, and with the new rows it is {stored}, which changes "
+        f"{count} of its earlier values."
+        for name, was, stored, count in _changed_values(con, old_sql, others)
+    ]
+    changed += [
+        f"column '{name}' of the new rows is {now}, and in the file it is {stored}, which changes "
+        f"{count} of its new values."
+        for name, now, stored, count in _changed_values(con, new_sql, added, new=True)
+    ]
+    for what in changed:
+        if stops:
+            raise DeclaredAppendError(
+                f"{what} Nothing was written and the position did not move. {advice}"
+            )
+        LOG.warning(
+            "duckdb.append.changes_values %s From FLUID 0.8 on such a run stops. %s", what, advice
+        )
+
+
+def _in_parquet(said: str) -> str:
+    """The type that a Parquet file has for ``said``: none for a HUGEINT, for which DuckDB writes a
+    DOUBLE."""
+    return re.sub(r"\bU?HUGEINT\b", "DOUBLE", said)
+
+
+#: What has no quotes as JSON, and what is JSON already.
+_WITHOUT_QUOTES = re.compile(
+    r"(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|BIGNUM|DECIMAL\(.*|DOUBLE|FLOAT|BOOLEAN|JSON|\"NULL\")\Z"
+)
+
+
+def _compared_as(was: Tree, stored: Tree) -> Tree:
+    """The type in which a value of the type ``was`` is compared with what it is as ``stored``: its
+    own, with text for a date or a time that gets quotes, as it does where ``stored`` has ``JSON``
+    for it. A field that only ``stored`` has is no change."""
+    if isinstance(was, str):
+        return "VARCHAR" if stored == "JSON" and not _WITHOUT_QUOTES.match(was) else was
+    if isinstance(stored, str) or was[0] != stored[0]:
+        return was
+    there = dict(parts_of(stored))
+    kept = {name: _compared_as(part, there.get(name, part)) for name, part in parts_of(was)}
+    return ("STRUCT", kept) if was[0] == "STRUCT" else (was[0], *kept.values())
+
+
+def _same_value(column: str, was: str, stored: str, new: bool) -> str:
+    """Whether ``column``, of the type ``was``, holds the same value as ``stored``. In a column that
+    the file has as ``JSON`` already, a ``new`` text or time has quotes as every other one."""
+    then = f"TRY_CAST({column} AS {stored})"
+    if new and stored == "JSON":
+        as_json = f"CASE WHEN {column} IS NOT NULL THEN CAST(to_json({column}) AS VARCHAR) END"
+        return f"CAST({then} AS VARCHAR) IS NOT DISTINCT FROM {as_json}"
+    tree = tree_of(was)
+    compared = text_of(tree if new else _compared_as(tree, tree_of(stored)), "VARCHAR")
+    return f"TRY_CAST({then} AS {compared}) IS NOT DISTINCT FROM TRY_CAST({column} AS {compared})"
+
+
+def _changed_values(
+    con: Any, select_sql: str, columns: Sequence[Tuple[str, str, str]], new: bool = False
+) -> List[Tuple[str, str, str, int]]:
+    """The ``columns``, ``(name, type, type it gets)``, of which a value of ``select_sql`` is
+    another one in the type that it gets, with the number of them. A date is the same as a
+    timestamp, and a text in quotes is another: as ``JSON`` is how DuckDB has a time beside a
+    number."""
+    if not columns:
+        return []
+    asked = ", ".join(
+        f"count_if(NOT ({_same_value(quote_identifier_for('duckdb', name), was, stored, new)}))"
+        for name, was, stored in columns
+    )
+    (counts,) = con.execute(f"SELECT {asked} FROM ({select_sql})").fetchall()  # nosec B608
+    return [(*column, count) for column, count in zip(columns, counts, strict=True) if count]
 
 
 # ── What is said ─────────────────────────────────────────────────────────

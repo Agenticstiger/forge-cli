@@ -57,7 +57,7 @@ from typing import (
 )
 
 from fluid_build._errors import FluidUserError, doc_url
-from fluid_build._schema_versions import at_least
+from fluid_build._schema_versions import at_least, from_08_on
 from fluid_build.api.runner import (
     RunContext,
     RunnerCapability,
@@ -1227,11 +1227,12 @@ def _union_select(
     new_relation: str,
     json_columns: Optional[Dict[str, str]] = None,
     declared_columns: Sequence[str] = (),
+    stops: bool = True,
 ) -> str:
     """The SELECT of ``out_path``'s rows plus those of ``new_relation``. Every typed
     refusal a rewrite can raise (undeclared json columns, a parquet column of
-    ``declared_columns`` that an earlier run wrote with another type) is raised here, before
-    anything is written."""
+    ``declared_columns`` that an earlier run wrote with another type, and with ``stops`` any
+    earlier value that the new rows would change) is raised here, before anything is written."""
     fmt = (fmt or "parquet").lower()
     path = quote_ansi_string_literal(out_path)
     if fmt == "csv":
@@ -1285,7 +1286,7 @@ def _union_select(
     else:
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
-        _declared_types.refuse_changing_append(con, old, new, declared_columns)
+        _declared_types.refuse_changing_append(con, old, new, declared_columns, stops)
     return f"{old} UNION ALL BY NAME {new}"
 
 
@@ -1359,6 +1360,7 @@ def _union_rewrite(
     json_columns: Optional[Dict[str, str]] = None,
     run_id: Optional[str] = None,
     lock_dir: Optional[str] = None,
+    stops: bool = True,
 ) -> None:
     """Rewrite ``out_path`` as its rows plus those of ``new_relation`` (a table or view).
 
@@ -1366,7 +1368,7 @@ def _union_rewrite(
     :func:`_commit_select`, with the target locked from the first read of the old file
     to the rename: concurrent rewrites of one file run one at a time and lose no row."""
     with _target_lock(out_path, lock_dir):
-        union = _union_select(con, out_path, fmt, new_relation, json_columns)
+        union = _union_select(con, out_path, fmt, new_relation, json_columns, stops=stops)
         _commit_select(con, out_path, fmt, union, run_id)
 
 
@@ -1470,6 +1472,7 @@ def _append_to_file(
     lock_dir: Optional[str] = None,
     before_publish: Optional[Callable[[], None]] = None,
     declared_columns: Sequence[str] = (),
+    stops: bool = True,
 ) -> Tuple[int]:
     """Append the rows of ``landed_sel`` to the existing file; returns ``(rows appended,)``.
 
@@ -1486,7 +1489,7 @@ def _append_to_file(
     split's counts and, when rows went to the side file, the newest cursor value landed.
     ``before_publish`` is called once this run's rows have been read from the source and before
     either file is written: what it raises leaves both as they were.
-    ``declared_columns`` are those of :func:`_union_select`.
+    ``declared_columns`` and ``stops`` are those of :func:`_union_select`.
     """
     con.execute(f"CREATE OR REPLACE TEMP TABLE __fl_append_new AS {landed_sel}")
     try:
@@ -1510,6 +1513,7 @@ def _append_to_file(
                             "__fl_append_late",
                             json_columns,
                             declared_columns,
+                            stops,
                         )
                     side = late_path
                     main_rows = "__fl_append_ontime"
@@ -1521,14 +1525,14 @@ def _append_to_file(
                         )
                         info["cursor_max"] = top[0] if top else None
             main_select = _union_select(
-                con, out_path, fmt, main_rows, json_columns, declared_columns
+                con, out_path, fmt, main_rows, json_columns, declared_columns, stops
             )
             if before_publish is not None:
                 before_publish()
             if side is not None:
                 with _target_lock(side, lock_dir):
                     select = (
-                        _union_select(con, side, fmt, "__fl_append_late", json_columns)
+                        _union_select(con, side, fmt, "__fl_append_late", json_columns, stops=stops)
                         if Path(side).is_file()
                         else "SELECT * FROM __fl_append_late"
                     )
@@ -2346,6 +2350,7 @@ def _enforce_late_arrival_split(
                         _json_append_columns(ctx) if fmt in ("json", "ndjson") else None,
                         ctx.run_id,
                         lock_dir,
+                        stops=_declared_types.stops_at_a_changed_value(ctx),
                     )
                 elif fmt in _SINK_READERS and not _is_remote_uri(str(late_path_obj)):
                     # Temp file, fsync, rename: a crash never leaves a partial side file.
@@ -3429,6 +3434,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         lock_dir=_lock_dir_for(ctx),
                         before_publish=found.look,
                         declared_columns=_declared_types.newly_declared(ctx, stream),
+                        stops=_declared_types.stops_at_a_changed_value(ctx),
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
