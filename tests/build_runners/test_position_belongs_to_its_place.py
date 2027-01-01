@@ -27,11 +27,12 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build.api.state import Cursor  # noqa: E402
-from fluid_build.build_runners import _bigquery_load  # noqa: E402
+from fluid_build.build_runners import _bigquery_load, _state  # noqa: E402
 from fluid_build.build_runners._acquisition_destination import landings  # noqa: E402
 from fluid_build.build_runners._position import (  # noqa: E402
     Known,
     Place,
+    UnreadablePosition,
     place_of,
     positions_for,
     settle,
@@ -575,6 +576,9 @@ class TestBefore08:
     def test_a_number_for_each_run_is_told_until_that_is_plain(self, library, monkeypatch):
         said = []
         for run in range(1, 6):
+            # Each run finds a new row: one that finds none says nothing of its place, and which
+            # runs did is a matter of the second they start in.
+            library.source(run)
             monkeypatch.setenv("RUN", str(run))
             said.append(library.run("out/run-{{ env.RUN }}/loans.parquet", version=OLD))
         assert said == ["", "other_place!", "other_place!", "", ""]
@@ -936,10 +940,10 @@ class TestAnObjectInABucket:
 class TestASingerTarget:
     """Nobody looks into the target of a Meltano build, and its record does not name the place."""
 
-    def _settled(self, folder: Path, schema: str, env: Optional[str]) -> Any:
+    def _settled(self, folder: Path, schema: str, env: Optional[str], version: str = NEW) -> Any:
         binding = {"platform": "snowflake", "location": {"database": "RAW", "schema": schema}}
         store = FileStateStore(folder / ".fluid")
-        versioned = {"fluidVersion": NEW}
+        versioned = {"fluidVersion": version}
         ctx = SimpleNamespace(
             state_store=store, product_id=PRODUCT, build_id=BUILD, contract=versioned, run_id="1"
         )
@@ -975,6 +979,44 @@ class TestASingerTarget:
         file.unlink()
         store, proven = self._settled(tmp_path, "PROD", "prod")
         assert proven and self._goes_on_from(store) is None
+
+    def test_a_place_is_found_among_more_than_are_listed(self, tmp_path, monkeypatch):
+        """With a place for each run a build gets there. Passed over, the position of a place
+        counted as one that was taken away by hand, and the whole source was read again."""
+        schemas = [f"RUN{number}" for number in range(6)]
+        for schema in schemas:
+            store, _ = self._settled(tmp_path, schema, None)
+            self._landed(store, schema)
+        monkeypatch.setattr(_state, "MAX_PLACES", 1)
+        for schema in schemas:
+            store, proven = self._settled(tmp_path, schema, None)
+            assert proven and self._goes_on_from(store) == schema
+
+    @pytest.mark.parametrize("text", ["", "{", "[]", '{"stream": "_singer"}'])
+    def test_a_damaged_position_stops_the_run_and_is_named(self, tmp_path, caplog, text):
+        """Read as a missing one, the whole source would be in the target twice."""
+        for schema in ("DEV", "PROD"):
+            store, _ = self._settled(tmp_path, schema, schema.lower())
+            self._landed(store, schema)
+        (file,) = (tmp_path / ".fluid").rglob("places/*/cursors/_singer.json")
+        file.write_text(text, encoding="utf-8")
+        with pytest.raises(UnreadablePosition) as stopped:
+            self._settled(tmp_path, "PROD", "prod")
+        named = f".fluid/{file.relative_to(tmp_path / '.fluid').as_posix()}"
+        said = str(stopped.value)
+        assert named in said and "nothing was loaded" in said.lower() and "raw" in said.lower()
+        # The other place has its own, and goes on.
+        store, proven = self._settled(tmp_path, "DEV", "dev")
+        assert proven and self._goes_on_from(store) == "DEV"
+        # The one of the build itself, which every release before 0.60.0 kept.
+        (own,) = (tmp_path / ".fluid").glob("runs/*/*/cursors/_singer.json")
+        own.write_text(text, encoding="utf-8")
+        with pytest.raises(UnreadablePosition):
+            self._settled(tmp_path, "DEV", "dev")
+        caplog.clear()
+        store, _ = self._settled(tmp_path, "DEV", "dev", version="0.7.7")
+        assert self._goes_on_from(store) is None
+        assert "position.unreadable" in caplog.text and "_singer.json" in caplog.text
 
 
 class TestManyHistories:

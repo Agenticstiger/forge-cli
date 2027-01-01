@@ -11,6 +11,11 @@
   - **Before 0.8** the run loads what it did before, and a warning says it first. A warning also comes
     when a full refresh has written the place after the position was reached.
 
+- **A damaged position file stops a Meltano build instead of loading everything again.** It counted as
+  one that was taken away, and the target got the whole source a second time. From FLUID 0.8 on the
+  run stops before it loads and names the file; before 0.8 a warning names it. A DuckDB build goes on
+  after the greatest value in the place, as it does without a position.
+
 ### Upgrade notes
 
 - In a contract of the FLUID 0.8.0 preview, several rows can share the greatest value, and some of

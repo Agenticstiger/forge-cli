@@ -80,6 +80,10 @@ class Place:
     adds: bool = True
 
 
+class UnreadablePosition(RuntimeError):
+    """The file of a position is damaged, and nobody can look which rows are in the place."""
+
+
 class Known(Enum):
     """What a run knows of its place: whether it holds only what the position has reached."""
 
@@ -98,7 +102,8 @@ class Known(Enum):
 
 def settle(ctx: Any, stream: str, place: Place) -> Known:
     """Choose the position that ``stream`` goes on from, and where this run keeps it. What an
-    operator has to know, that rows may be left out or that the whole source is read, is logged."""
+    operator has to know, that rows may be left out or that the whole source is read, is logged.
+    Raises :class:`UnreadablePosition`."""
     if not isinstance(ctx.state_store, FileStateStore):
         return Known.ALL
     choice = _Choice(ctx, stream, place)
@@ -106,6 +111,7 @@ def settle(ctx: Any, stream: str, place: Place) -> Known:
     if here:
         newest = _newest(here)
         return choice.go_on_from(newest, str(newest.place))
+    choice.see_to_an_unreadable_one()
     return choice.by_place() if choice.from_08 else choice.one_for_every_place()
 
 
@@ -117,11 +123,32 @@ class _Choice:
         self.product, self.build, self.stream = ctx.product_id, ctx.build_id, stream
         self.place, self.environment, self.run = place, _ENVIRONMENT.get(), str(ctx.run_id)
         self.from_08 = from_08_on(ctx.contract.get("fluidVersion"))
-        # A Meltano build into a local file leaves an empty position: nothing to go on from.
-        everything = self.store.positions(self.product, self.build, stream)
-        self.kept = [p for p in everything if p.cursor.value not in (None, "", {})]
         key = json.dumps([stream, undated(place.name)])
         self.folder = hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        # A Meltano build into a local file leaves an empty position: nothing to go on from.
+        everything = self.store.positions(self.product, self.build, stream, self.folder)
+        self.kept = [p for p in everything if p.cursor.value not in (None, "", {})]
+
+    def see_to_an_unreadable_one(self) -> None:
+        """A file that is there and holds no position is not one that was taken away by hand. Read
+        as if it were, the run would load the whole source again. Where a look at the place shows
+        how far its rows go, the run does not need the file."""
+        folders = [self.folder, ""] if self.from_08 else [""]
+        ask = (self.product, self.build, self.stream)
+        folder = next((f for f in folders if self.store.is_unreadable(*ask, f)), None)
+        if folder is None or (self.from_08 and self.place.holds is not None):
+            return
+        what = (
+            f"the position of stream {self.stream} cannot be read: the file "
+            f"{self.store.position_file(*ask, folder)} beside the contract is damaged or too long"
+        )
+        if self.from_08:
+            raise UnreadablePosition(
+                f"{what}. Nothing was loaded, because the whole source would be added to the rows "
+                f"in {excerpt(self.place.name)} again. Put back a copy of the file. Without one, "
+                f"{self._how_to_start_anew(folder)}"
+            )
+        LOG.warning("acquisition.position.unreadable stream=%s: %s.", self.stream, what)
 
     # ── the two rules, when no position names this place ────────────────
     def by_place(self) -> Known:

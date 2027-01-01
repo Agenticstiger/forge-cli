@@ -185,35 +185,51 @@ class FileStateStore(StateStore):
         if keeping and keeping.anew:
             return keeping.instead
         d = _read_json(self._cursor_path(product_id, build_id, stream))
-        if d is None:
-            return keeping.instead if keeping else None
-        return Cursor(stream=d["stream"], value=d["value"], updated_at=d["updated_at"])
+        with contextlib.suppress(KeyError, TypeError):  # no position, as a damaged file is none
+            return Cursor(stream=d["stream"], value=d["value"], updated_at=d["updated_at"])
+        return keeping.instead if keeping else None
 
-    def positions(self, product_id: str, build_id: str, stream: str) -> List[KeptPosition]:
-        """Every position kept for ``stream``: the build's own first, then the one of each other
-        place. A file that holds no position is passed over, and so is a link that leads out of
-        the store (``_confine`` raises a ``ValueError``)."""
-        folders = [""]
+    def positions(
+        self, product_id: str, build_id: str, stream: str, own: str = ""
+    ) -> List[KeptPosition]:
+        """Every position kept for ``stream``: the build's own first, then the one in the folder
+        ``own``, then the one of each other place, up to :data:`MAX_PLACES`. A file that holds no
+        position is passed over, and so is a link that leads out of the store (``_confine`` raises
+        a ``ValueError``)."""
+        # Its own is asked for by name: with a place for each run it can be past the last one.
+        folders = dict.fromkeys(["", own])
         with contextlib.suppress(OSError):
             places = self._build_dir(product_id, build_id) / PLACES_FOLDER
-            folders += sorted(entry.name for entry in places.iterdir())[:MAX_PLACES]
-        found = []
-        for folder in folders:
-            with contextlib.suppress(KeyError, ValueError, OSError):
-                path = self._cursor_path(product_id, build_id, stream, folder)
-                d = _read_json(path) if path.stat().st_size <= MAX_RECORD_BYTES else None
-                if isinstance(d, dict):
-                    place, environment = d.get("place"), d.get("environment")
-                    found.append(
-                        KeptPosition(
-                            folder,
-                            place if isinstance(place, str) else None,
-                            environment if isinstance(environment, str) else None,
-                            str(d.get("run") or ""),
-                            Cursor(str(d["stream"]), d["value"], str(d["updated_at"])),
-                        )
-                    )
-        return found
+            others = sorted(entry.name for entry in places.iterdir())[:MAX_PLACES]
+            folders.update(dict.fromkeys(others))
+        kept = (self._kept_in(product_id, build_id, stream, folder) for folder in folders)
+        return [position for position in kept if position is not None]
+
+    def _kept_in(
+        self, product_id: str, build_id: str, stream: str, folder: str
+    ) -> Optional[KeptPosition]:
+        with contextlib.suppress(KeyError, ValueError, OSError):
+            path = self._cursor_path(product_id, build_id, stream, folder)
+            d = _read_json(path) if path.stat().st_size <= MAX_RECORD_BYTES else None
+            if isinstance(d, dict):
+                place, environment = d.get("place"), d.get("environment")
+                return KeptPosition(
+                    folder,
+                    place if isinstance(place, str) else None,
+                    environment if isinstance(environment, str) else None,
+                    str(d.get("run") or ""),
+                    Cursor(str(d["stream"]), d["value"], str(d["updated_at"])),
+                )
+        return None
+
+    def is_unreadable(self, product_id: str, build_id: str, stream: str, folder: str) -> bool:
+        """Whether the file of a position is there and no position can be read from it: it is
+        damaged, or longer than :data:`MAX_RECORD_BYTES`."""
+        try:
+            there = self._cursor_path(product_id, build_id, stream, folder).exists()
+        except (ValueError, OSError):  # a link that leads out of the store is no file of it
+            return False
+        return there and self._kept_in(product_id, build_id, stream, folder) is None
 
     def has_place(self, product_id: str, build_id: str, folder: str) -> bool:
         """Whether ``folder`` is there among the places of a build, with or without a position."""
