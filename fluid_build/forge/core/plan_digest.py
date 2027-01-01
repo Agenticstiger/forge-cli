@@ -302,7 +302,8 @@ def _text_as_written(plan: Mapping[str, Any]) -> Tuple[Optional[str], str]:
 
 
 def compute_contract_digest(contract: Mapping[str, Any]) -> str:
-    """SHA-256 over a *parsed* contract, canonicalised so it is byte-stable.
+    """SHA-256 over a *parsed* contract, canonicalised so it is byte-stable. The form for the
+    engines of a contract (:mod:`fluid_build._forge_extensions`) has the digest of the written one.
 
     This is the cross-mesh federation primitive (see
     ``forge/federation.py``): an upstream repo's ``contract.fluid.yaml``
@@ -347,7 +348,9 @@ def compute_contract_digest(contract: Mapping[str, Any]) -> str:
             f"— hashing raw text is formatting-sensitive and not comparable "
             f"across peers."
         )
-    text = _canonical_json(dict(contract), nfc=False)
+    from fluid_build._forge_extensions import as_written
+
+    text = _canonical_json(dict(as_written(contract)), nfc=False)
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

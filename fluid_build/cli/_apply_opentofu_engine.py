@@ -3963,6 +3963,9 @@ def _load_contract(
                 "opentofu_engine_no_contract",
                 {"error": f"{src}: plan has no embedded contract"},
             )
+        from fluid_build._contract_loader import contract_for_engines
+
+        contract = contract_for_engines(contract)
     else:
         contract = load_contract_with_overlay(src, getattr(args, "env", None), logger)
     return resolve_env_templates_in_contract(contract)

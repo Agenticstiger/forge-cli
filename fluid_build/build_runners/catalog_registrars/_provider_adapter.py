@@ -58,7 +58,9 @@ class ProviderBackedRegistrar(CatalogRegistrar):
             try:
                 import yaml as _yaml
 
-                asset.contract_yaml = _yaml.safe_dump(contract, sort_keys=False)
+                from fluid_build._forge_extensions import as_written
+
+                asset.contract_yaml = _yaml.safe_dump(as_written(contract), sort_keys=False)
             except Exception:  # noqa: BLE001 — best-effort serialisation
                 LOG.debug("contract_yaml round-trip failed for %s", product_id, exc_info=True)
             publish_result = run_blocking(provider.publish(asset))

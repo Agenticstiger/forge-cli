@@ -528,7 +528,7 @@ def _load_contract(contract_path: Path) -> Dict[str, Any]:
     :class:`FanoutError` naming the line. A contract this Forge does not know is
     refused as every command that acts refuses it.
     """
-    from fluid_build._contract_loader import refuse_unknown_contract
+    from fluid_build._contract_loader import contract_for_engines
     from fluid_build.loader import compose_contract
 
     try:
@@ -550,8 +550,7 @@ def _load_contract(contract_path: Path) -> Dict[str, Any]:
         raise FanoutError(
             f"contract at {contract_path} did not parse as a mapping: it is empty", key=None
         )
-    refuse_unknown_contract(document)
-    return document
+    return contract_for_engines(document)
 
 
 def _emit_opds(

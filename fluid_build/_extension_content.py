@@ -9,6 +9,9 @@ written by and for a tool this data-product-forge may not know, so an export, a 
 the page of a plan, the record beside a table and what the MCP gateway hands a model leave it
 out. What carries the contract as written keeps it: the plan, the bundle and what ``fluid
 publish`` sends to the Command Center. A contract before 0.8.0 is never changed.
+
+What an extension of Forge holds stands at its old place too in the form for the engines
+(:mod:`fluid_build._forge_extensions`), so everything here starts from the written form.
 """
 
 from __future__ import annotations
@@ -31,7 +34,14 @@ def without_extensions(contract: Any) -> Tuple[Any, List[Tuple[str, str]]]:
     if not reads_open_names(contract):
         return contract, []
     left: List[Tuple[str, str]] = []
-    return _root(contract, "the contract", left), left
+    return _root(_written(contract), "the contract", left), left
+
+
+def _written(value: Any) -> Any:
+    """``value`` without the parts that the form for the engines holds at their old places."""
+    from fluid_build._forge_extensions import as_written  # not on the path of ``fluid --help``
+
+    return as_written(value)
 
 
 @lru_cache(maxsize=64)
@@ -63,7 +73,7 @@ def expose_without_extensions(contract: Any, expose: Any) -> Any:
     and its columns'. ``expose`` itself when there is nothing to leave out."""
     if not reads_open_names(contract):
         return expose
-    return _expose(expose, "the expose", [])
+    return _expose(_written(expose), "the expose", [])
 
 
 def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:
@@ -82,7 +92,7 @@ def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:
             }
         return [without(item) for item in value] if isinstance(value, list) else value
 
-    return without(actions)
+    return without(_written(actions))
 
 
 def _node(node: Any, place: str, left: List[Tuple[str, str]], **below: _Change) -> Any:

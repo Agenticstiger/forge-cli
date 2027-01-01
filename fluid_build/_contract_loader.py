@@ -44,7 +44,7 @@ import os
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, cast
 
 #: The bundle the running ``fluid apply plan.json --bundle B`` verified its plan
 #: against (the plan's bundle and packet digests matched it), or ``None``. A plan
@@ -413,6 +413,47 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
     warn_of_unreferenced_secrets(contract)
 
 
+def contract_for_engines(contract: Any, *, names: bool = True) -> Dict[str, Any]:
+    """A contract as it is stored (a file, a bundle, a plan or a release), checked, in the form
+    for the engines: each part that an extension of Forge holds stands at its place of 0.7.7
+    too. For a caller that takes a contract past :func:`load_contract_with_overlay` and acts on
+    it.
+
+    Raises:
+        CLIError: as :func:`refuse_unknown_contract`, or ``contract_extension_not_read``.
+    """
+    from fluid_build import _forge_extensions
+
+    try:
+        refuse_unknown_contract(contract, names=names)
+        _forge_extensions.refuse_mark(contract)  # a stored contract is a written one
+    except _forge_extensions.ExtensionNotRead as exc:
+        raise _extension_refusal(exc) from None
+    return read_extensions(contract)
+
+
+def read_extensions(contract: Any) -> Dict[str, Any]:
+    """The form for the engines of a contract that is checked already, or that has this form:
+    :func:`_forge_extensions.for_engines`, with its refusal as the commands say it. What is no
+    contract comes back as it is."""
+    from fluid_build import _forge_extensions
+
+    try:
+        return cast(Dict[str, Any], _forge_extensions.for_engines(contract))
+    except _forge_extensions.ExtensionNotRead as exc:
+        raise _extension_refusal(exc) from None
+
+
+def _extension_refusal(exc: Any) -> _UnknownContract:
+    """The refusal of a contract whose extension of Forge cannot be read, from
+    ``_forge_extensions.ExtensionNotRead``."""
+    return _UnknownContract(
+        1,
+        "contract_extension_not_read",
+        {"message": f"{exc} Nothing was built.", "pointer": exc.pointer},
+    )
+
+
 def read_upstream_contract(path: str, env: Optional[str], logger: logging.Logger) -> Dict[str, Any]:
     """Another product's contract, read for what a build here takes from one of its exposes.
 
@@ -450,10 +491,11 @@ def load_contract_with_overlay(
     """The contract at ``path`` (a file or a bundle), with its ``env`` overlay.
 
     A contract this Forge does not know is refused (:func:`refuse_unknown_contract`), so a new
-    command is covered without asking. A command that only reads and reports passes
-    ``acts=False``; one that builds, publishes, serves, gives access, deletes or gives a
-    verdict does not. ``names=False`` lets a contract through that names something unknown, for
-    a command that writes a document about it for somebody else (and leaves the content of its
+    command is covered without asking, and what comes back is the form for the engines
+    (:func:`contract_for_engines`). A command that only reads and reports passes
+    ``acts=False`` and gets the contract as written; one that builds, publishes, serves, gives
+    access, deletes or gives a verdict does not. ``names=False`` lets a contract through that
+    names something unknown, for a command that writes a document about it for somebody else (and leaves the content of its
     extensions out, ``_extension_content.py``).
     """
     # Bundle (.tgz / .tar.gz) input — extract the resolved contract from
@@ -472,9 +514,7 @@ def load_contract_with_overlay(
     # contract while the operator believed they were planning AWS.
     if _is_bundle_path(path):
         bundled = _load_bundle(path, env, logger)[0]
-        if acts:
-            refuse_unknown_contract(bundled, names=names)
-        return bundled
+        return contract_for_engines(bundled, names=names) if acts else bundled
 
     try:
         loader = _imp("fluid_build.loader")
@@ -507,7 +547,7 @@ def load_contract_with_overlay(
     contract = _normalize_singular_build_key(contract)
     contract = _normalize_map_keys(contract)
     if acts:
-        refuse_unknown_contract(contract, names=names)
+        contract = contract_for_engines(contract, names=names)
     return contract
 
 

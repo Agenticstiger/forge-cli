@@ -59,8 +59,8 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 from fluid_build._contract_loader import (
     CLIError,
     check_bundle_env,
+    contract_for_engines,
     note_applied_release,
-    refuse_unknown_contract,
 )
 from fluid_build.cli import _apply_release_archive as arc
 from fluid_build.cli import _apply_release_tree as tree
@@ -129,7 +129,7 @@ def prepare(args: Any, logger: logging.Logger) -> Optional[tree.Placed]:
     contract = plan.get("contract")
     if not isinstance(contract, dict) or not contract:
         raise _plan_unsupported(release, "its plan.json embeds no contract")
-    refuse_unknown_contract(contract)
+    contract = contract_for_engines(contract)
     _check_kinds(contract, packed=None)
     _check_plan_mode(plan, mode)
 

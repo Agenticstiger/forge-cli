@@ -28,6 +28,7 @@ from fluid_build._console import error as console_error
 from fluid_build._contract_loader import (
     CLIError,
     applied_input_folder,
+    contract_for_engines,
     load_contract_with_overlay,
 )
 from fluid_build._errors import doc_url, spell
@@ -1948,6 +1949,7 @@ def run_builds_from_args(
                     ),
                 },
             )
+        contract = contract_as_written = contract_for_engines(contract)
         # Re-anchor ``contract_path`` at the original source file so build
         # runners can resolve contract-relative paths (e.g.
         # ``repository: ../../reference-assets/dbt_dv2_subscriber360``).
