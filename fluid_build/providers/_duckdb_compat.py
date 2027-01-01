@@ -233,6 +233,15 @@ def json_read(
     return select_sql
 
 
+def json_view(con: Any, select_sql: str) -> str:
+    """:func:`json_read` for a view, and ``select_sql`` itself where the look at every record fails:
+    a query that reads the file up to a broken line goes on, and one that reads on reports it."""
+    try:
+        return json_read(con, select_sql)
+    except Exception:  # noqa: BLE001 - the query over the view reports it
+        return select_sql
+
+
 def _warn_sample_only(late: Sequence[str], why: str) -> None:
     LOG.warning(
         "duckdb.json.sample_only late_fields=%d%s. %s. It reads the columns and the types that the "
@@ -546,6 +555,7 @@ __all__ = [
     "first_row",
     "has_no_value",
     "json_read",
+    "json_view",
     "one_row",
     "query_relation",
     "reads_every_record",

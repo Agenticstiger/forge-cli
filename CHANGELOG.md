@@ -146,8 +146,10 @@ request, until the release pull request folds them into this file.
   first 20,480 records. Look for a column that is empty, or has the type `"NULL"`, and load the file
   once more. Where several files were loaded, look also for a field that only later files have.
 - **With several JSON files, a field that first comes in a later file is a new column in a full
-  refresh now.** So `schemaPolicy: strict` and `discover_and_freeze` stop for it. The field was lost
-  without a word.
+  refresh now.** So `schemaPolicy: strict` and `discover_and_freeze` stop for it, and every policy
+  stops for a late value that does not fit its declared type. The field was lost without a word. A
+  new key inside of an object changes the text of that column in every row, and its hash where the
+  whole object is masked.
 - A JSON source takes longer to load where its columns are read as declared, or where it has several
   files: DuckDB then reads the files more than once. 363 MB in 200 files took 12 to 16 seconds where
   0.58.0 took 2.
@@ -234,6 +236,12 @@ request, until the release pull request folds them into this file.
   declares whole numbers.
 - **An `incremental_append` to a JSON file rounds the fractions that earlier rows hold** in a column
   declared as a whole number: the next run writes `3.7` back as `4.0`. Earlier versions do this too.
+- **An `incremental_append` to a Parquet file can change rows of an earlier run without a word.** The
+  file is written anew, and the wider type of a column counts for the rows that are there too. When
+  the first records of the new files hold another kind of value, such as a fraction in a column of
+  whole numbers, whole numbers above 2^53 change, and a text, a date or a time gets quotes. Earlier
+  versions do this too. Declare the column in a contract for the FLUID 0.8.0 preview, and such a run
+  stops. In other contracts, declare an id as `string`.
 - **An incremental load leaves out what comes late in its JSON files** with DuckDB 2.0: the later
   values of a field that is null in the first 20,480 records or 32 files, and a field that first
   comes after them. Taking them would change the types of the rows that an earlier run landed.

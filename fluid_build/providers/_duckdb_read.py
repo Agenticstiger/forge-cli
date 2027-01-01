@@ -20,7 +20,7 @@ import json
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Optional, Sequence, Union
 
-from ._duckdb_compat import json_read
+from ._duckdb_compat import json_view
 from ._sql_safety import quote_ansi_string_literal, validate_ident
 
 _CSV_SUFFIXES = {".csv", ".tsv"}
@@ -95,7 +95,7 @@ def build_register_view_sql(
     if fmt in _JSON_FORMATS or suffix in _JSON_SUFFIXES:
         select = f"SELECT * FROM read_json_auto({literal})"
         if con is not None:
-            select = json_read(con, select)
+            select = json_view(con, select)
         return f"CREATE OR REPLACE VIEW {ident} AS {select};"
 
     return f"CREATE OR REPLACE VIEW {ident} AS SELECT * FROM read_csv_auto({literal});"

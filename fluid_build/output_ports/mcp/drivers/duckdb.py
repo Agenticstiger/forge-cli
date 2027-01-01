@@ -34,7 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from fluid_build.providers._duckdb_compat import json_read
+from fluid_build.providers._duckdb_compat import json_view
 from fluid_build.providers._sql_safety import (
     quote_ansi_string_literal,
     validate_ident,
@@ -381,7 +381,7 @@ class DuckDBDriver(EngineDriver):
                 )
             select = f"SELECT * FROM {read_fn}({quote_ansi_string_literal(self._path.as_posix())})"
             if read_fn == "read_json_auto":
-                select = json_read(connection, select)
+                select = json_view(connection, select)
             connection.execute(f"CREATE OR REPLACE VIEW {self._table} AS {select}")
         # Future: handle ``attach`` paths once the schema for them
         # solidifies; today they are accepted but ignored to keep the
