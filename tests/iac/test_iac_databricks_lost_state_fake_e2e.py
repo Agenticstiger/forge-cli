@@ -9,17 +9,16 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
 
 from fluid_build.iac import runner
 
-from ._databricks_cli import (  # noqa: F401 (plugin_cache is a fixture)
+from ._databricks_cli import (
     apply_contract,
     isolate_workspace,
     make_contract,
-    plugin_cache,
     run_fluid,
     write_contract,
 )
@@ -45,13 +44,15 @@ def fake() -> Iterator[FakeDatabricks]:
 
 
 @pytest.fixture
-def workspace(monkeypatch, tmp_path: Path, fake: FakeDatabricks, plugin_cache: str) -> Path:
+def workspace(
+    monkeypatch, tmp_path: Path, fake: FakeDatabricks, tofu_plugin_cache: Optional[Path]
+) -> Path:
     isolate_workspace(
         monkeypatch,
         tmp_path,
         host=fake.endpoint,
         warehouse_id=fake.warehouse_id,
-        plugin_cache=plugin_cache,
+        plugin_cache=str(tofu_plugin_cache or tmp_path / "tofu-cache"),
     )
     (tmp_path / "dbt" / "models").mkdir(parents=True)
     (tmp_path / "dbt" / "dbt_project.yml").write_text("name: orders\nprofile: orders\n")
