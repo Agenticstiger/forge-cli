@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: RFC 6901: ``("exposes", 0, "contract")`` is ``/exposes/0/contract``; ``()`` is ``""``.
 #: The formatter ``contract_refs`` already uses (standard library only).
+from fluid_build.util.named_items import position_of as _index
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
 #: The keys of an ``issues[]`` entry, in the order they are written.
@@ -56,21 +57,6 @@ _SEGMENT = re.compile(r"\[(?P<selector>[^\]]+)\]|\.?(?P<key>[A-Za-z_][\w-]*)")
 _NAMED_ITEM = re.compile(
     r"\b(?P<collection>exposes?|builds?)\s*(?:\[(?P<bracket>[^\]\s]+)\]|['\"](?P<quoted>[^'\"]+)['\"])"
 )
-#: The keys a list item of a contract is named by, in the order they are tried.
-_ITEM_KEYS = ("exposeId", "id", "name", "productId", "ref")
-
-
-def _index(items: Sequence[Any], token: str) -> Optional[int]:
-    """The position in ``items`` that ``token`` selects: a position, or an item's name."""
-    token = token.strip().strip("'\"")
-    if token.isascii() and token.isdigit():
-        position = int(token)
-        return position if position < len(items) else None
-    for key in _ITEM_KEYS:
-        for position, item in enumerate(items):
-            if isinstance(item, Mapping) and str(item.get(key)) == token:
-                return position
-    return None
 
 
 def _resolve(document: Mapping[str, Any], path: str) -> List[Any]:

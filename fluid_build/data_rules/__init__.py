@@ -20,8 +20,6 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, List, Mapping
 
-from .. import _written_places
-from .._forge_extensions import for_engines, written_path
 from .._schema_versions import at_least
 from ._lint import Finding, lint
 
@@ -42,12 +40,16 @@ def lint_contract(contract: Mapping[str, Any]) -> List[Finding]:
     Raises:
         ExtensionNotRead: the extension holds something that cannot be read.
     """
+    from .._forge_extensions import for_engines, written_path
+
     if not rules_apply(contract):
         return []
     read = for_engines(contract)
     findings = lint(read)
     if read is contract:  # a command has read the extensions already
         return findings
+    from .. import _written_places
+
     return [
         replace(
             found,

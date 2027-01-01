@@ -208,7 +208,6 @@ def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) ->
         ExtensionNotRead: the extension holds something that cannot be read, so the list of
             rules would not be whole.
     """
-    from .. import _written_places
     from .._forge_extensions import for_engines, written_path
     from . import rules_apply
 
@@ -221,6 +220,8 @@ def compile_rules(contract: Mapping[str, Any], dialect: Optional[str] = None) ->
     rules = _Compiler(read, findings, routes, dialect).run()
     if read is contract:  # a command has read the extensions already
         return rules
+    from .. import _written_places
+
     return [
         replace(
             rule,

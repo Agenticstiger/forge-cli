@@ -394,7 +394,7 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
     **_register(
         NOT_A_CONTRACT,
         "the JSON Schema of an extension of Forge, a file of the package itself",
-        *_site("schema_manager.py", "_check_forge_extensions"),
+        *_site("schema_manager.py", "extension_errors"),
     ),
     **_register(
         NOT_A_CONTRACT,

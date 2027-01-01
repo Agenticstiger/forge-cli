@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, List, Mapping, Sequence, Tuple
 
-from fluid_build._validation_issues import _index
+from fluid_build.util.named_items import position_of
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
 _LISTS = ("errors", "warnings", "notes")
@@ -112,8 +112,8 @@ def _dotted(place: str, document: Any) -> str:
         selector, key = segment.groups()
         if key is not None and isinstance(node, Mapping) and key in node:
             step: Any = key
-        elif selector and isinstance(node, list) and _index(node, selector) is not None:
-            step = _index(node, selector)
+        elif selector and isinstance(node, list) and position_of(node, selector) is not None:
+            step = position_of(node, selector)
             chosen.append(selector)
         else:
             break
