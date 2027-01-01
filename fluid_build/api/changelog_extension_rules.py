@@ -18,6 +18,7 @@ from .._forge_extensions import (
     ExtensionNotRead,
     at_old_places_only,
     for_engines,
+    held_below,
     written_path,
 )
 from .._schema_versions import at_least
@@ -56,7 +57,7 @@ def name_written_places(report: ChangelogReport, baseline: Side, new: Side) -> N
     contract names it where both keep it there."""
     if baseline.engines is None and new.engines is None:
         return
-    places: Dict[str, str] = {}
+    places: Dict[str, str] = _build_places(baseline, new)
     for _id, index, old_expose, new_expose in iter_expose_pairs(baseline.compared, new.compared):
         if old_expose is None or new_expose is None:
             continue
@@ -70,6 +71,38 @@ def name_written_places(report: ChangelogReport, baseline: Side, new: Side) -> N
                 change.path = place + change.path[len(old) :]
                 if change.description.startswith(f"{field} of "):
                     change.description = moved + change.description[len(field) :]
+
+
+def _build_places(baseline: Side, new: Side) -> Dict[str, str]:
+    """``{the path a change has: the place in the extension}`` of each part of a build that the
+    streams or Spark extension holds. A change numbers a build as the new contract does."""
+    builds = {str(b.get("id")): (i, b) for i, b in enumerate(_builds(new.compared))}
+    found: Dict[str, str] = {}
+    for side_ in (new, baseline):
+        for build in _builds(side_.engines or {}):
+            index, there = builds.get(str(build.get("id")), (None, None))
+            if index is None:
+                continue
+            for old, written in held_below(build):
+                if side_ is baseline and new.engines is None and _stands(there, old):
+                    continue  # the new contract keeps it at its place of 0.7.7
+                found.setdefault(
+                    f"builds[{index}].{_dotted(old)}", f"builds[{index}].{_dotted(written)}"
+                )
+    return found
+
+
+def _builds(contract: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    builds = contract.get("builds")
+    return [b for b in builds if isinstance(b, Mapping)] if isinstance(builds, list) else []
+
+
+def _stands(node: Any, place: Tuple[Any, ...]) -> bool:
+    for step in place:
+        if not isinstance(node, Mapping) or step not in node:
+            return False
+        node = node[step]
+    return True
 
 
 def _position(side_: Side, expose: Any) -> int:

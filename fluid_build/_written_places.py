@@ -3,7 +3,7 @@
 
 """The findings of a check that read the form for the engines, with the places of the file.
 
-A check of the data rules reads a 0.8 contract with each part at its place of 0.7.7
+A check reads a 0.8 contract with each part at its place of 0.7.7
 (:func:`fluid_build._forge_extensions.for_engines`). Its author wrote the part in an extension, so
 each JSON Pointer and each written-out place of a finding goes through
 :func:`fluid_build._forge_extensions.written_path`. Standard library only, and light:
@@ -19,12 +19,30 @@ from fluid_build.util.named_items import position_of
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
 _LISTS = ("errors", "warnings", "notes")
-#: ``exposes[orders].contract.dq.rules[late]``, and ``/exposes/0/contract/dq/rules/1``.
-_DOTTED = re.compile(r"exposes\[[^\]\s]+\](?:\.[A-Za-z_][\w-]*|\[[^\]\s]*\])*")
-_POINTER = re.compile(r"/exposes/\d+(?:/[\w~.-]*[\w~-])*")
+#: ``exposes[orders].contract.dq.rules[late]``, ``builds[load].properties.stream``, and
+#: ``/exposes/0/contract/dq/rules/1``.
+_DOTTED = re.compile(r"(?:exposes|builds)\[[^\]\s]+\](?:\.[A-Za-z_][\w-]*|\[[^\]\s]*\])*")
+_POINTER = re.compile(r"/(?:exposes|builds)/\d+(?:/[\w~.-]*[\w~-])*")
 _SEGMENT = re.compile(r"\[([^\]]*)\]|\.?([A-Za-z_][\w-]*)")
-#: A hint at the old place that names no expose.
-_HINT = re.compile(r"(?<![\w.\]])contract\.invariants(?=\[)")
+#: A place of 0.7.7 that a message names without saying which expose or build: its extension,
+#: and its place in the extension.
+_BARE = {
+    "contract.invariants": ("DATA_RULES", "invariants"),
+    "binding.properties.registry": ("KAFKA", "registry"),
+    "binding.properties.topic": ("KAFKA", "topic"),
+    "properties.parameters.spark": ("SPARK", "parameters"),
+    "parameters.spark": ("SPARK", "parameters"),
+    "properties.parameters.flink.management": ("STREAMS", "flinkManagement"),
+    "parameters.flink.management": ("STREAMS", "flinkManagement"),
+    "properties.package": ("STREAMS", "package"),
+    "properties.stream": ("STREAMS", "stream"),
+    "properties.mapping": ("STREAMS", "mapping"),
+    "properties.sink.changes": ("STREAMS", "changes"),
+    "sink.changes": ("STREAMS", "changes"),
+}
+_HINT = re.compile(
+    rf"(?<![\w.\]/])(?:{'|'.join(map(re.escape, sorted(_BARE, key=len, reverse=True)))})(?![\w-])"
+)
 
 
 def place(holder: Any, *path: Any) -> str:
@@ -40,10 +58,10 @@ def place(holder: Any, *path: Any) -> str:
 
 def text(message: str, contract: Any) -> str:
     """``message`` with each place of ``contract``, which has the form for the engines, as its
-    author wrote it. ``message`` itself for a contract without the data rules of Forge."""
-    from fluid_build._forge_extensions import DATA_RULES, used
+    author wrote it. ``message`` itself for a contract without an extension of Forge."""
+    from fluid_build._forge_extensions import used
 
-    return _text(message, contract) if DATA_RULES in used(contract) else message
+    return _text(message, contract) if used(contract) else message
 
 
 def so_far(result: Any) -> Tuple[int, ...]:
@@ -53,10 +71,10 @@ def so_far(result: Any) -> Tuple[int, ...]:
 
 def as_the_author_wrote(result: Any, engines: Any, since: Sequence[int]) -> None:
     """Give each finding of ``result`` after ``since``, made on ``engines``, the places of the
-    written contract. Nothing changes for a contract without the data rules of Forge."""
-    from fluid_build._forge_extensions import DATA_RULES, used
+    written contract. Nothing changes for a contract without an extension of Forge."""
+    from fluid_build._forge_extensions import used
 
-    if DATA_RULES not in used(engines):
+    if not used(engines):
         return
     for name, start in zip(_LISTS, since, strict=True):
         messages: List[str] = getattr(result, name)
@@ -95,9 +113,15 @@ def _pointer(pointer: str, document: Any) -> str:
 def _text(message: str, document: Any) -> str:
     message = _DOTTED.sub(lambda found: _dotted(found.group(0), document), message)
     message = _POINTER.sub(lambda found: _pointer(found.group(0), document), message)
-    from fluid_build._forge_extensions import DATA_RULES
+    return _HINT.sub(lambda found: _bare(found.group(0)), message)
 
-    return _HINT.sub(f"extensions.{DATA_RULES}.invariants", message)
+
+def _bare(place: str) -> str:
+    """``place`` of :data:`_BARE` as the extension has it."""
+    from fluid_build import _forge_extensions
+
+    extension, member = _BARE[place]
+    return f"extensions.{getattr(_forge_extensions, extension)}.{member}"
 
 
 def _dotted(place: str, document: Any) -> str:
@@ -123,7 +147,7 @@ def _dotted(place: str, document: Any) -> str:
     written = written_path(document, tuple(path))
     if written == tuple(path):
         return place
-    # The first list is the exposes; the rest pair up from the end, where an entry of a list
+    # The first list is the exposes or builds; the rest pair up from the end, where an entry of a list
     # may have become a member named for it.
     numbers = sum(isinstance(step, int) for step in written)
     names = [*chosen[:1], *chosen[1:][len(chosen) - numbers :]]

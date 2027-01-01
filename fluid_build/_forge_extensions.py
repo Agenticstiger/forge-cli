@@ -882,6 +882,19 @@ def written_path(contract: Any, path: Steps) -> Steps:
     return path
 
 
+def held_below(node: Any) -> List[Tuple[Steps, Steps]]:
+    """``(where the engines read it, where its author wrote it)``, both below ``node``, of each
+    member that an extension of Forge put into ``node``, an object of the form for the engines."""
+    extensions = _get(node, ("extensions",))
+    found: List[Tuple[Steps, Steps]] = []
+    for name in extensions if isinstance(extensions, Mapping) else ():
+        read = _read_by(extensions, name)
+        for part in read.parts if read else ():
+            if isinstance(part, _Member) and part.new in read.content:
+                found.append((part.old, ("extensions", name, part.new)))
+    return found
+
+
 def at_old_places_only(contract: Any) -> Any:
     """``contract``, in the form for the engines, without the extensions of Forge themselves: each
     part stands at its place of 0.7.7 and nowhere else, as a comparison of two contracts reads
