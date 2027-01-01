@@ -955,6 +955,105 @@ class TestAnOverlayThatIsALink:
         assert _tree(folder) == before
 
 
+def _loans_and_cards(folder: Path, part: str = "shared/columns.yaml") -> None:
+    """Two contracts whose columns stand in one file."""
+    _put(folder, "loans.fluid.yaml", _with_ref("schema", f"./{part}"))
+    cards = _with_ref("schema", f"./{part}").replace("library.loans", "library.cards")
+    _put(folder, "cards.fluid.yaml", cards)
+    _put(folder, part, SCHEMA_REF)
+
+
+class TestAFileThatAnotherContractReads:
+    @pytest.mark.parametrize("argv", [[], ["--write"]], ids=["shown", "write"])
+    def test_a_ref_file_of_two_contracts_is_not_written(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], argv: "list[str]"
+    ) -> None:
+        _loans_and_cards(folder)
+        before = _tree(folder)
+
+        assert _run("loans.fluid.yaml", *argv) == 1
+
+        out, err = capsys.readouterr()
+        assert "shared/columns.yaml is read by cards.fluid.yaml" in err
+        assert "a copy of its own" in err
+        assert out == "" and _tree(folder) == before
+
+    def test_an_overlay_of_the_folder_is_not_written(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "loans.fluid.yaml", CONTRACT)
+        _put(folder, "cards.fluid.yaml", CARDS)
+        _put(folder, "overlays/prod.yaml", STRICTER)
+        before = _tree(folder)
+
+        assert _run("loans.fluid.yaml", "--write") == 1
+
+        assert "overlays/prod.yaml is read by cards.fluid.yaml" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+    @pytest.mark.parametrize(
+        "name, text",
+        [
+            ("cards.yaml", _with_ref("schema", "./columns.yaml")),
+            ("sub/cards.fluid.yaml", _with_ref("schema", "../columns.yaml")),
+            ("cards.fluid.yaml", "fluidVersion: [\nschema: {$ref: './columns.yaml#/0'}\n"),
+            ("cards.fluid.json", '{"schema": {"$ref": "columns.yaml"'),
+        ],
+        ids=["a-bare-name", "a-folder-below", "broken", "broken-json"],
+    )
+    def test_any_contract_below_the_folder_counts(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], name: str, text: str
+    ) -> None:
+        """One that does not compose, such as one that reads outside its folder, counts as
+        reading what its text names."""
+        _put(folder, "loans.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+        _put(folder, name, text)
+        before = _tree(folder)
+
+        assert _run("loans.fluid.yaml", "--write") == 1
+
+        assert f"columns.yaml is read by {name}" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+    def test_other_contracts_that_do_not_read_it_do_not_stop(self, folder: Path) -> None:
+        _put(folder, "loans.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+        _put(folder, "cards.fluid.yaml", CARDS)
+        _put(folder, "broken.fluid.yaml", "fluidVersion: [\n")
+        reads = _with_ref("schema", "../columns.yaml")
+        _put(folder, ".kept/cards.fluid.yaml", reads)
+        _put(folder, "node_modules/cards.fluid.yaml", reads)
+        _put(folder, "venv/cards.fluid.yaml", reads)
+        _put(folder, "sub/notes.yaml", reads)
+
+        assert _run("loans.fluid.yaml", "--write") == 0
+
+    def test_a_shared_file_that_stays_does_not_stop(self, folder: Path) -> None:
+        head = CONTRACT[: CONTRACT.index("    contract:\n")]
+        text = head + "    contract:\n      invariants:\n        - {id: ends, check: loan_id > 0}\n"
+        text += "      schema:\n        $ref: ./columns.yaml\n"
+        _put(folder, "loans.fluid.yaml", text)
+        _put(folder, "cards.fluid.yaml", text.replace("library.loans", "library.cards"))
+        _put(folder, "columns.yaml", "- {name: loan_id, type: integer}\n")
+
+        assert _run("loans.fluid.yaml", "--write") == 0
+
+    def test_too_many_files_are_said(
+        self, folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from fluid_build.cli import contract_upgrade
+
+        monkeypatch.setattr(contract_upgrade, "_MOST_FILES", 2)
+        _put(folder, "loans.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+        _put(folder, "sub/notes.txt", "a third file\n")
+
+        assert _run("loans.fluid.yaml", "--write") == 0
+
+        assert "Only the first 2 files" in capsys.readouterr().err
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only

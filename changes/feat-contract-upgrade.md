@@ -18,7 +18,8 @@
   alone and named: each is upgraded by a call of its own.
 
   An environment that does not compose stops the upgrade, also when the change is only shown:
-  repair it, or move its file away first.
+  repair it, or move its file away first. So does a `$ref` file or an overlay that another
+  contract below the folder reads too: give this contract a copy of its own.
 
   A contract with a part that no extension holds yet stays on 0.7.7: the command names each
   such part and writes nothing.

@@ -14,7 +14,8 @@ are shown to say what the old ones said:
 * the engines read from that what they read before;
 * it passes the checks of ``fluid validate`` for the new version.
 
-An environment that does not compose stops the upgrade: what it says cannot be compared.
+An environment that does not compose stops the upgrade: what it says cannot be compared. So
+does a file other than the contract that another contract below its folder reads too.
 
 A part that no extension holds yet keeps the contract on 0.7.7. That version passes over the
 ``environments`` block, and the new one applies it: what changes by that is said.
@@ -28,6 +29,7 @@ import functools
 import json
 import logging
 import os
+import re
 import secrets
 import stat
 import sys
@@ -82,6 +84,20 @@ _OF_A_VERSION = ("fluidVersion", "environments")
 #: A file with all of these members is a contract of its own.
 _WHOLE = frozenset({"fluidVersion", "kind", "id", "exposes"})
 
+#: How the file of a contract is named, wherever it stands below the folder.
+_CONTRACT_NAMES = (".fluid.yaml", ".fluid.yml", ".fluid.json")
+
+#: Folders that hold no contract of their owner, besides the hidden ones.
+_PASSED_OVER = frozenset({"node_modules", "venv"})
+
+#: The most files that are looked at for other contracts.
+_MOST_FILES = 2000
+
+#: A ``$ref`` in the text of a file, which may not parse.
+_TEXT_REF = re.compile(
+    r"""\$ref["']?[ \t]*:\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s,\[\]{}"'#][^\s,\[\]{}]*))"""
+)
+
 
 class UpgradeRefused(Exception):
     """Why the contract is not upgraded; nothing is written."""
@@ -121,6 +137,8 @@ class Upgrade:
     in_force: Dict[str, List[str]]
     #: The whole contracts beside it under a bare name, which are not touched.
     left: List[Path]
+    #: What could not be looked at.
+    notes: List[str]
 
     def write(self) -> None:
         """Write every file, or none: see :func:`_replace_all`."""
@@ -465,6 +483,126 @@ def _composed_now(contract: Path, base: Any, names: List[str], block: bool = Fal
     return now
 
 
+# ── other contracts that read a file ─────────────────────────────────────────
+
+
+def _identity(path: Path) -> Optional[Tuple[int, int]]:
+    """The file itself, by whatever name it is reached."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _contracts_below(folder: Path) -> Tuple[List[Path], bool]:
+    """Each file below ``folder`` that is a contract by its name, and each whole contract in
+    ``folder`` itself. No link is followed. ``True`` when there are more files than are looked
+    at."""
+    found: List[Path] = []
+    looked = 0
+    for top, folders, files in os.walk(folder):
+        folders[:] = sorted(
+            name for name in folders if not name.startswith(".") and name not in _PASSED_OVER
+        )
+        for name in sorted(files):
+            if looked == _MOST_FILES:
+                return found, True
+            looked += 1
+            path = Path(top) / name
+            if path.is_symlink():
+                continue
+            if name.lower().endswith(_CONTRACT_NAMES) or (
+                path.parent == folder
+                and path.suffix.lower() in (".yaml", ".yml", ".json")
+                and _kind(path) is False
+            ):
+                found.append(path)
+    return found, False
+
+
+def _named_in(starts: List[Path]) -> Iterator[Path]:
+    """Each file that the text of ``starts`` names with ``$ref``, and that the text of one of
+    those names: for a contract that does not compose."""
+    from fluid_build.util.safe_yaml import MAX_YAML_BYTES, read_bounded_file
+
+    pending, seen = list(starts), set()
+    while pending:
+        path = pending.pop()
+        try:
+            data = read_bounded_file(path, MAX_YAML_BYTES)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        for found in _TEXT_REF.finditer((data or b"").decode("utf-8", "replace")):
+            name = next(group for group in found.groups() if group is not None).split("#", 1)[0]
+            if not name or "\x00" in name:
+                continue
+            named = Path(os.path.normpath(path.resolve().parent / name))
+            identity = _identity(named)
+            if identity is not None and identity not in seen:
+                seen.add(identity)
+                yield named
+                pending.append(named)
+
+
+def _read_by(other: Path) -> Iterator[Path]:
+    """Each file that the contract at ``other`` reads, for its base or an environment."""
+    from fluid_build.loader import compose_contract
+
+    quiet = logging.getLogger(f"{__name__}.others")
+    quiet.disabled = True  # what the loader notes about another contract is not this upgrade's
+    starts, composed = [other], True
+    for env in (None, *_environments(other)):
+        overlay = _overlay_of(other, env) if env else None
+        if env and overlay is None:
+            continue
+        if overlay:
+            starts.append(overlay)
+            yield overlay
+        try:
+            yield from compose_contract(other, env, logger=quiet).files
+        except Exception:  # noqa: BLE001 - then what its text names counts
+            composed = False
+    if not composed:
+        yield from _named_in(starts)
+
+
+def _check_not_shared(contract: Path, written: List[Path], own: List[Path]) -> List[str]:
+    """Refuse when a file of ``written``, none of them the contract itself, is read by another
+    contract below its folder; ``own`` are the overlays under the names of this contract. What
+    could not be looked at is returned."""
+    others, more = _contracts_below(contract.parent)
+    ours = {_identity(path) for path in (contract, *own)}
+    targets = {_identity(path): path for path in written}
+    shared: List[str] = []
+    for other in others:
+        identity = _identity(other)
+        if identity in ours:
+            continue
+        read = {_identity(path) for path in _read_by(other)}
+        for found, path in targets.items():
+            if found not in read:
+                continue
+            name = _one(os.path.relpath(path, contract.parent))
+            if found != identity:
+                shared.append(f"{name} is read by {_one(os.path.relpath(other, contract.parent))}")
+            elif _kind(other) is False:
+                shared.append(f"{name} is a whole contract of its own")
+    if shared:
+        listed = "".join(f"\n   {line}" for line in shared)
+        raise UpgradeRefused(
+            f"these files have to change and belong to another contract too:{listed}\nThat "
+            f"contract would stop working. Give {_one(contract.name)} a copy of its own of each "
+            "first, then upgrade it"
+        )
+    if not more:
+        return []
+    return [
+        f"Only the first {_MOST_FILES} files below the folder were looked at for other "
+        "contracts that read a file written here; there are more."
+    ]
+
+
 # ── checks of the new files ──────────────────────────────────────────────────
 
 
@@ -724,6 +862,16 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
                 f"the new contract{where} does not pass the checks of fluidVersion "
                 f"{version}:{listed}"
             )
+    notes: List[str] = []
+    beside = [path for path in changes if path != contract]
+    if beside:  # with --out there is none: it writes one file
+        prefix = f"{contract.stem}."
+        own = [
+            path
+            for path in now.overlays.values()
+            if path.parent == contract.parent / "overlays" or path.stem.startswith(prefix)
+        ]
+        notes = _check_not_shared(contract, beside, own)
     ordered = sorted(changes.values(), key=lambda change: change.source != contract)
     in_force = {
         env: [pointer(p) for p in differences(old[env], document) if p[0] not in _OF_A_VERSION]
@@ -732,7 +880,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     }
     # One that an environment of the block names is read as its overlay all the same.
     left = [file for file in _left_alone(contract) if file not in now.overlays.values()]
-    return Upgrade(contract, target, version, ordered, moves, expected, in_force, left)
+    return Upgrade(contract, target, version, ordered, moves, expected, in_force, left, notes)
 
 
 def _check_says_the_same(
@@ -896,6 +1044,8 @@ def _summary(upgrade: Upgrade) -> None:
     for env, places in in_force.items():
         more = f" and {len(places) - 5} more" if len(places) > 5 else ""
         _say(f"   --env {env}: {', '.join(mask_pointer(place) for place in places[:5])}{more}")
+    for note in upgrade.notes:
+        _say(note)
 
 
 def run(args: Any, logger: logging.Logger) -> int:
