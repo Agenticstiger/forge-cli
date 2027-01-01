@@ -16,6 +16,7 @@ whose other columns have their own types.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -993,9 +994,9 @@ def refuse_changing_append(
         if name.lower() not in declared:
             stored = _in_parquet(joined)
             if stored and not _keeps(was, stored):
-                others.append((name, was, stored))
+                others.append((name, was, joined))
             if stored and _in_parquet(now) != stored and not _keeps(now, stored):
-                added.append((name, now, stored))
+                added.append((name, now, joined))
         elif not _keeps(was, joined):
             raise DeclaredAppendError(
                 f"column '{declared[name.lower()]}' is read as {now}, as declared, but the file "
@@ -1007,14 +1008,14 @@ def refuse_changing_append(
         "Declare the column as decimal(38,9) or as string, move the file aside and load it again."
     )
     changed = [
-        f"column '{name}' of the file is {was}, and with the new rows it is {stored}, which changes "
-        f"{count} of its earlier values."
-        for name, was, stored, count in _changed_values(con, old_sql, others)
+        f"column '{name}' of the file is {was}, and with the new rows it is {_in_parquet(joined)}, "
+        f"which changes {count} of its earlier values."
+        for name, was, joined, count in _changed_values(con, old_sql, others)
     ]
     changed += [
-        f"column '{name}' of the new rows is {now}, and in the file it is {stored}, which changes "
-        f"{count} of its new values."
-        for name, now, stored, count in _changed_values(con, new_sql, added, new=True)
+        f"column '{name}' of the new rows is {now}, and in the file it is {_in_parquet(joined)}, "
+        f"which changes {count} of its new values."
+        for name, now, joined, count in _changed_values(con, new_sql, added, new=True)
     ]
     for what in changed:
         if stops:
@@ -1038,43 +1039,76 @@ _WITHOUT_QUOTES = re.compile(
 )
 
 
-def _compared_as(was: Tree, stored: Tree) -> Tree:
-    """The type in which a value of the type ``was`` is compared with what it is as ``stored``: its
-    own, with text for a date or a time that gets quotes, as it does where ``stored`` has ``JSON``
-    for it. A field that only ``stored`` has is no change."""
+def _gets_quotes(was: Tree, stored: Tree) -> bool:
+    """Whether a date or a time in ``was`` is ``JSON`` in ``stored``, where it gets quotes."""
     if isinstance(was, str):
-        return "VARCHAR" if stored == "JSON" and not _WITHOUT_QUOTES.match(was) else was
+        return stored == "JSON" and was != "VARCHAR" and not _WITHOUT_QUOTES.match(was)
+    if was[0] == "STRUCT" and stored[0] == "MAP":
+        return any(_gets_quotes(part, stored[2]) for _, part in parts_of(was))
+    return any(_gets_quotes(part, other) for part, other in _pairs(was, stored))
+
+
+def _is_a_map_now(was: Tree, stored: Tree) -> bool:
+    """Whether an object in ``was`` is a map in ``stored``, which DuckDB makes of objects with many
+    different fields. All of its values have one type, the one of the other objects."""
+    if was[0] == "STRUCT" and stored[0] == "MAP" and not isinstance(was, str):
+        return True
+    return any(_is_a_map_now(part, other) for part, other in _pairs(was, stored))
+
+
+def _pairs(was: Tree, stored: Tree) -> List[Tuple[Tree, Tree]]:
+    """What is directly in ``was``, and the same in ``stored``."""
+    if isinstance(was, str) or isinstance(stored, str) or was[0] != stored[0]:
+        return []
+    there = dict(parts_of(stored))
+    return [(part, there[name]) for name, part in parts_of(was) if name in there]
+
+
+def _with_text(was: Tree, stored: Tree) -> Tree:
+    """``was``, with text for a date or a time that is ``JSON`` in ``stored``."""
+    if isinstance(was, str):
+        return "VARCHAR" if _gets_quotes(was, stored) else was
     if isinstance(stored, str) or was[0] != stored[0]:
         return was
     there = dict(parts_of(stored))
-    kept = {name: _compared_as(part, there.get(name, part)) for name, part in parts_of(was)}
+    kept = {name: _with_text(part, there.get(name, part)) for name, part in parts_of(was)}
     return ("STRUCT", kept) if was[0] == "STRUCT" else (was[0], *kept.values())
 
 
-def _same_value(column: str, was: str, stored: str, new: bool) -> str:
-    """Whether ``column``, of the type ``was``, holds the same value as ``stored``. In a column that
-    the file has as ``JSON`` already, a ``new`` text or time has quotes as every other one."""
-    then = f"TRY_CAST({column} AS {stored})"
+def _same_value(column: str, was: str, joined: str, new: bool) -> str:
+    """Whether ``column``, of the type ``was``, holds the same value as ``joined``, and then in the
+    file: in its own type, so a field that only ``joined`` has is no change. A date or a time that
+    gets quotes is another one. In a column that the file has as ``JSON`` already, every other has
+    them, and so has a ``new`` one."""
+    stored = _in_parquet(joined)
+    then = f"TRY_CAST({column} AS {joined})"
+    if stored != joined:
+        then = f"TRY_CAST({then} AS {stored})"
     if new and stored == "JSON":
         as_json = f"CASE WHEN {column} IS NOT NULL THEN CAST(to_json({column}) AS VARCHAR) END"
         return f"CAST({then} AS VARCHAR) IS NOT DISTINCT FROM {as_json}"
-    tree = tree_of(was)
-    compared = text_of(tree if new else _compared_as(tree, tree_of(stored)), "VARCHAR")
+    tree, other = tree_of(was), tree_of(stored)
+    if _is_a_map_now(tree, other):
+        if not new and _gets_quotes(tree, other):
+            return f"{column} IS NULL"
+        own = text_of(tree, "VARCHAR")  # from a map there is no cast to an object
+        back = f"from_json(to_json({then}), {quote_ansi_string_literal(json.dumps(own))})"
+        return f"{back} IS NOT DISTINCT FROM TRY_CAST({column} AS {own})"
+    compared = text_of(tree if new else _with_text(tree, other), "VARCHAR")
     return f"TRY_CAST({then} AS {compared}) IS NOT DISTINCT FROM TRY_CAST({column} AS {compared})"
 
 
 def _changed_values(
     con: Any, select_sql: str, columns: Sequence[Tuple[str, str, str]], new: bool = False
 ) -> List[Tuple[str, str, str, int]]:
-    """The ``columns``, ``(name, type, type it gets)``, of which a value of ``select_sql`` is
-    another one in the type that it gets, with the number of them. A date is the same as a
-    timestamp, and a text in quotes is another: as ``JSON`` is how DuckDB has a time beside a
-    number."""
+    """The ``columns``, ``(name, type, type beside the others)``, of which a value of ``select_sql``
+    is another one in the file, with the number of them. A date is the same as a timestamp, and a
+    text in quotes is another: as ``JSON`` is how DuckDB has a time beside a number."""
     if not columns:
         return []
     asked = ", ".join(
-        f"count_if(NOT ({_same_value(quote_identifier_for('duckdb', name), was, stored, new)}))"
-        for name, was, stored in columns
+        f"count_if(NOT ({_same_value(quote_identifier_for('duckdb', name), was, joined, new)}))"
+        for name, was, joined in columns
     )
     (counts,) = con.execute(f"SELECT {asked} FROM ({select_sql})").fetchall()  # nosec B608
     return [(*column, count) for column, count in zip(columns, counts, strict=True) if count]

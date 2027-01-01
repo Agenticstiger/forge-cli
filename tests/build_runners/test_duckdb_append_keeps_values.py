@@ -195,6 +195,48 @@ def test_an_object_that_gets_a_field_holds_the_same_values(
     assert [row[2] for row in values] == [None] * len(old) + [7, 8][: len(old)]
 
 
+@pytest.mark.parametrize("large", [False, True])
+@pytest.mark.parametrize("many_first", [True, False])
+@pytest.mark.parametrize("version", VERSIONS)
+def test_an_object_beside_a_map_holds_the_same_values(
+    work: Path, caplog: Any, version: str, many_first: bool, large: bool
+) -> None:
+    """Of objects with many different fields DuckDB makes a map, and of a few ones an object."""
+    start = 1 if many_first else 1000
+    many = "\n".join(f'{{"id": {start + n}, "v": {{"k{n}": {n}.5}}}}' for n in range(299))
+    number = LARGE if large else "7"
+    few = f'{{"id": 900, "v": {{"k900": {number}}}}}\n{{"id": 901, "v": {{"k900": 8}}}}'
+    code = _appended(work, version, *((many, few) if many_first else (few, many)))
+    changes = large  # of whole numbers and fractions it makes doubles
+    assert code == (1 if changes and version == PREVIEW else 0)
+    assert len(_told(caplog)) == (1 if changes and version == BEFORE else 0)
+    assert len(landed()[1]) == (301 if code == 0 else 299 if many_first else 2)
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize(
+    ("first", "later", "changes"),
+    [
+        ("3.7", "{n}", True),  # all values of a map have one type, here a whole number
+        ("-3", "{n}", False),
+        ('"2026-06-11 10:30:00"', '"2026-06-11"', True),
+        ('"2026-06-11"', '"2026-06-11 10:30:00"', False),
+        ('"2026-06-11"', '{n}, "x": "y"', True),  # as JSON it gets quotes
+        ('"a"', '"b{n}"', False),
+    ],
+)
+def test_an_object_that_becomes_a_map(
+    work: Path, caplog: Any, first: str, later: str, changes: bool, version: str
+) -> None:
+    one = f'{{"id": 1, "v": {{"a": {first}}}}}\n{{"id": 2, "v": {{"b": {first}}}}}'
+    lines = [f'{{"id": {n + 10}, "v": {{"k{n}": {later.format(n=n)}}}}}' for n in range(299)]
+    lines[0] = lines[0].replace(": 0", ": -1")  # whole numbers of both signs
+    code = _appended(work, version, one, "\n".join(lines))
+    assert code == (1 if changes and version == PREVIEW else 0)
+    assert len(_told(caplog)) == (1 if changes and version == BEFORE else 0)
+    assert len(landed()[1]) == (2 if code else 301)
+
+
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize(
     "value",
