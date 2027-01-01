@@ -5,8 +5,10 @@
   about data: invariants, condition rules, life cycles, the fewest children of a relationship,
   identifier formats and shared attributes), in the contract, its `$ref` files and its
   overlays, and keeps every other byte with its comments. Nothing is written unless the new
-  files compose to the same contract, for every environment with an overlay, and pass the
-  checks of the new version. Without `--write` or `--out` the change is only shown:
+  files compose to the same contract, for every environment, and pass the checks of the new
+  version. FLUID 0.7.7 passes over the `environments` block of a contract and 0.8.0 applies it,
+  so the command says what changes with each `--env`. Without `--write` or `--out` the change
+  is only shown:
 
       fluid contract upgrade contract.fluid.yaml            # show the change
       fluid contract upgrade contract.fluid.yaml --write    # change the files

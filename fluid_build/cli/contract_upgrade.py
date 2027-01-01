@@ -8,12 +8,14 @@ in the file that holds it: the contract, a file it names with ``$ref``, or an ov
 is spliced (:mod:`fluid_build.cli._upgrade_text`), and nothing is written before the new files
 are shown to say what the old ones said:
 
-* they compose to ``into_extensions`` of what the old ones composed to, with the new version,
-  for the base and for every environment with an overlay;
+* they compose to ``into_extensions`` of what the old ones compose to, with the new version,
+  for the base, for every environment with an overlay and for every one that the contract's own
+  ``environments`` block names;
 * the engines read from that what they read before;
 * it passes the checks of ``fluid validate`` for the new version.
 
-A part that no extension holds yet keeps the contract on 0.7.7.
+A part that no extension holds yet keeps the contract on 0.7.7. That version passes over the
+``environments`` block, and the new one applies it: what changes by that is said.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from fluid_build.cli._upgrade_text import (
     WHOLE_FILE,
     Move,
     comments_of,
+    differences,
     first_difference,
     same,
     upgrade_yaml,
@@ -58,6 +61,10 @@ pointer = ext.pointer
 #: The version a contract is moved from, as the table of extensions names it.
 _TABLE: Dict[str, Any] = json.loads(ext._TABLE.read_text(encoding="utf-8"))
 FROM = str(_TABLE["from"])
+
+#: What differs in a composed contract by the version alone: an environment that is chosen has no
+#: block left.
+_OF_A_VERSION = ("fluidVersion", "environments")
 
 
 class UpgradeRefused(Exception):
@@ -95,6 +102,9 @@ class Upgrade:
     expected: Dict[Optional[str], Any]
     #: Why an environment was not checked.
     unchecked: Dict[str, str]
+    #: The places that the contract's own ``environments`` block changes, by the environment:
+    #: nothing did before.
+    in_force: Dict[str, List[str]]
 
     def write(self) -> None:
         """Write every file, or none: see :func:`_replace_all`."""
@@ -387,6 +397,14 @@ def _environments(contract: Path) -> List[str]:
     return list(found)
 
 
+def _declared(document: Any, version: str) -> List[str]:
+    """Each name in the ``environments`` block of ``document`` that ``--env`` applies once the
+    contract is on ``version``."""
+    from fluid_build.loader import _environments_of, _is_env_component
+
+    return [name for name in _environments_of(document, version) if _is_env_component(name)]
+
+
 def _overlay_of(contract: Path, env: str) -> Optional[Path]:
     from fluid_build.loader import _overlay_candidates
 
@@ -420,6 +438,7 @@ def _composed(
                 upgrade_to.parent,
                 overlay=copy.deepcopy(layer),
                 overlay_dir=overlay.parent if overlay else None,
+                env=env,
             ).document
         return composed
     # A file that the contract names changes too: compose from a copy of all of them.
@@ -435,6 +454,32 @@ def _composed(
                 copied / contract.relative_to(root), env, ref_root=copied
             ).document
     return composed
+
+
+def _with_the_version_alone(
+    contract: Path,
+    files: Mapping[Path, _File],
+    read: Collection[Path],
+    old: Mapping[Optional[str], Any],
+    version: str,
+) -> Dict[Optional[str], Any]:
+    """What the old files compose to for each environment when nothing of them changes but the
+    version: :data:`FROM` passes over the ``environments`` block, and ``version`` applies it."""
+    if not any("environments" in document for document in old.values()):
+        return dict(old)
+    new = {path: file.document for path, file in files.items()}
+    data: Dict[Path, bytes] = {}
+    for path, file in files.items():
+        if not file.mount and isinstance(file.document, dict) and "fluidVersion" in file.document:
+            new[path] = {**file.document, "fluidVersion": version}
+            data[path] = _new_bytes(file, new[path], [])[0]
+    try:
+        return _composed(contract, read, new, data, contract, list(old))
+    except Exception as exc:  # noqa: BLE001 - reported; nothing is written
+        raise UpgradeRefused(
+            f"{version} applies the environments block of the contract, which {FROM} passes "
+            f"over, and that would stop: {exc}"
+        ) from exc
 
 
 def _stripped(node: Any) -> Any:
@@ -543,7 +588,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
         )
 
     # Every environment, what it composes to now, and the files it reads.
-    found = _environments(contract)
+    found = list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
     if out:
         found = list(dict.fromkeys([*found, *_environments(target)]))
     old: Dict[Optional[str], Any] = {None: base.document}
@@ -553,7 +598,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     unchecked: Dict[str, str] = {}
     for name in found:
         overlay = _overlay_of(contract, name)
-        if overlay is None:  # an environment of --out alone: the contract as it is
+        if overlay is None:  # one of --out or of the block alone: the contract as it is
             old[name], origins[name] = base.document, base.origins
             continue
         try:
@@ -596,7 +641,8 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
         there = new[contract].get("requiredExtensions") or []
         added = [*there, *(n for n in required if n not in there)]
         new[contract] = {**new[contract], "requiredExtensions": added}
-    expected = {env: _upgraded(document, version, required) for env, document in old.items()}
+    said = _with_the_version_alone(contract, files, list(read), old, version)
+    expected = {env: _upgraded(document, version, required) for env, document in said.items()}
 
     changes: Dict[Path, Change] = {}
     for path, file in files.items():
@@ -622,7 +668,7 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     except Exception as exc:  # noqa: BLE001 - reported; nothing is written
         raise UpgradeRefused(f"the new contract would not compose: {exc}") from exc
     for env, wanted in expected.items():
-        _check_says_the_same(env, old[env], wanted, built[env], contract, origins.get(env))
+        _check_says_the_same(env, said[env], wanted, built[env], contract, origins.get(env))
     manager = FluidSchemaManager()
     for env, document in built.items():
         errors = _schema_errors(manager, document)
@@ -634,7 +680,12 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
                 f"{version}:{listed}"
             )
     ordered = sorted(changes.values(), key=lambda change: change.source != contract)
-    return Upgrade(contract, target, version, ordered, moves, expected, unchecked)
+    in_force = {
+        env: [pointer(p) for p in differences(old[env], document) if p[0] not in _OF_A_VERSION]
+        for env, document in said.items()
+        if env
+    }
+    return Upgrade(contract, target, version, ordered, moves, expected, unchecked, in_force)
 
 
 def _check_says_the_same(
@@ -727,8 +778,9 @@ def _replace_all(upgrade: Upgrade) -> None:
 def _read_back(upgrade: Upgrade) -> None:
     from fluid_build.loader import compose_contract
 
+    declared = _declared(upgrade.expected[None], upgrade.version)
     for env, document in upgrade.expected.items():
-        if env and _overlay_of(upgrade.target, env) is None:
+        if env and env not in declared and _overlay_of(upgrade.target, env) is None:
             continue
         if not same(compose_contract(upgrade.target, env).document, document):
             raise ValueError("the files that were written do not say what was checked")
@@ -773,6 +825,15 @@ def _summary(upgrade: Upgrade) -> None:
             _say(f"{name}: {len(change.lost)} comments were not kept:")
             for comment in change.lost:
                 _say(f"   {comment[:100]}")
+    in_force = {env: places for env, places in upgrade.in_force.items() if places}
+    if in_force:
+        _say(
+            f"{FROM} passes over the environments block of a contract, and {upgrade.version} "
+            "applies it. So these change too:"
+        )
+    for env, places in in_force.items():
+        more = f" and {len(places) - 5} more" if len(places) > 5 else ""
+        _say(f"   --env {env}: {', '.join(mask_pointer(place) for place in places[:5])}{more}")
     for env, why in upgrade.unchecked.items():
         _say(f"Not checked for env {env}: the contract does not compose with its overlay: {why}")
 

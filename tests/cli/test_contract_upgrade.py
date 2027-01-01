@@ -516,6 +516,68 @@ def test_an_overlay_that_cannot_say_the_same_stops_everything(
     assert _tree(folder) == before
 
 
+_BLOCK = """
+# where it stands in production
+environments:
+  prod:
+    metadata: {owner: {team: library-operations}}
+    exposes:
+      - exposeId: loans
+        binding: {platform: local, format: csv, location: {path: out/prod/loans.csv}}
+  dev: {}
+"""
+
+
+@pytest.mark.parametrize("overlay", [False, True], ids=["the-block-alone", "with-an-overlay"])
+def test_it_says_what_the_environments_block_changes_now(
+    folder: Path, capsys: pytest.CaptureFixture[str], overlay: bool
+) -> None:
+    """0.7.7 passes over the block, so every ``--env`` of it gets another contract."""
+    _put(folder, "c.fluid.yaml", CONTRACT + _BLOCK)
+    if overlay:
+        _put(folder, "c.fluid.prod.yaml", "metadata: {owner: {team: library-nights}}\n")
+
+    assert _run("c.fluid.yaml") == 0
+    shown = capsys.readouterr().err
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    place = "/exposes/0/binding/location/path"
+    places = place if overlay else f"/metadata/owner/team, {place}"
+    assert f"{NEWEST} applies it. So these change too:\n   --env prod: {places}\n" in shown
+    assert "--env dev" not in shown
+    assert (folder / "c.fluid.yaml").read_text(encoding="utf-8") == EXPECTED + _BLOCK
+    got = compose_contract(folder / "c.fluid.yaml", "prod").document
+    assert got["exposes"][0]["binding"]["location"] == {"path": "out/prod/loans.csv"}
+    team = "library-nights" if overlay else "library-operations"
+    assert got["metadata"]["owner"] == {"team": team} and "environments" not in got
+
+
+def test_an_environments_block_that_cannot_be_applied_is_named(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    block = "environments: {prod: {exposes: [{exposeId: returns, labels: {shift: night}}]}}\n"
+    _put(folder, "c.fluid.yaml", CONTRACT + block)
+    before = _tree(folder)
+
+    assert _run("c.fluid.yaml", "--write") == 1
+
+    err = capsys.readouterr().err
+    assert "'/environments/prod/exposes/0' names the output 'returns'" in err
+    assert "which 0.7.7 passes over, and that would stop" in err
+    assert _tree(folder) == before
+
+
+def test_a_block_without_a_word_to_say_is_not_mentioned(
+    folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _put(folder, "c.fluid.yaml", CONTRACT)
+    _put(folder, "c.fluid.prod.yaml", "name: Loans in production\n")
+
+    assert _run("c.fluid.yaml") == 0
+
+    assert "passes over" not in capsys.readouterr().err
+
+
 def test_out_refuses_an_environment_the_new_file_would_not_read(
     folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

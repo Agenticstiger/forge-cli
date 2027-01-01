@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
@@ -67,26 +67,30 @@ def same(left: Any, right: Any) -> bool:
     return first_difference(left, right) is None
 
 
-def first_difference(left: Any, right: Any, path: Path = ()) -> Optional[Path]:
+def first_difference(left: Any, right: Any) -> Optional[Path]:
     """The first place where two documents differ; ``None`` when they do not."""
+    return next(differences(left, right), None)
+
+
+def differences(left: Any, right: Any, path: Path = ()) -> Iterator[Path]:
+    """Each place where two documents differ: the value, or the member or entry that only one
+    of them has."""
     if isinstance(left, dict) and isinstance(right, dict):
         for key in (*left, *(key for key in right if key not in left)):
             if key not in left or key not in right:
-                return (*path, key)
-            found = first_difference(left[key], right[key], (*path, key))
-            if found is not None:
-                return found
+                yield (*path, key)
+            else:
+                yield from differences(left[key], right[key], (*path, key))
         # ``{1: x}`` and ``{True: x}`` have equal keys.
-        return None if sorted(map(repr, left)) == sorted(map(repr, right)) else path
-    if isinstance(left, list) and isinstance(right, list):
+        if left.keys() == right.keys() and sorted(map(repr, left)) != sorted(map(repr, right)):
+            yield path
+    elif isinstance(left, list) and isinstance(right, list):
         for index, (one, other) in enumerate(zip(left, right, strict=False)):
-            found = first_difference(one, other, (*path, index))
-            if found is not None:
-                return found
-        return None if len(left) == len(right) else (*path, min(len(left), len(right)))
-    if type(left) is not type(right):
-        return path
-    return None if left == right or (left != left and right != right) else path
+            yield from differences(one, other, (*path, index))
+        if len(left) != len(right):
+            yield (*path, min(len(left), len(right)))
+    elif type(left) is not type(right) or not (left == right or (left != left and right != right)):
+        yield path
 
 
 def value_at(document: Any, path: Path) -> Any:
