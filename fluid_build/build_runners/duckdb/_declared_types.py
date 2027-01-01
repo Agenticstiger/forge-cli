@@ -606,6 +606,10 @@ def _of_the_same_row(name: str, guess: str, duck: str) -> str:
     text = f"(t.{column} ->> '$')" if duck == "JSON" else f"t.{column}"
     if guess in _TELLS_THE_VALUE:
         same = f"TRY_CAST({text} AS {guess}) IS NOT DISTINCT FROM w.{column}"
+        if guess in _WHOLE_GUESSED:
+            # A fraction that comes after whole numbers: the reader makes 0 of 0.5, and a cast 1.
+            apart = f"abs(TRY_CAST({text} AS DOUBLE) - CAST(w.{column} AS DOUBLE))"
+            same = f"({same} OR regexp_matches({text}, '[.eE]') AND {apart} <= 0.5)"
     elif guess in _DROPS_NOTHING["TIMESTAMPTZ"]:
         same = f"(t.{column} IS NULL) = (w.{column} IS NULL)"
     else:

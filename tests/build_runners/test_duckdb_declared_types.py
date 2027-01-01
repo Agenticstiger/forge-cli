@@ -616,6 +616,29 @@ class TestJsonFiles:
         assert (types["paid"], types["year"]) == ("DECIMAL(12,2)", "BIGINT")
         assert {row[list(types).index("year")] for row in rows} >= {"2026"}
 
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize(
+        ("declared", "duck"),
+        [("double", "DOUBLE"), ("decimal(18,2)", "DECIMAL(18,2)"), ("string", "VARCHAR")],
+    )
+    def test_a_half_after_many_whole_numbers_is_no_change_of_the_file(
+        self, work: Path, declared: str, duck: str, version: str
+    ) -> None:
+        """The reader rounds a half to the even number, and a cast of its text away from nought."""
+        late = ("0.5", "1.5", "2.5", "-0.5", "-2.5", "3.7", "1e3", "12345678901.5")
+        rows = [f'{{"id": {n}, "kg": {n % 7}}}' for n in range(20_480)]
+        rows += [f'{{"id": {90_001 + n}, "kg": {value}}}' for n, value in enumerate(late)]
+        put("parcels.ndjson", "\n".join(rows) + "\n")
+        document = contract(
+            version, columns={"id": "bigint", "kg": declared}, streams=["parcels.ndjson"]
+        )
+        assert load(document, work) == 0
+        types, landed_rows = _file("out/loans.parquet")
+        assert types["kg"] == duck
+        held = {row[0]: float(row[1]) for row in landed_rows}
+        assert [held[90_001 + n] for n in range(len(late))] == [float(value) for value in late]
+        assert held[20_479] == 20_479 % 7
+
     def test_case_twins_are_left_to_the_gate(self, work: Path) -> None:
         put("parcels.ndjson", '{"a": 1, "A": 2}\n')
         document = contract("0.8.0-preview.1", columns={"a": "integer"}, streams=["parcels.ndjson"])
