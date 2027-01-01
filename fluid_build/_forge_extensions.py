@@ -46,6 +46,12 @@ SINCE = "0.8.0-preview"
 
 #: The extension of the rules about valid data.
 DATA_RULES = "io.github.agenticstiger.forge.data-rules"
+#: The extension of packages, streams, mappings, change handling and managed Flink.
+STREAMS = "io.github.agenticstiger.forge.streams"
+#: The extension of the settings of a Spark build.
+SPARK = "io.github.agenticstiger.forge.spark"
+#: The extension of Kafka topics, schema registries and Protobuf field numbers.
+KAFKA = "io.github.agenticstiger.forge.kafka"
 
 #: How the name of each extension of Forge begins.
 _FAMILY = "io.github.agenticstiger.forge"
@@ -222,11 +228,25 @@ class _Member:
 
     old: Tuple[str, ...]
     new: str
+    #: What the object has to say for the old place to be this part; elsewhere the member
+    #: there is something else.
+    of: Mapping[str, Tuple[str, ...]]
 
     @property
     def members(self) -> Tuple[str, ...]:
         """What the extension may hold of it."""
         return (self.new,)
+
+    def is_one(self, node: Any) -> bool:
+        """Whether ``node`` is an object whose old place means this part. The values are read in
+        any case, as ``_tool_parts`` reads the platform of a Kafka topic."""
+        return all(
+            str(_get(node, (key,)) or "").strip().lower() in values
+            for key, values in self.of.items()
+        )
+
+    def _here(self, node: Any) -> bool:
+        return _get(node, self.old, _NOTHING) is not _NOTHING and self.is_one(node)
 
     def put(self, node: Any, content: Mapping[str, Any], here: Steps, read: "_Read") -> Any:
         """``node`` with the part at its old place. ``read`` is told what was done."""
@@ -241,19 +261,21 @@ class _Member:
 
     def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
         """Where ``path`` stands in the extension; ``None`` when it is not in this part."""
-        return (self.new, *path[len(self.old) :]) if path[: len(self.old)] == self.old else None
+        if self.new not in read.content or path[: len(self.old)] != self.old:
+            return None
+        return (self.new, *path[len(self.old) :])
 
     def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
         """``(from, to)`` of each thing that :meth:`out` moves: where it stands below ``node``,
         and where it goes in the extension."""
-        if _get(node, self.old, _NOTHING) is not _NOTHING:
+        if self._here(node):
             yield self.old, (self.new,)
 
     def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
         """``node``, an object of 0.7.7, with the part in the extension ``name``."""
-        value = _get(node, self.old, _NOTHING)
-        if value is _NOTHING:
+        if not self._here(node):
             return node
+        value = _get(node, self.old)
         return _with(_without(node, self.old), ("extensions", name, self.new), value)
 
 
@@ -456,7 +478,8 @@ def _room(node: Any, place: Tuple[str, ...], kind: type, where: Steps, made: Lis
         made.append("/".join(place))
         return _with(node, place, [] if kind is list else {})
     if not isinstance(found, kind):
-        raise ExtensionNotRead(where, f"{'.'.join(place)} of this output cannot take it.")
+        holder = "output" if where[:1] == ("exposes",) else "build"
+        raise ExtensionNotRead(where, f"{'.'.join(place)} of this {holder} cannot take it.")
     return node
 
 
@@ -468,7 +491,7 @@ def _part(row: Mapping[str, Any]) -> _Part:
         return _Entries(old[:-1], new, where, row["positions"])
     if "*" in old:
         return _Named(old[: old.index("*")], old[-1], new)
-    return _Member(old, new)
+    return _Member(old, new, {key: tuple(values) for key, values in row.get("of", {}).items()})
 
 
 @lru_cache(maxsize=1)
@@ -523,6 +546,65 @@ def forge_extensions() -> Tuple[ForgeExtension, ...]:
     return tuple(
         ForgeExtension(name, row["since"], row["protects"], row["required"], row["description"])
         for name, row in _entries().items()
+    )
+
+
+# ── what a contract lists in requiredExtensions ───────────────────────────────
+
+
+def _asks(name: str, kind: str, content: Mapping[str, Any]) -> Optional[str]:
+    """The member of ``content``, the extension ``name`` of an object of ``kind``, for which a
+    contract lists the extension in ``requiredExtensions``; ``""`` when the whole extension
+    asks for it, ``None`` when nothing does."""
+    entry = _entries()[name]
+    if entry["required"] == "always":
+        return ""
+    if entry["required"] != "when it says so":
+        return None
+    for row in entry["moves"]:
+        wanted, member = row.get("requires"), row["new"].split("/")[0]
+        if row["at"] == kind and wanted and member in content:
+            if wanted is True or content[member] in wanted:
+                return member
+    return None
+
+
+def required_by(contract: Any) -> List[Tuple[str, Steps]]:
+    """``(the name, the place that asks for it)`` of each extension of Forge that ``contract``, a
+    0.8.0 one in either form, has to list in ``requiredExtensions``, once each."""
+    if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
+        return []
+    found: Dict[str, Steps] = {}
+
+    def note(kind: str, node: Any, path: Steps) -> Any:
+        extensions = _get(node, ("extensions",))
+        if not isinstance(extensions, Mapping):
+            return node
+        for name in sorted(names() & set(extensions)):
+            content = extensions[name]
+            if name in found or kind not in _table()[name] or not isinstance(content, Mapping):
+                continue
+            member = _asks(name, kind, content)
+            if member is not None:
+                found[name] = (*path, "extensions", name, *([member] if member else []))
+        return node
+
+    _each(contract, note)
+    return list(found.items())
+
+
+def unlisted(contract: Any) -> List[Tuple[str, Steps]]:
+    """Those of :func:`required_by` that ``requiredExtensions`` does not list."""
+    listed = contract.get("requiredExtensions") if isinstance(contract, Mapping) else None
+    listed = listed if isinstance(listed, list) else []
+    return [(name, path) for name, path in required_by(contract) if name not in listed]
+
+
+def why_required(name: str) -> str:
+    """What to say at the place for which ``requiredExtensions`` has to list ``name``."""
+    return (
+        f"add {name} to requiredExtensions: a tool that does not know this extension would "
+        "build something else without this part."
     )
 
 
@@ -592,15 +674,39 @@ def refuse_read(contract: Any) -> None:
             raise ExtensionNotRead(path, "this has the form for the engines already.")
 
 
+def _topics_of_no_topic(contract: Any) -> List[Tuple[Steps, str]]:
+    """``(its path, what to say)`` of each topic in the Kafka extension of a binding that is no
+    Kafka topic, where nothing reads it."""
+    found: List[Tuple[Steps, str]] = []
+    (part,) = (p for p in _table()[KAFKA]["exposes/*/binding"] if p.new == "topic")
+
+    def note(kind: str, node: Any, path: Steps) -> Any:
+        content = _get(node, ("extensions", KAFKA))
+        if kind == "exposes/*/binding" and isinstance(content, Mapping) and "topic" in content:
+            if not part.is_one(node):
+                found.append(
+                    (
+                        (*path, "extensions", KAFKA, "topic"),
+                        "this binding is no Kafka topic (platform kafka, format kafka_topic), "
+                        "so nothing reads the topic.",
+                    )
+                )
+        return node
+
+    _each(contract, note)
+    return found
+
+
 def unread(contract: Any) -> List[Tuple[Steps, str]]:
-    """``(its path, what to say)`` of each extension in a contract of 0.8.0 that is named as one
-    of Forge and that this version does not read: a slip of the pen, or one of a later version.
-    FLUID lets a tool pass over an extension that the contract does not require."""
+    """``(its path, what to say)`` of what a contract of 0.8.0 says in an extension of Forge and
+    nothing reads: an extension of a name that this version does not know (a slip of the pen, or
+    one of a later version; FLUID lets a tool pass over one that the contract does not require),
+    and a topic of a binding that is no Kafka topic."""
     if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
         return []
     from difflib import get_close_matches
 
-    found = []
+    found = _topics_of_no_topic(contract)
     topics = {name[len(_FAMILY) :]: name for name in sorted(names())}
     for path, _content in _extensions(contract):
         name = str(path[-1]).casefold()
@@ -627,9 +733,26 @@ def for_engines(contract: Any) -> Any:
 
     Raises:
         ExtensionNotRead: an extension of Forge stands where it does not belong, holds a member
-            that is not its own or a part that the old place has too, equal or not, or names
-            something that the contract does not have.
+            that is not its own or a part that the old place has too, equal or not, names
+            something that the contract does not have, or has to stand in
+            ``requiredExtensions`` and does not.
     """
+    read = _put_back(contract)
+    for name, path in unlisted(read):
+        raise ExtensionNotRead(path, why_required(name))
+    return read
+
+
+@_bounded
+def for_findings(contract: Any) -> Any:
+    """:func:`for_engines` for a check that only reports, and that says itself what
+    ``requiredExtensions`` lacks (:func:`unlisted`): the parts are read all the same, so that
+    the check does not report them as missing too. Never for a command that acts."""
+    return _put_back(contract)
+
+
+def _put_back(contract: Any) -> Any:
+    """``contract`` with each part at its old place too."""
     if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
         return contract
     read = _each(contract, _read)
@@ -717,17 +840,20 @@ def _written(value: Any, done: Dict[int, Any]) -> Any:
     out: Any = {key: _written(item, done) for key, item in value.items()}
     changed = any(out[key] is not value[key] for key in value)
     extensions = value.get("extensions")
-    for name in extensions if isinstance(extensions, Mapping) else ():
-        read = _read_by(extensions, name)
-        if read is None:
-            continue
+    held = extensions if isinstance(extensions, Mapping) else {}
+    reads = [(name, read) for name in held if (read := _read_by(held, name)) is not None]
+    for _name, read in reads:
         changed = True
         for part in read.parts:
             if part.new in read.content:
                 out = part.take(out, read)
-        for place in reversed(read.made):
-            if not _get(out, tuple(place.split("/"))):
-                out = _without(out, tuple(place.split("/")))
+    # Only now: one extension may have made the object that another one put a part into.
+    made = {place for _name, read in reads for place in read.made}
+    for place in sorted(made, key=lambda each: each.count("/"), reverse=True):
+        steps = tuple(place.split("/"))
+        if _get(out, steps, _NOTHING) in ({}, []):
+            out = _without(out, steps)
+    for name, read in reads:
         out = _with(out, ("extensions", name), read.content)
     done[id(value)] = out if changed else value
     return done[id(value)]
@@ -781,16 +907,27 @@ def used(contract: Any) -> FrozenSet[str]:
     return frozenset(path[-1] for path in places(contract))
 
 
+def _kind(path: Steps) -> Optional[str]:
+    """Which kind of object takes an extension at ``path``; ``None`` for no such object."""
+    if path[:1] == ("build",) and len(path) == 1:  # a legacy ``build:``
+        return "builds/*"
+    if path[:1] == ("builds",) and len(path) == 2:
+        return "builds/*"
+    if path[:1] != ("exposes",):
+        return None
+    if len(path) == 2:
+        return "exposes/*"
+    if path[2:] == ("binding",):
+        return "exposes/*/binding"
+    return "column" if len(path) > 4 and path[2:4] == ("contract", "schema") else None
+
+
 def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]]:
     """``(the extension, the place in it)`` of what stands at ``path`` of ``contract``, a
     place of 0.7.7, when this version of Forge reads it from that extension; else ``None``."""
     path = tuple(path)
-    for end in range(len(path) - 1, 1, -1):  # the object that takes the extension
-        kind = None
-        if path[0] == "exposes" and end == 2:
-            kind = "exposes/*"
-        elif path[0] == "exposes" and end > 4 and path[2:4] == ("contract", "schema"):
-            kind = "column"
+    for end in range(len(path) - 1, 0, -1):  # the object that takes the extension
+        kind = _kind(path[:end])
         if kind is None:
             continue
         node = contract

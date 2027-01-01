@@ -99,7 +99,7 @@ class TestWhatAnExtensionLetsAct:
         assert found is not None and found[0] == "contract_required_extension_unknown"
         assert (
             "requiredExtensions 'com.example.costs', which this data-product-forge does not "
-            f"know. It knows the extensions {RULES} and FLUID 0.7.1, "
+            f"know. It knows the extensions {', '.join(sorted(ext.names()))} and FLUID 0.7.1, "
         ) in found[1]
         assert f"'{RULES}'" not in found[1]
 

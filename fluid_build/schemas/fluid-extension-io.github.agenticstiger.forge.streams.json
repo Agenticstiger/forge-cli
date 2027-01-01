@@ -1,0 +1,2010 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.streams, edition 1",
+  "description": "Packages, streams, mappings, change handling and managed Flink of a build. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.streams": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.streams": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.streams": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.streams": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.streams": {
+                "$ref": "#/$defs/ofBuild"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        },
+        "allOf": [
+          {
+            "$ref": "#/$defs/buildRules"
+          }
+        ]
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.streams": {
+              "$ref": "#/$defs/ofBuild"
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/buildRules"
+        }
+      ]
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.streams": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.streams": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.streams": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.streams": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "if": {
+    "anyOf": [
+      {
+        "required": [
+          "builds"
+        ],
+        "properties": {
+          "builds": {
+            "contains": {
+              "required": [
+                "extensions"
+              ],
+              "properties": {
+                "extensions": {
+                  "required": [
+                    "io.github.agenticstiger.forge.streams"
+                  ],
+                  "properties": {
+                    "io.github.agenticstiger.forge.streams": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "package"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "stream"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "mapping"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "flinkManagement"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "changes"
+                          ],
+                          "properties": {
+                            "changes": {
+                              "const": "apply"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "required": [
+          "build"
+        ],
+        "properties": {
+          "build": {
+            "required": [
+              "extensions"
+            ],
+            "properties": {
+              "extensions": {
+                "required": [
+                  "io.github.agenticstiger.forge.streams"
+                ],
+                "properties": {
+                  "io.github.agenticstiger.forge.streams": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "package"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "stream"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "mapping"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "flinkManagement"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "changes"
+                        ],
+                        "properties": {
+                          "changes": {
+                            "const": "apply"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "then": {
+    "required": [
+      "requiredExtensions"
+    ],
+    "properties": {
+      "requiredExtensions": {
+        "contains": {
+          "const": "io.github.agenticstiger.forge.streams"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "buildRules": {
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "extensions"
+            ],
+            "properties": {
+              "extensions": {
+                "required": [
+                  "io.github.agenticstiger.forge.streams"
+                ],
+                "properties": {
+                  "io.github.agenticstiger.forge.streams": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "package"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "stream"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "mapping"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "flinkManagement"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "const": "embedded-logic",
+                "description": "A package, a stream, a mapping and a managed Flink job belong to an embedded-logic build."
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "extensions"
+            ],
+            "properties": {
+              "extensions": {
+                "required": [
+                  "io.github.agenticstiger.forge.streams"
+                ],
+                "properties": {
+                  "io.github.agenticstiger.forge.streams": {
+                    "required": [
+                      "package"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {
+                "required": [
+                  "extensions"
+                ],
+                "properties": {
+                  "extensions": {
+                    "required": [
+                      "io.github.agenticstiger.forge.spark"
+                    ],
+                    "properties": {
+                      "io.github.agenticstiger.forge.spark": {
+                        "required": [
+                          "parameters"
+                        ],
+                        "properties": {
+                          "parameters": {
+                            "properties": {
+                              "mode": {
+                                "const": "batch"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "properties": {
+                    "properties": {
+                      "language": {
+                        "const": "pyspark"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "properties": {
+                    "allOf": [
+                      {
+                        "not": {
+                          "required": [
+                            "sql"
+                          ]
+                        },
+                        "description": "a package runs in place of sql: a build has one of the two"
+                      }
+                    ]
+                  },
+                  "extensions": {
+                    "properties": {
+                      "io.github.agenticstiger.forge.streams": {
+                        "allOf": [
+                          {
+                            "not": {
+                              "required": [
+                                "stream"
+                              ]
+                            },
+                            "description": "a package runs in place of a stream and a mapping: stream is not allowed beside it"
+                          },
+                          {
+                            "not": {
+                              "required": [
+                                "mapping"
+                              ]
+                            },
+                            "description": "a package runs in place of a stream and a mapping: mapping is not allowed beside it"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "$comment": "Without sql, something has to stand in for it, as in FLUID 0.7.7.",
+          "if": {
+            "allOf": [
+              {
+                "required": [
+                  "pattern"
+                ],
+                "properties": {
+                  "pattern": {
+                    "const": "embedded-logic"
+                  }
+                }
+              },
+              {
+                "required": [
+                  "extensions"
+                ],
+                "properties": {
+                  "extensions": {
+                    "required": [
+                      "io.github.agenticstiger.forge.streams"
+                    ],
+                    "properties": {
+                      "io.github.agenticstiger.forge.streams": {}
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "properties": {
+                    "not": {
+                      "required": [
+                        "sql"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "extensions"
+                      ],
+                      "properties": {
+                        "extensions": {
+                          "required": [
+                            "io.github.agenticstiger.forge.streams"
+                          ],
+                          "properties": {
+                            "io.github.agenticstiger.forge.streams": {
+                              "required": [
+                                "flinkManagement",
+                                "stream"
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "required": [
+                            "extensions"
+                          ],
+                          "properties": {
+                            "extensions": {
+                              "required": [
+                                "io.github.agenticstiger.forge.streams"
+                              ],
+                              "properties": {
+                                "io.github.agenticstiger.forge.streams": {
+                                  "required": [
+                                    "stream",
+                                    "mapping"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "required": [
+                            "extensions"
+                          ],
+                          "properties": {
+                            "extensions": {
+                              "required": [
+                                "io.github.agenticstiger.forge.spark"
+                              ],
+                              "properties": {
+                                "io.github.agenticstiger.forge.spark": {}
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "allOf": [
+                        {
+                          "required": [
+                            "extensions"
+                          ],
+                          "properties": {
+                            "extensions": {
+                              "required": [
+                                "io.github.agenticstiger.forge.streams"
+                              ],
+                              "properties": {
+                                "io.github.agenticstiger.forge.streams": {
+                                  "required": [
+                                    "package"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "required": [
+                            "extensions"
+                          ],
+                          "properties": {
+                            "extensions": {
+                              "required": [
+                                "io.github.agenticstiger.forge.spark"
+                              ],
+                              "properties": {
+                                "io.github.agenticstiger.forge.spark": {}
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "properties"
+            ],
+            "properties": {
+              "properties": {
+                "required": [
+                  "sql"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "column": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/column"
+          },
+          "description": "Typed child columns of a struct/row/record."
+        },
+        "element": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "key": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "value": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "type": {
+          "description": "Column data type. Accepts a canonical FLUID/SQL type name (case-insensitive) or a parameterized form such as decimal(18,4) or varchar(255). The enum lists the canonical bare types; the pattern additionally permits case variants and parameter suffixes. An enum names its levels in its parameter list, comma-separated: each level is a word list (enum(IE, United Kingdom)) or a quoted string that may hold any character but a control character, with its own quote doubled, as in SQL string literals (enum('Dr.', '>10000', 'O''Brien', 'a, b')). A list as FLUID 0.7.6 took it, any run of letters, digits, _, -, quotes, commas and spaces, is also accepted, and fluid validate warns when it cannot read the levels. Intentionally generous — it rejects obvious garbage (e.g. MYSTERY_TYPE) while admitting the cross-dialect superset.",
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "string",
+                "text",
+                "varchar",
+                "varchar2",
+                "nvarchar",
+                "char",
+                "nchar",
+                "character",
+                "clob",
+                "int",
+                "integer",
+                "int2",
+                "int4",
+                "int8",
+                "int16",
+                "int32",
+                "int64",
+                "tinyint",
+                "smallint",
+                "mediumint",
+                "bigint",
+                "long",
+                "longint",
+                "serial",
+                "bigserial",
+                "float",
+                "float4",
+                "float8",
+                "float32",
+                "float64",
+                "double",
+                "real",
+                "decimal",
+                "dec",
+                "numeric",
+                "number",
+                "bignumeric",
+                "money",
+                "boolean",
+                "bool",
+                "bit",
+                "date",
+                "time",
+                "datetime",
+                "datetime2",
+                "smalldatetime",
+                "timestamp",
+                "timestamptz",
+                "timestamp_tz",
+                "timestamp_ntz",
+                "timestamp_ltz",
+                "timestampntz",
+                "interval",
+                "year",
+                "variant",
+                "object",
+                "array",
+                "struct",
+                "map",
+                "record",
+                "row",
+                "json",
+                "jsonb",
+                "super",
+                "binary",
+                "varbinary",
+                "bytes",
+                "blob",
+                "bytea",
+                "raw",
+                "geography",
+                "geometry",
+                "geom",
+                "point",
+                "uuid",
+                "uniqueidentifier",
+                "guid",
+                "enum",
+                "hll"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:[eE][nN][uU][mM]\\s*\\(\\s*(?:(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-zİıKſ_\\-]+(?:\\s+[0-9A-Za-zİıKſ_\\-]+)*)\\s*(?:,\\s*(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-zİıKſ_\\-]+(?:\\s+[0-9A-Za-zİıKſ_\\-]+)*)\\s*)*)?\\)|([sSſ][tT][rR][iIİı][nN][gG]|[tT][eE][xX][tT]|[vV][aA][rR][cC][hH][aA][rR]|[vV][aA][rR][cC][hH][aA][rR]2|[nN][vV][aA][rR][cC][hH][aA][rR]|[cC][hH][aA][rR]|[nN][cC][hH][aA][rR]|[cC][hH][aA][rR][aA][cC][tT][eE][rR]|[cC][lL][oO][bB]|[iIİı][nN][tT]|[iIİı][nN][tT][eE][gG][eE][rR]|[iIİı][nN][tT]2|[iIİı][nN][tT]4|[iIİı][nN][tT]8|[iIİı][nN][tT]16|[iIİı][nN][tT]32|[iIİı][nN][tT]64|[tT][iIİı][nN][yY][iIİı][nN][tT]|[sSſ][mM][aA][lL][lL][iIİı][nN][tT]|[mM][eE][dD][iIİı][uU][mM][iIİı][nN][tT]|[bB][iIİı][gG][iIİı][nN][tT]|[lL][oO][nN][gG]|[lL][oO][nN][gG][iIİı][nN][tT]|[sSſ][eE][rR][iIİı][aA][lL]|[bB][iIİı][gG][sSſ][eE][rR][iIİı][aA][lL]|[fF][lL][oO][aA][tT]|[fF][lL][oO][aA][tT]4|[fF][lL][oO][aA][tT]8|[fF][lL][oO][aA][tT]32|[fF][lL][oO][aA][tT]64|[dD][oO][uU][bB][lL][eE]|[rR][eE][aA][lL]|[dD][oO][uU][bB][lL][eE]\\s+[pP][rR][eE][cC][iIİı][sSſ][iIİı][oO][nN]|[dD][eE][cC][iIİı][mM][aA][lL]|[dD][eE][cC]|[nN][uU][mM][eE][rR][iIİı][cC]|[nN][uU][mM][bB][eE][rR]|[bB][iIİı][gG][nN][uU][mM][eE][rR][iIİı][cC]|[mM][oO][nN][eE][yY]|[bB][oO][oO][lL][eE][aA][nN]|[bB][oO][oO][lL]|[bB][iIİı][tT]|[dD][aA][tT][eE]|[tT][iIİı][mM][eE]|[dD][aA][tT][eE][tT][iIİı][mM][eE]|[dD][aA][tT][eE][tT][iIİı][mM][eE]2|[sSſ][mM][aA][lL][lL][dD][aA][tT][eE][tT][iIİı][mM][eE]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[nN][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[lL][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP][nN][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]\\s+[wW][iIİı][tT][hH]([oO][uU][tT])?\\s+[tT][iIİı][mM][eE]\\s+[zZ][oO][nN][eE]|[iIİı][nN][tT][eE][rR][vV][aA][lL]|[yY][eE][aA][rR]|[vV][aA][rR][iIİı][aA][nN][tT]|[oO][bB][jJ][eE][cC][tT]|[aA][rR][rR][aA][yY]|[sSſ][tT][rR][uU][cC][tT]|[mM][aA][pP]|[rR][eE][cC][oO][rR][dD]|[rR][oO][wW]|[jJ][sSſ][oO][nN]|[jJ][sSſ][oO][nN][bB]|[sSſ][uU][pP][eE][rR]|[bB][iIİı][nN][aA][rR][yY]|[vV][aA][rR][bB][iIİı][nN][aA][rR][yY]|[bB][yY][tT][eE][sSſ]|[bB][lL][oO][bB]|[bB][yY][tT][eE][aA]|[rR][aA][wW]|[gG][eE][oO][gG][rR][aA][pP][hH][yY]|[gG][eE][oO][mM][eE][tT][rR][yY]|[gG][eE][oO][mM]|[pP][oO][iIİı][nN][tT]|[uU][uU][iIİı][dD]|[uU][nN][iIİı][qQ][uU][eE][iIİı][dD][eE][nN][tT][iIİı][fF][iIİı][eE][rR]|[gG][uU][iIİı][dD]|[eE][nN][uU][mM]|[hH][lL][lL])(\\s*\\([0-9A-Za-zİıKſ_,\\s'\"\\-]*\\))?)\\s*$"
+            }
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "sensitivity": {
+          "$ref": "#/$defs/sensitivityLevel",
+          "description": "Field-level sensitivity classification for improved policy ergonomics."
+        },
+        "semanticType": {
+          "type": "string",
+          "description": "Semantic meaning (e.g., 'email', 'phone', 'identifier')."
+        },
+        "businessName": {
+          "type": "string",
+          "description": "Business-friendly name for this field."
+        },
+        "businessDefinition": {
+          "type": "string",
+          "description": "Business definition and meaning of this field."
+        },
+        "validationRules": {
+          "type": "array",
+          "description": "Field-level validation constraints.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "range",
+                  "regex",
+                  "enum",
+                  "custom"
+                ]
+              },
+              "constraint": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "quality": {
+          "type": "array",
+          "description": "Column-level data quality rules, in ODCS's own shape — the array that is written straight into `schema[].properties[].quality[]` of the exported ODCS v3.1.0 contract, and the array an imported ODCS column's rules are read back into, inline on the column rather than in the importer's pass-through bucket: the ODPS importer merges a resolved port's `contract` block into its output-port stub and discards the sub-import's root `extensions`, so rules left in that bucket were dropped outright by a FLUID → ODPS → FLUID cycle. The ODCS exporter has always replayed this key verbatim and always read it back on import, but `$defs.column` is `additionalProperties: false` and did not define it, so a column written the way the exporter supports was REFUSED by `fluid validate`: the only way to get a hand-written quality rule into a published contract was to write an invalid contract. Optional and additive — a column without it exports exactly as it does today, with the rules forge derives from `required`, the primary-key tag and `validationRules`. Setting it REPLACES those derived rules for that column rather than adding to them, which is what makes an imported ODCS column round-trip byte-for-byte. The authority for an item's contents is ODCS v3.1.0 `$defs.DataQuality`, deliberately not re-declared here (a copy would drift from the vendored schema, and `fluid odcs validate` already checks an emitted document against it); the keys below are the common ones. Every rule should carry an `id`: it is optional in ODCS, but a DQ engine that labels its results by rule id rejects a contract whose rules have none.",
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]+$",
+                "description": "Stable rule identifier, unique within this column's rules. The pattern is ODCS `$defs.StableId`. Rules forge derives itself are named `<column>-<metric>`."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "library",
+                  "sql",
+                  "custom"
+                ],
+                "description": "ODCS quality check type. text = prose; library = one of ODCS's predefined metrics; sql = a query whose result is compared; custom = a named engine's own check."
+              },
+              "metric": {
+                "type": "string",
+                "enum": [
+                  "nullValues",
+                  "missingValues",
+                  "invalidValues",
+                  "duplicateValues",
+                  "rowCount"
+                ],
+                "description": "Type: library only. The five predefined metrics ODCS v3.1.0 defines; a name outside this list is not a library rule."
+              },
+              "arguments": {
+                "type": "object",
+                "description": "Type: library only. Extra arguments for the metric — `pattern` (a regex) or `validValues` (a list) for invalidValues, as DataHub's ODCS ingestion source reads them."
+              },
+              "query": {
+                "type": "string",
+                "description": "Type: sql only. The query whose result the comparison operator is applied to."
+              },
+              "engine": {
+                "type": "string",
+                "description": "Type: custom only. The engine that runs the check, e.g. soda, great-expectations, dbt."
+              },
+              "implementation": {
+                "description": "Type: custom only. The check as that engine expresses it."
+              },
+              "dimension": {
+                "type": "string",
+                "enum": [
+                  "accuracy",
+                  "completeness",
+                  "conformity",
+                  "consistency",
+                  "coverage",
+                  "timeliness",
+                  "uniqueness"
+                ],
+                "description": "The data quality dimension the rule measures."
+              },
+              "description": {
+                "type": "string"
+              },
+              "severity": {
+                "type": "string",
+                "description": "Severity of a failure. ODCS types this as a free string and documents info / warning / error by example."
+              },
+              "unit": {
+                "type": "string",
+                "description": "Unit the comparison is in, usually rows (the default) or percent."
+              }
+            }
+          }
+        },
+        "identifierFormat": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The identifier formats of this string column (RFC-data-rules.md section 3), a list of alternatives. A value has the format when it is one of an alternative's prefixes followed by a string its mask matches. Alternatives must not overlap, a foreign-key column repeats its target column's format or declares none, and placeholders are exempt. Consumers match one anchored regex compiled from it; uniqueness comes from the column's key, not from the format.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mask"
+            ],
+            "properties": {
+              "prefixes": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[ -~]*$"
+                },
+                "description": "Literal prefixes, printable ASCII. One empty prefix when left out."
+              },
+              "mask": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "COBOL PICTURE style: 9 is a digit, A an upper-case ASCII letter, X an upper-case ASCII letter or a digit; a backslash makes the next character literal (\\A), and every other printable ASCII character stands for itself. At least one symbol; no repeat counts (write 99999, not 9(5))."
+              }
+            }
+          },
+          "examples": [
+            [
+              {
+                "prefixes": [
+                  "MSC",
+                  "TWR"
+                ],
+                "mask": "99999"
+              },
+              {
+                "prefixes": [
+                  "LEGACY-"
+                ],
+                "mask": "A9-99AA"
+              }
+            ]
+          ]
+        },
+        "placeholders": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Placeholder values of this string column: stand-ins for a real value that is not known yet, such as TBD_0042 (RFC-data-rules.md section 4). A value is a placeholder when it equals one of values or starts with one of prefixes, case-sensitively; NULL never is. A placeholder is exempt from the column's own value checks (identifierFormat, validationRules, its enum) and an ordinary value everywhere else. One mustBe* operator with unit bounds the placeholder rows; without one they are declared and reported, never failed. A sentinel that stands for no value (UNKNOWN for NULL) is a quality[] missingValues rule instead.",
+          "properties": {
+            "values": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Whole values that are placeholders."
+            },
+            "prefixes": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "A value that starts with one of these is a placeholder."
+            },
+            "mustBe": {
+              "$ref": "#/$defs/violationBound",
+              "description": "Exactly this many placeholder rows."
+            },
+            "mustBeLessThan": {
+              "$ref": "#/$defs/violationBound",
+              "description": "Fewer placeholder rows than this."
+            },
+            "mustBeLessOrEqualTo": {
+              "$ref": "#/$defs/violationBound",
+              "description": "At most this many placeholder rows."
+            },
+            "mustBeGreaterThan": {
+              "$ref": "#/$defs/violationBound",
+              "description": "More placeholder rows than this."
+            },
+            "mustBeGreaterOrEqualTo": {
+              "$ref": "#/$defs/violationBound",
+              "description": "At least this many placeholder rows."
+            },
+            "mustBeBetween": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "$ref": "#/$defs/violationBound"
+              },
+              "description": "From lo to hi placeholder rows, both included, with lo below hi."
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "rows",
+                "percent"
+              ],
+              "default": "rows",
+              "description": "Rows counts placeholder rows; percent counts them per 100 rows of the expose."
+            }
+          },
+          "examples": [
+            {
+              "values": [
+                "XXXXX"
+              ],
+              "prefixes": [
+                "TBD_"
+              ],
+              "mustBeLessOrEqualTo": 1,
+              "unit": "percent"
+            }
+          ]
+        },
+        "sharedAttribute": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.]*$",
+          "description": "The attribute this column carries with every other column of the contract that names the same one (RFC-data-rules.md section 5). The owner is the member that every other member reaches through relationships, following to, on exactly one path; on every row whose path reaches an owner row, a member IS NOT DISTINCT FROM the owner. Never inferred from column names, and not semanticType, which stays a kind of value such as email."
+        },
+        "protobuf": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "field"
+          ],
+          "properties": {
+            "field": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 536870911,
+              "not": {
+                "minimum": 19000,
+                "maximum": 19999
+              },
+              "description": "The column's field number in the .proto forge generates when the topic's value is Protobuf (binding.serialization.value: protobuf). Unique within its message (the top level, or the struct it sits in); 1 to 536870911 except 19000 to 19999, which Protobuf reserves. A field number names the field on the wire, so it never changes once data is written."
+            }
+          },
+          "description": "How this column is written when the topic's value is Protobuf (binding.serialization.value: protobuf). Every column of such an expose, nested struct fields included, needs one."
+        },
+        "tags": {
+          "$ref": "#/$defs/tags",
+          "description": "Field-level tags for categorization and data governance."
+        },
+        "labels": {
+          "$ref": "#/$defs/labels",
+          "description": "Field-level labels for metadata and automation."
+        }
+      }
+    },
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.streams": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.streams": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "isoDuration": {
+      "type": "string",
+      "pattern": "^P(?!$)(\\d+Y)?(\\d+M)?(\\d+W)?(\\d+D)?(T(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+      "description": "ISO-8601 duration (e.g., P1D, PT15M, P2Y6M)."
+    },
+    "labels": {
+      "type": "object",
+      "description": "Key-value labels for structured metadata and automation. Consistent pattern used throughout FLUID objects.",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Label values are always strings for consistency and tooling compatibility."
+      },
+      "examples": [
+        {
+          "team": "customer-analytics",
+          "criticality": "high",
+          "cost-center": "engineering",
+          "retention": "7-years",
+          "region": "us-central1",
+          "business-name": "Customer Profiles",
+          "data-category": "analytical"
+        }
+      ]
+    },
+    "nestedType": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "allOf": [
+            {
+              "description": "Column data type. Accepts a canonical FLUID/SQL type name (case-insensitive) or a parameterized form such as decimal(18,4) or varchar(255). The enum lists the canonical bare types; the pattern additionally permits case variants and parameter suffixes. An enum names its levels in its parameter list, comma-separated: each level is a word list (enum(IE, United Kingdom)) or a quoted string that may hold any character but a control character, with its own quote doubled, as in SQL string literals (enum('Dr.', '>10000', 'O''Brien', 'a, b')). A list as FLUID 0.7.6 took it, any run of letters, digits, _, -, quotes, commas and spaces, is also accepted, and fluid validate warns when it cannot read the levels. Intentionally generous — it rejects obvious garbage (e.g. MYSTERY_TYPE) while admitting the cross-dialect superset.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "string",
+                    "text",
+                    "varchar",
+                    "varchar2",
+                    "nvarchar",
+                    "char",
+                    "nchar",
+                    "character",
+                    "clob",
+                    "int",
+                    "integer",
+                    "int2",
+                    "int4",
+                    "int8",
+                    "int16",
+                    "int32",
+                    "int64",
+                    "tinyint",
+                    "smallint",
+                    "mediumint",
+                    "bigint",
+                    "long",
+                    "longint",
+                    "serial",
+                    "bigserial",
+                    "float",
+                    "float4",
+                    "float8",
+                    "float32",
+                    "float64",
+                    "double",
+                    "real",
+                    "decimal",
+                    "dec",
+                    "numeric",
+                    "number",
+                    "bignumeric",
+                    "money",
+                    "boolean",
+                    "bool",
+                    "bit",
+                    "date",
+                    "time",
+                    "datetime",
+                    "datetime2",
+                    "smalldatetime",
+                    "timestamp",
+                    "timestamptz",
+                    "timestamp_tz",
+                    "timestamp_ntz",
+                    "timestamp_ltz",
+                    "timestampntz",
+                    "interval",
+                    "year",
+                    "variant",
+                    "object",
+                    "array",
+                    "struct",
+                    "map",
+                    "record",
+                    "row",
+                    "json",
+                    "jsonb",
+                    "super",
+                    "binary",
+                    "varbinary",
+                    "bytes",
+                    "blob",
+                    "bytea",
+                    "raw",
+                    "geography",
+                    "geometry",
+                    "geom",
+                    "point",
+                    "uuid",
+                    "uniqueidentifier",
+                    "guid",
+                    "enum",
+                    "hll"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*(?:[eE][nN][uU][mM]\\s*\\(\\s*(?:(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-zİıKſ_\\-]+(?:\\s+[0-9A-Za-zİıKſ_\\-]+)*)\\s*(?:,\\s*(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-zİıKſ_\\-]+(?:\\s+[0-9A-Za-zİıKſ_\\-]+)*)\\s*)*)?\\)|([sSſ][tT][rR][iIİı][nN][gG]|[tT][eE][xX][tT]|[vV][aA][rR][cC][hH][aA][rR]|[vV][aA][rR][cC][hH][aA][rR]2|[nN][vV][aA][rR][cC][hH][aA][rR]|[cC][hH][aA][rR]|[nN][cC][hH][aA][rR]|[cC][hH][aA][rR][aA][cC][tT][eE][rR]|[cC][lL][oO][bB]|[iIİı][nN][tT]|[iIİı][nN][tT][eE][gG][eE][rR]|[iIİı][nN][tT]2|[iIİı][nN][tT]4|[iIİı][nN][tT]8|[iIİı][nN][tT]16|[iIİı][nN][tT]32|[iIİı][nN][tT]64|[tT][iIİı][nN][yY][iIİı][nN][tT]|[sSſ][mM][aA][lL][lL][iIİı][nN][tT]|[mM][eE][dD][iIİı][uU][mM][iIİı][nN][tT]|[bB][iIİı][gG][iIİı][nN][tT]|[lL][oO][nN][gG]|[lL][oO][nN][gG][iIİı][nN][tT]|[sSſ][eE][rR][iIİı][aA][lL]|[bB][iIİı][gG][sSſ][eE][rR][iIİı][aA][lL]|[fF][lL][oO][aA][tT]|[fF][lL][oO][aA][tT]4|[fF][lL][oO][aA][tT]8|[fF][lL][oO][aA][tT]32|[fF][lL][oO][aA][tT]64|[dD][oO][uU][bB][lL][eE]|[rR][eE][aA][lL]|[dD][oO][uU][bB][lL][eE]\\s+[pP][rR][eE][cC][iIİı][sSſ][iIİı][oO][nN]|[dD][eE][cC][iIİı][mM][aA][lL]|[dD][eE][cC]|[nN][uU][mM][eE][rR][iIİı][cC]|[nN][uU][mM][bB][eE][rR]|[bB][iIİı][gG][nN][uU][mM][eE][rR][iIİı][cC]|[mM][oO][nN][eE][yY]|[bB][oO][oO][lL][eE][aA][nN]|[bB][oO][oO][lL]|[bB][iIİı][tT]|[dD][aA][tT][eE]|[tT][iIİı][mM][eE]|[dD][aA][tT][eE][tT][iIİı][mM][eE]|[dD][aA][tT][eE][tT][iIİı][mM][eE]2|[sSſ][mM][aA][lL][lL][dD][aA][tT][eE][tT][iIİı][mM][eE]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[nN][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[lL][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP][nN][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]\\s+[wW][iIİı][tT][hH]([oO][uU][tT])?\\s+[tT][iIİı][mM][eE]\\s+[zZ][oO][nN][eE]|[iIİı][nN][tT][eE][rR][vV][aA][lL]|[yY][eE][aA][rR]|[vV][aA][rR][iIİı][aA][nN][tT]|[oO][bB][jJ][eE][cC][tT]|[aA][rR][rR][aA][yY]|[sSſ][tT][rR][uU][cC][tT]|[mM][aA][pP]|[rR][eE][cC][oO][rR][dD]|[rR][oO][wW]|[jJ][sSſ][oO][nN]|[jJ][sSſ][oO][nN][bB]|[sSſ][uU][pP][eE][rR]|[bB][iIİı][nN][aA][rR][yY]|[vV][aA][rR][bB][iIİı][nN][aA][rR][yY]|[bB][yY][tT][eE][sSſ]|[bB][lL][oO][bB]|[bB][yY][tT][eE][aA]|[rR][aA][wW]|[gG][eE][oO][gG][rR][aA][pP][hH][yY]|[gG][eE][oO][mM][eE][tT][rR][yY]|[gG][eE][oO][mM]|[pP][oO][iIİı][nN][tT]|[uU][uU][iIİı][dD]|[uU][nN][iIİı][qQ][uU][eE][iIİı][dD][eE][nN][tT][iIİı][fF][iIİı][eE][rR]|[gG][uU][iIİı][dD]|[eE][nN][uU][mM]|[hH][lL][lL])(\\s*\\([0-9A-Za-zİıKſ_,\\s'\"\\-]*\\))?)\\s*$"
+                }
+              ]
+            }
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "key": {
+          "$ref": "#/$defs/nestedType"
+        },
+        "value": {
+          "$ref": "#/$defs/nestedType"
+        }
+      }
+    },
+    "ofBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "How a Spark or streaming build reads and writes. At the build.",
+      "properties": {
+        "package": {
+          "$ref": "#/$defs/sparkPackage",
+          "description": "A prebuilt PySpark package a batch Spark build runs by its sha256 digest, in place of sql, stream and mapping."
+        },
+        "stream": {
+          "$ref": "#/$defs/streamSource",
+          "description": "The stream the build reads. On a managed Flink build (flinkManagement) sql is optional, and on a Spark build with a mapping it is too: the lane writes the query from the mapping instead. Elsewhere the stream describes what the build's own sql reads."
+        },
+        "mapping": {
+          "$ref": "#/$defs/recordMapping",
+          "description": "How the stream's records become the output's rows. Requires stream, and replaces sql."
+        },
+        "changes": {
+          "type": "string",
+          "enum": [
+            "append",
+            "apply"
+          ],
+          "description": "What a change-data-capture build's Iceberg sink does with each change event. append: every event becomes a row. apply: inserts, updates and deletes are applied to the table by its key, so the table holds the source's current rows; deleted rows are removed. The key is the source table's primary key, which the sink reads from each change event; apply needs the written expose to mark it in contract.schema (semanticType: primary_key or identifier, or labels.constraint: primary_key), naming the same columns as the source's primary key: forge cannot read the source key before the run, and the sink applies by the source's key whatever the contract names. Read by the embedded Debezium Server sink forge-cli derives. Kafka Connect's Iceberg sink appends every record, so apply is refused there. A derived embedded Debezium Iceberg sink that writes an expose with a key column must declare it."
+        },
+        "flinkManagement": {
+          "type": "string",
+          "enum": [
+            "operator",
+            "session"
+          ],
+          "description": "Forge runs the build as a managed Flink job: operator on the Flink Kubernetes Operator, session through a Flink SQL Gateway. It stands at parameters.flink.management of FLUID 0.7.7; the other settings of the job stay in properties.parameters.flink."
+        }
+      },
+      "dependentRequired": {
+        "mapping": [
+          "stream"
+        ]
+      }
+    },
+    "recordExplode": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One output row per element of an array. A record whose array is null or empty produces no row.",
+      "required": [
+        "path",
+        "as"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*|\\['[^'\\\\\\u0000-\\u001f\\u007f]{1,256}'\\])*(?![\\s\\S])",
+          "description": "The array: a stream column or a nested field, such as items or order.lines."
+        },
+        "as": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?![\\s\\S])",
+          "description": "The element's name in mapping paths: item.sku for a field of a struct element, item for a scalar element."
+        }
+      }
+    },
+    "recordMapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How the stream's records become the output's rows. An output column the mapping does not list, nested fields included, is read from the stream column or field at the same path, and keeps its type: so a stream landed as it is, flat or nested, needs no mapping. forge-cli writes the query from the mapping and checks every output column's type and nullability against it before anything deploys; no contract text reaches the job's SQL.",
+      "properties": {
+        "explode": {
+          "$ref": "#/$defs/recordExplode"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/recordMappingColumn"
+          },
+          "description": "Output columns, or nested fields of them, that are read from another path, renamed or converted."
+        }
+      }
+    },
+    "recordMappingColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where one output column, or one nested field of one, is read from.",
+      "required": [
+        "name",
+        "from"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![\\s\\S])",
+          "description": "The output column, or a field of a struct output column as a dotted path (customer.id). Mapping a nested field builds that struct from the paths given, so a nested output can be written from fields that are flat or elsewhere in the record."
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*|\\['[^'\\\\\\u0000-\\u001f\\u007f]{1,256}'\\])*(?![\\s\\S])",
+          "description": "The source: a stream column (value, key or metadata), a nested field (customer.address.country), a map entry (attributes['channel'], null when the key is absent) or the exploded element (item.sku)."
+        },
+        "cast": {
+          "description": "Convert the source to this type: binary to string (UTF-8), or a widening (int to long, float to double, a decimal to a wider precision at the same scale, a timestamp to a finer precision).",
+          "allOf": [
+            {
+              "description": "Column data type. Accepts a canonical FLUID/SQL type name (case-insensitive) or a parameterized form such as decimal(18,4) or varchar(255). The enum lists the canonical bare types; the pattern additionally permits case variants and parameter suffixes. An enum names its levels in its parameter list, comma-separated: each level is a word list (enum(IE, United Kingdom)) or a quoted string that may hold any character but a control character, with its own quote doubled, as in SQL string literals (enum('Dr.', '>10000', 'O''Brien', 'a, b')). A list as FLUID 0.7.6 took it, any run of letters, digits, _, -, quotes, commas and spaces, is also accepted, and fluid validate warns when it cannot read the levels. Intentionally generous — it rejects obvious garbage (e.g. MYSTERY_TYPE) while admitting the cross-dialect superset.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "string",
+                    "text",
+                    "varchar",
+                    "varchar2",
+                    "nvarchar",
+                    "char",
+                    "nchar",
+                    "character",
+                    "clob",
+                    "int",
+                    "integer",
+                    "int2",
+                    "int4",
+                    "int8",
+                    "int16",
+                    "int32",
+                    "int64",
+                    "tinyint",
+                    "smallint",
+                    "mediumint",
+                    "bigint",
+                    "long",
+                    "longint",
+                    "serial",
+                    "bigserial",
+                    "float",
+                    "float4",
+                    "float8",
+                    "float32",
+                    "float64",
+                    "double",
+                    "real",
+                    "decimal",
+                    "dec",
+                    "numeric",
+                    "number",
+                    "bignumeric",
+                    "money",
+                    "boolean",
+                    "bool",
+                    "bit",
+                    "date",
+                    "time",
+                    "datetime",
+                    "datetime2",
+                    "smalldatetime",
+                    "timestamp",
+                    "timestamptz",
+                    "timestamp_tz",
+                    "timestamp_ntz",
+                    "timestamp_ltz",
+                    "timestampntz",
+                    "interval",
+                    "year",
+                    "variant",
+                    "object",
+                    "array",
+                    "struct",
+                    "map",
+                    "record",
+                    "row",
+                    "json",
+                    "jsonb",
+                    "super",
+                    "binary",
+                    "varbinary",
+                    "bytes",
+                    "blob",
+                    "bytea",
+                    "raw",
+                    "geography",
+                    "geometry",
+                    "geom",
+                    "point",
+                    "uuid",
+                    "uniqueidentifier",
+                    "guid",
+                    "enum",
+                    "hll"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "pattern": "^\\s*(?:[eE][nN][uU][mM]\\s*\\(\\s*(?:(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-zİıKſ_\\-]+(?:\\s+[0-9A-Za-zİıKſ_\\-]+)*)\\s*(?:,\\s*(?:'(?:[^'\\x00-\\x1f\\x7f-\\x9f]|'')*'|\"(?:[^\"\\x00-\\x1f\\x7f-\\x9f]|\"\")*\"|[0-9A-Za-zİıKſ_\\-]+(?:\\s+[0-9A-Za-zİıKſ_\\-]+)*)\\s*)*)?\\)|([sSſ][tT][rR][iIİı][nN][gG]|[tT][eE][xX][tT]|[vV][aA][rR][cC][hH][aA][rR]|[vV][aA][rR][cC][hH][aA][rR]2|[nN][vV][aA][rR][cC][hH][aA][rR]|[cC][hH][aA][rR]|[nN][cC][hH][aA][rR]|[cC][hH][aA][rR][aA][cC][tT][eE][rR]|[cC][lL][oO][bB]|[iIİı][nN][tT]|[iIİı][nN][tT][eE][gG][eE][rR]|[iIİı][nN][tT]2|[iIİı][nN][tT]4|[iIİı][nN][tT]8|[iIİı][nN][tT]16|[iIİı][nN][tT]32|[iIİı][nN][tT]64|[tT][iIİı][nN][yY][iIİı][nN][tT]|[sSſ][mM][aA][lL][lL][iIİı][nN][tT]|[mM][eE][dD][iIİı][uU][mM][iIİı][nN][tT]|[bB][iIİı][gG][iIİı][nN][tT]|[lL][oO][nN][gG]|[lL][oO][nN][gG][iIİı][nN][tT]|[sSſ][eE][rR][iIİı][aA][lL]|[bB][iIİı][gG][sSſ][eE][rR][iIİı][aA][lL]|[fF][lL][oO][aA][tT]|[fF][lL][oO][aA][tT]4|[fF][lL][oO][aA][tT]8|[fF][lL][oO][aA][tT]32|[fF][lL][oO][aA][tT]64|[dD][oO][uU][bB][lL][eE]|[rR][eE][aA][lL]|[dD][oO][uU][bB][lL][eE]\\s+[pP][rR][eE][cC][iIİı][sSſ][iIİı][oO][nN]|[dD][eE][cC][iIİı][mM][aA][lL]|[dD][eE][cC]|[nN][uU][mM][eE][rR][iIİı][cC]|[nN][uU][mM][bB][eE][rR]|[bB][iIİı][gG][nN][uU][mM][eE][rR][iIİı][cC]|[mM][oO][nN][eE][yY]|[bB][oO][oO][lL][eE][aA][nN]|[bB][oO][oO][lL]|[bB][iIİı][tT]|[dD][aA][tT][eE]|[tT][iIİı][mM][eE]|[dD][aA][tT][eE][tT][iIİı][mM][eE]|[dD][aA][tT][eE][tT][iIİı][mM][eE]2|[sSſ][mM][aA][lL][lL][dD][aA][tT][eE][tT][iIİı][mM][eE]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[nN][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]_[lL][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP][nN][tT][zZ]|[tT][iIİı][mM][eE][sSſ][tT][aA][mM][pP]\\s+[wW][iIİı][tT][hH]([oO][uU][tT])?\\s+[tT][iIİı][mM][eE]\\s+[zZ][oO][nN][eE]|[iIİı][nN][tT][eE][rR][vV][aA][lL]|[yY][eE][aA][rR]|[vV][aA][rR][iIİı][aA][nN][tT]|[oO][bB][jJ][eE][cC][tT]|[aA][rR][rR][aA][yY]|[sSſ][tT][rR][uU][cC][tT]|[mM][aA][pP]|[rR][eE][cC][oO][rR][dD]|[rR][oO][wW]|[jJ][sSſ][oO][nN]|[jJ][sSſ][oO][nN][bB]|[sSſ][uU][pP][eE][rR]|[bB][iIİı][nN][aA][rR][yY]|[vV][aA][rR][bB][iIİı][nN][aA][rR][yY]|[bB][yY][tT][eE][sSſ]|[bB][lL][oO][bB]|[bB][yY][tT][eE][aA]|[rR][aA][wW]|[gG][eE][oO][gG][rR][aA][pP][hH][yY]|[gG][eE][oO][mM][eE][tT][rR][yY]|[gG][eE][oO][mM]|[pP][oO][iIİı][nN][tT]|[uU][uU][iIİı][dD]|[uU][nN][iIİı][qQ][uU][eE][iIİı][dD][eE][nN][tT][iIİı][fF][iIİı][eE][rR]|[gG][uU][iIİı][dD]|[eE][nN][uU][mM]|[hH][lL][lL])(\\s*\\([0-9A-Za-zİıKſ_,\\s'\"\\-]*\\))?)\\s*$"
+                }
+              ]
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "maskAtIngest": {
+          "enum": [
+            "hash"
+          ],
+          "description": "Mask the value before it lands. hash = HMAC-SHA256 keyed by parameters.spark.maskKeySecretArn, lowercase hex; null stays null. The raw value never reaches the table, and a keyed digest cannot be reversed by hashing a dictionary of likely values. Opt-in: the default masking is a protected view derived from the table."
+        }
+      }
+    },
+    "schemaRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The schema registry that holds a topic's record schema, one definition for every engine. kind glue is the AWS Glue Schema Registry (IAM authentication, so no secret); kind confluent is the Confluent Schema Registry or a registry that serves its REST API. Who owns the subject decides what forge does with it: a stream a build reads (streamSource.registry) is the producer's, so its subject is verified against the declared schema and never written; a topic an expose produces has its subject registered with this compatibility. The two older spellings stay valid and read as this definition: an acquisition build's kafka-connect schema_registry {url, auth} is {kind: confluent, url, auth}, and a managed Flink build's parameters.flink.source.schemaRegistryUrl is {kind: confluent, url}.",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "glue",
+            "confluent"
+          ],
+          "description": "Glue: AWS Glue Schema Registry. confluent: Confluent Schema Registry REST API."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?(?![\\s\\S])",
+          "description": "Kind confluent only, and required there: the registry's REST endpoint, http or https, with no credentials, query or fragment in it (credentials go in auth). Sending anything to the host is subject to the operator's egress policy."
+        },
+        "registryName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_$#.-]{1,255}(?![\\s\\S])",
+          "description": "Kind glue only: the Glue registry's name. Absent: default-registry, the registry Glue uses when none is named."
+        },
+        "subject": {
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001f\\u007f]{1,255}(?![\\s\\S])",
+          "description": "The subject (confluent) or schema name (glue) that holds the record value's schema. Absent: <topic>-value, the Confluent TopicNameStrategy name, on both kinds."
+        },
+        "version": {
+          "oneOf": [
+            {
+              "const": "latest"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ],
+          "default": "latest",
+          "description": "The schema version to verify against or read with: latest, or a version number from 1."
+        },
+        "compatibility": {
+          "enum": [
+            "NONE",
+            "DISABLED",
+            "BACKWARD",
+            "BACKWARD_ALL",
+            "FORWARD",
+            "FORWARD_ALL",
+            "FULL",
+            "FULL_ALL",
+            "BACKWARD_TRANSITIVE",
+            "FORWARD_TRANSITIVE",
+            "FULL_TRANSITIVE"
+          ],
+          "description": "The compatibility mode a produced subject is registered with. Glue accepts NONE, DISABLED, BACKWARD, BACKWARD_ALL, FORWARD, FORWARD_ALL, FULL and FULL_ALL; Confluent accepts NONE, BACKWARD, BACKWARD_TRANSITIVE, FORWARD, FORWARD_TRANSITIVE, FULL and FULL_TRANSITIVE. Absent: backward and transitive, BACKWARD_ALL on Glue and BACKWARD_TRANSITIVE on Confluent. A consumed subject's mode is the producer's, so this is not applied to it."
+        },
+        "auth": {
+          "description": "Kind confluent only: the registry credential, as a secret reference, the same shape as kafka-connect schema_registry.auth. Glue authenticates with the job's IAM role.",
+          "allOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretRef": {
+                  "$ref": "#/$defs/secretRef"
+                }
+              }
+            }
+          ]
+        },
+        "rules": {
+          "type": "boolean",
+          "default": false,
+          "description": "Kind confluent only, on a subject an expose produces, and Avro only: true registers the expose's error-severity row checks (contract.invariants[] with a check and no mustBe* bound) as Confluent data-contract rules (CEL CONDITION rules in mode WRITE, onFailure ERROR) that Confluent's serializers enforce on every record. Other invariants (derive, aggregate, dependency, a check with a bound, a warning or info check) are reported as not enforced by the registry; a check with no exact CEL form is refused. Needs Confluent Platform Enterprise 7.4+ with the rule set extension, or Confluent Cloud's Stream Governance Advanced package."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "glue"
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "url"
+                  ]
+                },
+                "description": "Url is for kind: confluent; a Glue registry is named by registryName"
+              },
+              {
+                "not": {
+                  "required": [
+                    "auth"
+                  ]
+                },
+                "description": "Auth is for kind: confluent; a Glue registry authenticates with the job's IAM role"
+              },
+              {
+                "not": {
+                  "required": [
+                    "rules"
+                  ]
+                },
+                "description": "Rules is for kind: confluent; Glue has no data-contract rules"
+              },
+              {
+                "properties": {
+                  "subject": {
+                    "pattern": "^[A-Za-z0-9_$#.-]{1,255}(?![\\s\\S])",
+                    "description": "A Glue schema name: letters, digits and _ $ # . - (Glue CreateSchema SchemaName)."
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "compatibility": {
+                    "enum": [
+                      "NONE",
+                      "DISABLED",
+                      "BACKWARD",
+                      "BACKWARD_ALL",
+                      "FORWARD",
+                      "FORWARD_ALL",
+                      "FULL",
+                      "FULL_ALL"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "confluent"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "url"
+            ],
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "registryName"
+                  ]
+                },
+                "description": "RegistryName is for kind: glue; a Confluent registry is addressed by url"
+              },
+              {
+                "properties": {
+                  "compatibility": {
+                    "enum": [
+                      "NONE",
+                      "BACKWARD",
+                      "BACKWARD_TRANSITIVE",
+                      "FORWARD",
+                      "FORWARD_TRANSITIVE",
+                      "FULL",
+                      "FULL_TRANSITIVE"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "secretRef": {
+      "type": "string",
+      "description": "A reference to a secret held in a store, never the secret itself: a contract names a secret and never carries one. Grammar: <scheme>://<locator>[#field][?version=n]. Schemes: env, file, vault, aws-sm, gcp-sm, azure-kv; aliases openbao (vault), aws (aws-sm), gcp (gcp-sm) and azure (azure-kv) are accepted; any other lower-case scheme (such as op://) is passed to the pack that resolves it. #field picks one key of a secret that holds several; ?version= pins a version where the store keeps them.",
+      "anyOf": [
+        {
+          "title": "env",
+          "pattern": "^env://[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        {
+          "title": "file",
+          "pattern": "^file://(/(?!\\.{1,2}(/|$))[^/\\s#?\\x00-\\x1f\\x7f-\\x9f]+)+$"
+        },
+        {
+          "title": "vault",
+          "pattern": "^(vault|openbao)://[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_@=+-][A-Za-z0-9_.@=+-]*)+#[A-Za-z0-9_.@-]+(\\?version=[1-9][0-9]*)?$"
+        },
+        {
+          "title": "aws-sm",
+          "pattern": "^(aws-sm|aws)://(arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+|[A-Za-z0-9/_+=.@-]{1,512})(#[A-Za-z0-9_.@-]+)?(\\?version=[A-Za-z0-9-]{32,64})?$"
+        },
+        {
+          "title": "gcp-sm",
+          "pattern": "^(gcp-sm|gcp)://projects/[a-z0-9-]+/secrets/[A-Za-z0-9_-]{1,255}(/versions/([1-9][0-9]*|latest))?$"
+        },
+        {
+          "title": "azure-kv",
+          "pattern": "^(azure-kv|azure)://[A-Za-z0-9-]{3,24}/[A-Za-z0-9-]{1,127}(\\?version=[0-9a-f]{32})?$"
+        },
+        {
+          "title": "pack",
+          "pattern": "^(?!(env|file|vault|openbao|aws-sm|aws|gcp-sm|gcp|azure-kv|azure)://)[a-z][a-z0-9+.-]*://(?![^/#?]*:[^/#?]*@)[^\\s#?\\x00-\\x1f\\x7f-\\x9f]+(#[A-Za-z0-9_.@-]+)?(\\?version=[A-Za-z0-9._-]+)?$"
+        }
+      ]
+    },
+    "sensitivityLevel": {
+      "type": "string",
+      "enum": [
+        "none",
+        "internal",
+        "confidential",
+        "restricted",
+        "pii",
+        "phi",
+        "cleartext",
+        "treated",
+        "anonymized",
+        "pseudonymized",
+        "tokenized",
+        "encrypted"
+      ],
+      "description": "Unified data sensitivity classification."
+    },
+    "sparkPackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A prebuilt PySpark package a Spark build runs in place of sql or a mapping, in the package member of the streams extension of an embedded-logic build with engine: spark and the Spark extension, a batch build. forge's runner reads the copy fluid apply made beside the job config, refuses it unless its sha256 is the pin, puts it on the Python path and calls the entry point as fn(spark, context), context.arguments holding arguments. The function returns a DataFrame and the runner writes it: the columns and their types must be the output's contract.schema, a row whose required value is null goes to the dead letters (without them it fails the run), and the run replaces the partitions its rows hold, as a SQL batch build does. While the function runs the session refuses writes, and a commit to the output or its dead letters that the runner did not make fails the run. Pure Python only: Python imports no compiled extension from a zip, so a dependency with one belongs in the runtime's image or environment.",
+      "required": [
+        "uri",
+        "sha256",
+        "entryPoint"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "pattern": "^(?:s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]/|file:///)(?:(?!\\.{1,2}/)[A-Za-z0-9._=+-]+/)*[A-Za-z0-9._=+-]+\\.(?:whl|zip)(?![\\s\\S])",
+          "maxLength": 1024,
+          "description": "The package as its team published it, a .whl or a .zip: s3://<bucket>/<key> for the AWS runtimes, file:///<path> on the machine fluid apply runs on for runtime local. On AWS fluid apply copies the object into the build's artifact prefix only when S3's SHA-256 checksum of it is the pin, so publish it single-part with --checksum-algorithm SHA256 (aws s3api put-object). The operator lists where packages may come from in FLUID_SPARK_PACKAGE_ALLOWLIST."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}(?![\\s\\S])",
+          "description": "The package's sha256, as sha256sum prints it: 64 lowercase hex characters. The run refuses any other bytes."
+        },
+        "entryPoint": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![\\s\\S])",
+          "maxLength": 512,
+          "description": "The function the runner calls, as an entry-point object reference, <module>:<attribute>[.<attribute>] (orders_pkg.jobs:merge_orders). The module must come from the package."
+        },
+        "arguments": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,127}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "description": "Strings the function reads as context.arguments, name to value (source: commerce.orders_raw)."
+        },
+        "deadLetter": {
+          "$ref": "#/$defs/sparkPackageDeadLetter"
+        }
+      }
+    },
+    "sparkPackageDeadLetter": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What forge's Spark runner does with a row of a package's output that fails the contract's checks: a required value that is null, at any depth. With deadLetter, each such row goes to an Iceberg table beside the output, with the reason, the row as JSON, the run and the package's sha256, and the run writes the other rows; without it, or with enabled: false, any such row fails the run and nothing is written. The keys follow the deadLetter of a stream.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "False: no dead letters; a row that fails the checks fails the run (an overlay can switch it off per environment)."
+        },
+        "table": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,254}(?![\\s\\S])",
+          "description": "The table's name in the output's database. Absent: <output table>__dead_letter."
+        },
+        "maxRecordsBeforeAbort": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 10000,
+          "description": "The run fails, after its dead letters have landed and before the output is written, once more rows than this fail the checks (0: any one)."
+        }
+      }
+    },
+    "streamKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The record key, read as columns next to the value's. A record without a key reads its key columns as null.",
+      "required": [
+        "format",
+        "schema"
+      ],
+      "properties": {
+        "format": {
+          "enum": [
+            "raw",
+            "json",
+            "avro-confluent"
+          ],
+          "description": "Raw: the key's bytes as one column, of type string (UTF-8) or binary. json and avro-confluent: a key record whose fields are the schema's columns."
+        },
+        "schema": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/column"
+          },
+          "description": "The key's fields, as columns: exactly one for raw."
+        },
+        "prefix": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?![\\s\\S])",
+          "description": "Put in front of every key column's name, so a key field can share its name with a value field (a Debezium key repeats the value's id). A mapping names the prefixed column."
+        }
+      }
+    },
+    "streamMetadataColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One piece of Kafka record metadata, read as a column. Its type is fixed by what it reads: topic string, partition int, offset long, timestamp timestamp_ltz(3), timestamp-type string, headers map<string, binary> and leader-epoch int. leader-epoch is null when the broker does not report it; the others are never null.",
+      "required": [
+        "name",
+        "from"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The column's name, unique among the stream's value, key and metadata columns."
+        },
+        "from": {
+          "enum": [
+            "topic",
+            "partition",
+            "offset",
+            "timestamp",
+            "timestamp-type",
+            "headers",
+            "leader-epoch"
+          ],
+          "description": "The metadata the column reads."
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "streamSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The Kafka records a streaming build reads, described apart from the engine that reads them: one topic, how its values are encoded, the value's fields, an optional key, and Kafka record metadata read as columns. The value and key schemas are lists of columns, the same shape as an expose's contract.schema, so one fragment can describe a topic and a table that lands it. Brokers and consumer groups are the engine's parameters, not part of the stream. the registry that holds the value schema, and how the engine reads the topic (trigger, watermark, checkpoint, startingOffsets), are engine-neutral and live here.",
+      "required": [
+        "kind",
+        "topic",
+        "format",
+        "schema"
+      ],
+      "properties": {
+        "kind": {
+          "const": "kafka",
+          "description": "The streaming system. Only kafka."
+        },
+        "topic": {
+          "type": "string",
+          "pattern": "^(?!\\.\\.?(?![\\s\\S]))[A-Za-z0-9._-]{1,249}(?![\\s\\S])",
+          "description": "One Kafka topic, by name: Kafka's legal characters (not . or ..), no pattern and no list."
+        },
+        "format": {
+          "enum": [
+            "json",
+            "avro-confluent"
+          ],
+          "description": "How record values are encoded. json: one JSON object per record; a field the schema does not declare is ignored, and a declared field that is missing reads as null. avro-confluent: Avro in the Confluent Schema Registry wire format. The declared schema is the reader schema, so the producers' subject must stay readable by it: FORWARD or FULL compatibility, transitive."
+        },
+        "schema": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/column"
+          },
+          "description": "The record value's fields, as columns. Nested data uses fields (struct), element (array) and key/value (map)."
+        },
+        "key": {
+          "$ref": "#/$defs/streamKey"
+        },
+        "metadata": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/streamMetadataColumn"
+          },
+          "description": "Kafka record metadata, each read as a column."
+        },
+        "registry": {
+          "$ref": "#/$defs/schemaRegistry",
+          "description": "The registry that holds this topic's value schema. The topic belongs to its producer, so forge verifies the subject against schema and never registers it."
+        },
+        "trigger": {
+          "description": "When the engine starts a micro-batch. processingTime: one every ISO-8601 duration. availableNow: true: read what the topic holds now, in as many batches as it takes, then stop (a scheduled catch-up run). Absent: derived from the expose's qos.freshnessSLO.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "processingTime"
+              ],
+              "properties": {
+                "processingTime": {
+                  "$ref": "#/$defs/isoDuration"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "availableNow"
+              ],
+              "properties": {
+                "availableNow": {
+                  "const": true
+                }
+              }
+            }
+          ]
+        },
+        "watermark": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "column",
+            "delay"
+          ],
+          "description": "The event-time watermark: the timestamp column it follows and how late a record may arrive before stateful operators drop it.",
+          "properties": {
+            "column": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![\\s\\S])",
+              "description": "A timestamp column of the stream, or a nested field of one as a dotted path. On a Spark build it must be timestamp_ltz: Spark refuses a watermark on TIMESTAMP_NTZ (EVENT_TIME_IS_NOT_ON_TIMESTAMP_TYPE), and the Spark compiler refuses a timestamp (no time zone) watermark column."
+            },
+            "delay": {
+              "$ref": "#/$defs/isoDuration",
+              "description": "The allowed lateness, as an ISO-8601 duration (PT10M)."
+            }
+          }
+        },
+        "checkpoint": {
+          "type": "string",
+          "pattern": "^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](?:/[^\\u0000-\\u001f\\u007f]*)?(?![\\s\\S])",
+          "description": "Where the engine keeps its offsets and state, as an s3:// URI. Absent: derived from the product's Iceberg warehouse, one location per product and build. The checkpoint is the job's position in the topic: moving it starts the job again from startingOffsets."
+        },
+        "startingOffsets": {
+          "enum": [
+            "earliest",
+            "latest"
+          ],
+          "description": "Where a job with no checkpoint yet starts reading: earliest (all the topic retains) or latest (new records only). Absent: the engine's default, latest for a Spark stream. A job that has a checkpoint resumes from it."
+        },
+        "maxOffsetsPerTrigger": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807,
+          "description": "The most Kafka records one micro-batch reads, split across the topic's partitions by their backlog (Spark's maxOffsetsPerTrigger). It bounds a batch's size and memory when a stream catches up: after a stop, or from earliest. Absent: no limit, so one batch reads everything waiting. A Spark stream only: managed Flink refuses the key."
+        },
+        "deadLetter": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Where records a stream job cannot land go. On Spark: records that fail to parse or fill a required column. On managed Flink: only `sink: topic` with `topic` is honoured, and the job sends there the rows that fail a declared column rule (error or critical severity), with the rule ids and the source topic, partition and offset; parse failures are not dead-lettered on Flink, and `sink: table`, `maxRecordsBeforeAbort` and `alertOn` are refused. On Spark, with deadLetter each such record goes to a dead-letter sink, with its raw bytes, the reason, and its topic, partition and offset, and the stream keeps running; without it, or with enabled: false, the first such record fails the stream (an Avro stream's dead letters are not supported yet). The keys follow the acquisition lane's dlq (enabled, maxRecordsBeforeAbort, alertOn).",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "False: no dead letters; a record that cannot land fails the stream (an overlay can switch it off per environment)."
+            },
+            "sink": {
+              "enum": [
+                "table",
+                "topic"
+              ],
+              "default": "table",
+              "description": "Table: an Iceberg table beside the output, in the output's catalog and database. topic: a Kafka topic on the cluster the stream reads, each record keyed by where it came from (<topic>-<partition>@<offset>), its own key in the fluid.dead-letter.raw-key header, and Kafka Connect's error-context headers (__connect.errors.topic, .partition, .offset, .exception.message). Sent at least once: a batch sent again after a failure carries the same keys, so a consumer can drop repeats by key."
+            },
+            "table": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,254}(?![\\s\\S])",
+              "description": "Sink table only: the table's name in the output's database. Absent: <output table>__dead_letter, as late events go to <output table>__late_events."
+            },
+            "topic": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,249}(?![\\s\\S])",
+              "description": "Sink topic only, and required there: the dead-letter topic, on the cluster the stream reads. It must exist; the job writes to it and creates nothing."
+            },
+            "maxRecordsBeforeAbort": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 10000,
+              "description": "The stream fails once it has sent more dead letters than this since it started (0: the first one fails it, after it has landed in the sink)."
+            },
+            "alertOn": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "schema_violation"
+                ]
+              },
+              "description": "The reasons the runner logs a dead_letter_alert line for, each micro-batch that sends any: schema_violation is every record the stream could not land."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "sink": {
+                    "const": "topic"
+                  }
+                },
+                "required": [
+                  "sink"
+                ]
+              },
+              "then": {
+                "required": [
+                  "topic"
+                ],
+                "not": {
+                  "required": [
+                    "table"
+                  ]
+                },
+                "description": "A topic sink names its topic, and no table"
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "topic"
+                  ]
+                },
+                "description": "Topic is for sink: topic; a table sink takes table"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "description": "Simple string tags for categorization, discovery, and automation. Consistent pattern used throughout FLUID objects.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$",
+        "description": "Tag format: lowercase alphanumeric with hyphens, e.g., 'customer-data', 'pii', 'real-time'"
+      },
+      "uniqueItems": true
+    },
+    "violationBound": {
+      "type": "number",
+      "minimum": 0,
+      "description": "A number of rows, or a percentage (unit), read as an exact decimal from its text: at most 15 significant digits, so the text survives a round trip through a double."
+    }
+  }
+}

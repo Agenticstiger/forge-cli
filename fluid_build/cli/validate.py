@@ -2150,10 +2150,10 @@ def _for_the_rules(contract: Any, validation_result: ValidationResult) -> Tuple[
     """``contract``, a written one, as the engines read it (itself when it cannot be), and what
     :func:`_written_places.as_the_author_wrote` needs to name the written places afterwards."""
     from fluid_build import _written_places
-    from fluid_build._forge_extensions import ExtensionNotRead, for_engines
+    from fluid_build._forge_extensions import ExtensionNotRead, for_findings
 
     try:
-        contract = for_engines(contract)
+        contract = for_findings(contract)  # check_whole_contract says what is not listed
     except ExtensionNotRead:
         pass
     return contract, _written_places.so_far(validation_result)

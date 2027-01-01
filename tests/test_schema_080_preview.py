@@ -16,7 +16,7 @@ import pytest
 
 from fluid_build import _schema_versions, _tool_parts
 from fluid_build._contract_loader import refuse_unknown_contract
-from fluid_build._forge_extensions import DATA_RULES
+from fluid_build._forge_extensions import DATA_RULES, KAFKA, SPARK, STREAMS
 from fluid_build.api.contract import load_contract_from_dict
 from fluid_build.build_runners._sink_changes import change_errors
 from fluid_build.cli import main
@@ -201,15 +201,23 @@ def test_the_base_contract_is_right(manager: FluidSchemaManager, version: str) -
     assert _schema_versions.why_not_act(_contract(version)) is None
 
 
-#: The parts the data-rules extension holds.
-_IN_DATA_RULES = (
-    "exposes/*/contract/dq/rules/*/type",
-    "exposes/*/contract/invariants",
-    "exposes/*/contract/schema/*/identifierFormat",
-    "exposes/*/contract/schema/*/sharedAttribute",
-    "exposes/*/semantics/entities/*/lifecycle",
-    "exposes/*/semantics/relationships/*/minChildren",
-)
+#: The parts an extension of Forge holds, by the place of 0.7.7, and the extension.
+_HELD = {
+    "exposes/*/contract/dq/rules/*/type": DATA_RULES,
+    "exposes/*/contract/invariants": DATA_RULES,
+    "exposes/*/contract/schema/*/identifierFormat": DATA_RULES,
+    "exposes/*/contract/schema/*/sharedAttribute": DATA_RULES,
+    "exposes/*/semantics/entities/*/lifecycle": DATA_RULES,
+    "exposes/*/semantics/relationships/*/minChildren": DATA_RULES,
+    "builds/*/properties/package": STREAMS,
+    "builds/*/properties/stream": STREAMS,
+    "builds/*/properties/mapping": STREAMS,
+    "builds/*/properties/sink/changes": STREAMS,
+    "builds/*/properties/parameters/flink/management": STREAMS,
+    "builds/*/properties/parameters/spark": SPARK,
+    "exposes/*/binding/properties/registry": KAFKA,
+    "exposes/*/contract/schema/*/protobuf": KAFKA,
+}
 
 
 @pytest.mark.parametrize("place", sorted(_PLACES))
@@ -229,8 +237,9 @@ def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
         errors = [_tool_parts.message(contract, path, name)]
     assert len(errors) == 1, errors
     assert errors[0].startswith(f"{at}: ")
-    if place in _IN_DATA_RULES:  # a part Forge reads: where it stands now
-        assert f"stands in the extension {DATA_RULES}, at /exposes/0/" in errors[0]
+    if place in _HELD:  # a part Forge reads: where it stands now
+        owner = "/builds/0/" if place.startswith("builds/") else "/exposes/0/"
+        assert f"stands in the extension {_HELD[place]}, at {owner}" in errors[0]
     else:
         assert "comes back as an extension of Forge" in errors[0]
         assert "keep the contract on fluidVersion 0.7.7" in errors[0]
@@ -388,7 +397,13 @@ def test_fluid_validate_refuses_a_part_the_schema_lets_through(
     contract = _contract()
     _put(contract, place, _PLACES[place])
     said = _validate_cli(contract, tmp_path, capsys)
-    assert "comes back as an extension of Forge" in said and "(1 error(s))" in said, said
+    wanted = (
+        f"stands in the extension {_HELD[place]}"
+        if place in _HELD
+        else "comes back as an extension of Forge"
+    )
+    assert wanted in "".join(said.split()) or wanted in said, said
+    assert "(1 error(s))" in said, said
 
 
 def test_spark_settings_of_a_batch_build_stop_generate_iac(
@@ -420,28 +435,29 @@ def test_the_topic_and_registry_of_a_kafka_topic_are_not_just_valid(
     assert "/exposes/0/binding/properties/registry" in said
 
 
-@pytest.mark.parametrize("changes", [None, "apply", "append"])
-def test_a_change_capture_sink_with_a_key_gets_one_text(
-    changes: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("changes", ["apply", "append"])
+def test_changes_at_the_old_place_of_a_keyed_sink_gets_one_text(
+    changes: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     contract = sink_contract(changes=changes, version=PREVIEW)
-    text = _tool_parts.message(contract, ("builds", 0, "properties", "sink", "changes"), "")
-    text = " ".join(text.split())
+    text = _tool_parts.message(contract, ("builds", 0, "properties", "sink", "changes"), "a")
 
     said = _validate_cli(contract, tmp_path, capsys)
 
-    assert said.count("cannot apply changes to a table (sink.changes)") == 1, said
+    assert f"stands in the extension {STREAMS}" in text
+    assert said.count("/builds/0/properties/sink/changes:") == 1, said
     assert "must say what it does" not in said and "set the contract's fluidVersion" not in said
-    if changes is None:
-        assert change_errors(contract) == [
-            _tool_parts.message(contract, ("builds", 0, "properties", "sink", "changes"), "")
-        ]
-    else:
-        assert (
-            _schema_versions.why_not_act(contract)[1]
-            == change_errors(sink_contract(version=PREVIEW))[0]
-        )
-    assert "keep the contract on fluidVersion 0.7.7" in text
+    assert _schema_versions.why_not_act(contract)[1].startswith("/builds/0/properties/sink/")
+
+
+def test_a_keyed_change_capture_sink_has_to_say_what_it_does() -> None:
+    (error,) = change_errors(sink_contract(version=PREVIEW))
+
+    assert f"declare extensions.{STREAMS}.changes: apply" in error
+    assert f"or extensions.{STREAMS}.changes: append" in error
+    assert "requiredExtensions" in error
+    (before,) = change_errors(sink_contract(version="0.7.7"))
+    assert "declare sink.changes: apply" in before and STREAMS not in before
 
 
 def _streaming(properties: Dict[str, Any]) -> Dict[str, Any]:

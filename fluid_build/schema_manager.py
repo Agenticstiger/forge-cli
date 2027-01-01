@@ -40,11 +40,13 @@ from . import _schema_versions, _spec_results, _tool_parts, _written_places
 from ._forge_extensions import (
     ExtensionNotRead,
     as_written,
-    for_engines,
+    for_findings,
     no_place,
     shown_pointer,
+    unlisted,
     unread,
     used,
+    why_required,
 )
 from ._linear_patterns import linear_equivalent
 from ._schema_versions import SCHEMA_FILE_PATTERN
@@ -1062,6 +1064,36 @@ def extension_errors(contract: Mapping[str, Any]) -> List[Tuple[Any, Optional[st
     ]
 
 
+def required_extension_errors(contract: Any) -> List[Tuple[str, str]]:
+    """``(what to say, its JSON Pointer)`` of each extension of Forge that ``requiredExtensions``
+    of ``contract`` has to list and does not."""
+    return [
+        (f"{shown_pointer(path)}: {why_required(name)}", json_pointer(list(path)))
+        for name, path in unlisted(contract)
+    ]
+
+
+def _add_required_extension_errors(contract: Any, result: ValidationResult) -> bool:
+    """Add what :func:`required_extension_errors` finds, once. Whether it found something."""
+    found = required_extension_errors(contract)
+    for said, at in found:
+        if said not in result.errors:
+            result.add_error(said, event="contract_required_extension_missing", pointer=at)
+    return bool(found)
+
+
+def _asks_for_required_extensions(error: Any, contract: Any) -> bool:
+    """Whether ``error`` is the core's bare request for ``requiredExtensions``, of a contract
+    for which Forge can say which name it lacks and why."""
+    return (
+        error.validator == "required"
+        and not error.absolute_path
+        and "requiredExtensions" in error.validator_value
+        and "requiredExtensions" not in contract
+        and bool(unlisted(contract))
+    )
+
+
 def _check_forge_extensions(
     contract: Dict[str, Any],
     result: ValidationResult,
@@ -1079,7 +1111,12 @@ def _check_forge_extensions(
             event="contract_extension_unread",
             pointer=json_pointer(list(path)),
         )
-    found = extension_errors(contract)
+    # The root ``then`` of a schema asks for requiredExtensions; that is said in plain words.
+    found = [
+        (error, misplaced)
+        for error, misplaced in extension_errors(contract)
+        if list(error.absolute_schema_path)[:1] != ["then"]
+    ]
     for error, misplaced in found:
         at = schema_error_pointer(error)
         where = _locate_error(error, locate) if locate is not None else None
@@ -1089,8 +1126,9 @@ def _check_forge_extensions(
             event=schema_error_event(error),
             pointer=at,
         )
+    missing = _add_required_extension_errors(contract, result)
     try:
-        return for_engines(contract), not found
+        return for_findings(contract), not found and not missing
     except ExtensionNotRead as exc:
         if not found:  # else the schema has said it
             result.add_error(str(exc), event="contract_extension_not_read", pointer=exc.pointer)
@@ -2041,6 +2079,9 @@ class FluidSchemaManager:
             errors = sorted(found, key=lambda e: e.path)
 
             for error in errors:
+                if not as_written and _asks_for_required_extensions(error, contract):
+                    _add_required_extension_errors(contract, result)
+                    continue
                 result.add_error(
                     f"{_error_path(error, locate)}: {format_schema_error(error)}",
                     event=schema_error_event(error),

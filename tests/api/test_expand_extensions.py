@@ -30,7 +30,8 @@ _TOO_DEEP = "the contract is nested too deeply to be read"
 
 
 def test_the_extensions_this_version_reads() -> None:
-    (rules,) = api.forge_extensions()
+    records = {record.name: record for record in api.forge_extensions()}
+    rules = records[RULES]
 
     assert (rules.name, rules.since, rules.protects, rules.required) == (
         RULES,
@@ -39,8 +40,13 @@ def test_the_extensions_this_version_reads() -> None:
         "no",
     )
     assert rules.description == "Rules about valid data."
-    assert {record.name for record in api.forge_extensions()} == ext.names()
-    assert all(record.required in ("no", "always", "when it says so") for record in [rules])
+    assert set(records) == ext.names() == {RULES, ext.STREAMS, ext.SPARK, ext.KAFKA}
+    assert {name: record.required for name, record in records.items()} == {
+        RULES: "no",
+        ext.STREAMS: "when it says so",
+        ext.SPARK: "no",
+        ext.KAFKA: "no",
+    }
     with pytest.raises(AttributeError):
         rules.name = "other"  # type: ignore[misc]
 

@@ -196,18 +196,10 @@ def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
             f"{pointer(path)}: in fluidVersion {version} this part ({name}) stands in the "
             f"extension {extension}, at {pointer(place)}."
         )
-    what = f"this part ({name}) has no place here in fluidVersion {version}"
-    if _is_changes(path):
-        # One text for a sink that names ``changes`` and for one that needs it and cannot:
-        # :mod:`fluid_build.build_runners._sink_changes` reports the second.
-        what = (
-            "this version of Forge cannot apply changes to a table (sink.changes) for "
-            f"fluidVersion {version} yet"
-        )
     return (
-        f"{pointer(path)}: {what}. It comes back as an extension of Forge, which this version "
-        "does not read yet. Until then keep the contract on fluidVersion 0.7.7, where "
-        "everything works as before."
+        f"{pointer(path)}: this part ({name}) has no place here in fluidVersion {version}. It "
+        "comes back as an extension of Forge, which this version does not read yet. Until then "
+        "keep the contract on fluidVersion 0.7.7, where everything works as before."
     )
 
 

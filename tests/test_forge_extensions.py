@@ -4,7 +4,8 @@
 """Forge's own extensions of a 0.8.0 contract: each part comes to the place where the engines
 read it, and the written form comes back exactly.
 
-Most of it runs on some hundred made-up contracts with rules about data in every place.
+Most of it runs on some hundred made-up contracts with the parts of all four extensions in every
+place.
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ def _column(rng: random.Random, name: str, depth: int = 0) -> Dict[str, Any]:
         column["sharedAttribute"] = rng.choice(["branch", "city"])
     if rng.random() < 0.2:
         column["extensions"] = {"com.example.costs": {"note": name}}
+    if rng.random() < 0.3:
+        column["protobuf"] = {"field": rng.randint(1, 99)}
     if depth < 2 and rng.random() < 0.3:
         column["fields"] = [_column(rng, f"{name}_{i}", depth + 1) for i in _some(rng, 3)]
     if depth < 2 and rng.random() < 0.2:
@@ -64,7 +67,7 @@ def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
     expose = {
         "exposeId": name,
         "kind": "table",
-        "binding": {"platform": "local"},
+        "binding": _binding(rng, name),
         "contract": shape,
     }
     if rng.random() < 0.5:
@@ -80,14 +83,63 @@ def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
     return expose
 
 
+def _binding(rng: random.Random, name: str) -> Dict[str, Any]:
+    """A binding with a topic and a registry, or one whose ``topic`` is something else."""
+    platform = rng.choice(["local", "kafka", "Kafka"])
+    binding: Dict[str, Any] = {"platform": platform}
+    if platform != "local" and rng.random() < 0.8:
+        binding["format"] = "kafka_topic"
+    properties: Dict[str, Any] = {}
+    if rng.random() < 0.6:
+        properties["topic"] = {"partitions": rng.randint(1, 9), "key": [name]}
+    if rng.random() < 0.4:
+        properties["registry"] = {"kind": "glue", "subject": name}
+    if rng.random() < 0.3:
+        properties["compression"] = "zstd"
+    if properties or rng.random() < 0.2:
+        binding["properties"] = properties
+    return binding
+
+
+def _build(rng: random.Random, number: int) -> Dict[str, Any]:
+    """A build with some of the parts of the streams and Spark extensions."""
+    build: Dict[str, Any] = {"id": f"build_{number}"}
+    properties: Dict[str, Any] = {}
+    if rng.random() < 0.7:
+        properties["sql"] = "SELECT 1"
+    if rng.random() < 0.3:
+        properties["package"] = {"uri": f"s3://example/{number}.zip", "entryPoint": "a:run"}
+    if rng.random() < 0.5:
+        properties["stream"] = {"topic": f"loans.{number}", "schema": [_column(rng, "id")]}
+    if rng.random() < 0.3:
+        properties["mapping"] = {"columns": [{"name": "id", "from": "loan_id"}]}
+    if rng.random() < 0.3:
+        properties["sink"] = {"changes": rng.choice(["append", "apply"])}
+        if rng.random() < 0.5:
+            properties["sink"]["format"] = "iceberg"
+    parameters: Dict[str, Any] = {}
+    if rng.random() < 0.5:
+        parameters["spark"] = {"runtime": "local", "sparkConf": {"a.b": str(number)}}
+    if rng.random() < 0.5:
+        flink: Dict[str, Any] = {"management": rng.choice(["operator", "session"])}
+        if rng.random() < 0.5:
+            flink["source"] = {"bootstrapServers": "localhost:9092"}
+        parameters["flink"] = flink
+    if parameters or rng.random() < 0.2:
+        properties["parameters"] = parameters
+    if properties or rng.random() < 0.2:
+        build["properties"] = properties
+    return build
+
+
 def _old(seed: int) -> Dict[str, Any]:
-    """A contract of 0.7.7 with rules about data wherever it takes them."""
+    """A contract of 0.7.7 with the parts of every extension wherever it takes them."""
     rng = random.Random(seed)
     return {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",
         "id": "library.loans",
-        "builds": [{"id": "load"}],
+        "builds": [_build(rng, i) for i in _some(rng, 3)],
         "exposes": [_expose(rng, f"out_{i}") for i in range(rng.randint(1, 3))],
     }
 
@@ -95,21 +147,24 @@ def _old(seed: int) -> Dict[str, Any]:
 def _new(seed: int) -> Dict[str, Any]:
     moved, left = ext.into_extensions(_old(seed))
     assert left == []
-    return {**moved, "fluidVersion": PREVIEW}
+    new = {**moved, "fluidVersion": PREVIEW}
+    required = [name for name, _path in ext.required_by(new)]
+    return {**new, "requiredExtensions": required} if required else new
 
 
 def _without_ours(node: Any) -> Any:
-    """``node`` without the content of Forge's extensions, and without an object that held
-    nothing else."""
+    """``node`` without the content of Forge's extensions, without an object that held nothing
+    else, and without the entry of ``requiredExtensions``."""
     if isinstance(node, list):
         return [_without_ours(item) for item in node]
     if not isinstance(node, dict):
         return node
     out = {key: _without_ours(value) for key, value in node.items()}
+    out.pop("requiredExtensions", None)
     held = out.get("extensions")
-    if isinstance(held, dict) and RULES in held:
-        del held[RULES]
-        if not held:
+    if isinstance(held, dict) and ext.names() & set(held):
+        out["extensions"] = {k: v for k, v in held.items() if k not in ext.names()}
+        if not out["extensions"]:
             del out["extensions"]
     return out
 
@@ -143,8 +198,36 @@ def test_the_engines_read_what_0_7_7_had_and_the_written_form_comes_back(seed: i
     assert _without_ours(read) == {**old, "fluidVersion": PREVIEW}
     assert ext.as_written(read) == before == new, "nothing may change the contract that came in"
     assert tool_parts(new) == [], "a part stayed at its old place"
-    assert (read is new) is (RULES not in json.dumps(new))
+    assert (read is new) is (not ext.used(new))
     assert ext.for_engines(read) == read and ext.as_written(new) is new
+
+
+def test_the_made_up_contracts_hold_every_part_of_the_table() -> None:
+    seen = set()
+    for seed in SEEDS:
+        for move in ext.moves(_old(seed)):
+            seen.add((move.target[1], move.target[2]))
+
+    assert seen >= {
+        (name, row["new"].split("/")[0])
+        for name, entry in ext._entries().items()
+        for row in entry["moves"]
+    }
+
+
+def test_an_object_that_two_extensions_made_goes_away_in_either_order() -> None:
+    content = {
+        ext.SPARK: {"parameters": {"runtime": "local"}},
+        ext.STREAMS: {"flinkManagement": "operator"},
+    }
+    for order in (list(content), list(content)[::-1]):
+        build = {"id": "load", "extensions": {name: content[name] for name in order}}
+        new = {"fluidVersion": PREVIEW, "builds": [build], "requiredExtensions": [ext.STREAMS]}
+
+        read = ext.for_engines(new)
+
+        assert set(read["builds"][0]["properties"]["parameters"]) == {"spark", "flink"}
+        assert ext.as_written(read) == new
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -224,7 +307,10 @@ def json_like(node: Any, text: Callable[[str], str]) -> Any:
     [
         ("io.github.agenticstiger.forge.data-rule", f"Did you mean {RULES}?"),
         ("IO.github.agenticstiger.forge.data-rules", f"Did you mean {RULES}?"),
-        ("io.github.agenticstiger.forge.kafka", f"It reads {RULES}."),
+        (
+            "io.github.agenticstiger.forge.kafak",
+            "Did you mean io.github.agenticstiger.forge.kafka?",
+        ),
     ],
 )
 def test_a_name_of_forge_that_it_does_not_read_is_told(name: str, meant: str) -> None:
