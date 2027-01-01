@@ -6,6 +6,7 @@
   `fluid plan --tofu` now find both by their names, say which ones, and change those.
 - **Tests of a rule the contract no longer has leave the uploaded dbt project.** After a lost
   state they stayed in the workspace, and `dbt build` went on running them.
+- **`fluid verify` on Databricks reads the list of jobs to its end.** It read the first page only.
 
 ### Upgrade notes
 
