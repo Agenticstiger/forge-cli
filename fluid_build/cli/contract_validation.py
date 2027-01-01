@@ -102,6 +102,9 @@ _NO_LIVE_VALIDATION = {
     ),
 }
 
+#: The platforms a live validation provider reads.
+_LIVE_VALIDATION = ("gcp", "snowflake", "aws", "local", "databricks")
+
 LOG = logging.getLogger("fluid.cli.contract_validation")
 
 _KEPT_BY_REDSHIFT = (
@@ -470,13 +473,33 @@ class ContractValidator:
 
             if not result.is_valid:
                 for err in result.errors:
-                    self.report.add_issue("error", "schema", err, "")
+                    self._add_schema_issue("error", err)
 
             for warn in result.warnings:
-                self.report.add_issue("warning", "schema", warn, "")
+                self._add_schema_issue("warning", warn)
 
         except Exception as e:
-            self.report.add_issue("error", "schema", f"Schema validation failed: {e}", "")
+            self._add_schema_issue("error", f"Schema validation failed: {e}")
+
+    def _as_written(self, place: str, name: Any) -> Any:
+        """``name``, which the contract holds at ``place``, as its author wrote it: a message quotes
+        ``{{ env.NAME }}`` and not what the variable held. Not for an address: that one says where
+        the run looked."""
+        from ..util.env_templates import text_as_written
+
+        return text_as_written(place, name, getattr(self, "contract", None) or {})
+
+    @property
+    def _platform_shown(self) -> str:
+        """The platform as a message names it (:meth:`_detect_and_validate_provider`)."""
+        return getattr(self.report, "provider_name", None) or self.provider_name or "unknown"
+
+    def _add_schema_issue(self, severity: str, message: str) -> None:
+        """A finding of the schema check. It judges the contract with its variables filled in, and
+        quotes a ``{{ env.NAME }}`` as the contract writes it."""
+        from ..util.env_templates import message_as_written
+
+        self.report.add_issue(severity, "schema", message_as_written(message, self.contract), "")
 
     def _validate_structural_types(self) -> None:
         """Check top-level container fields are the expected JSON type.
@@ -538,6 +561,7 @@ class ContractValidator:
         # Try to detect provider from exposes
         detected_provider = None
         detected_project = None
+        place = "binding.platform"
 
         # ``exposes`` / ``builds`` must be arrays of objects. A contract
         # where ``exposes`` is a bare string would otherwise make
@@ -545,10 +569,11 @@ class ContractValidator:
         # raise ``AttributeError`` — surfaced as a useless
         # ``cli_unhandled_exception``. Skip detection on malformed input;
         # ``_validate_exposes`` emits the proper schema error.
-        for expose in self._iter_objects("exposes"):
+        for index, expose in enumerate(self._iter_objects("exposes")):
             binding = expose.get("binding", {})
             if isinstance(binding, dict) and "platform" in binding:
                 detected_provider = binding["platform"]
+                place = f"exposes[{index}].binding.platform"
                 location = binding.get("location", {})
                 if isinstance(location, dict):
                     detected_project = location.get("project") or location.get(
@@ -558,11 +583,12 @@ class ContractValidator:
 
         # Fallback to builds section
         if not detected_provider:
-            for build in self._iter_objects("builds"):
+            for index, build in enumerate(self._iter_objects("builds")):
                 execution = build.get("execution", {})
                 runtime = execution.get("runtime", {}) if isinstance(execution, dict) else {}
                 if isinstance(runtime, dict) and "platform" in runtime:
                     detected_provider = runtime["platform"]
+                    place = f"builds[{index}].execution.runtime.platform"
                     break
 
         if not detected_provider:
@@ -575,11 +601,14 @@ class ContractValidator:
             return
 
         # Use detected or override with CLI args
-        self.provider_name = self.provider_name or detected_provider
+        name = self.provider_name or detected_provider
+        self.provider_name = name
         self.project = self.project or detected_project
+        if name == detected_provider and name not in (*_LIVE_VALIDATION, *_NO_LIVE_VALIDATION):
+            name = self._as_written(place, name)
 
-        LOG.info(f"Detected provider: {self.provider_name}, project: {self.project}")
-        self.report.provider_name = self.provider_name
+        LOG.info(f"Detected provider: {name}, project: {self.project}")
+        self.report.provider_name = name
 
         # Instantiate the appropriate validation provider
         provider_config = {"project_id": self.project, "region": self.region}
@@ -698,7 +727,7 @@ class ContractValidator:
             self.report.add_issue(
                 "error",
                 "binding",
-                f"Unknown provider '{self.provider_name}'",
+                f"Unknown provider '{name}'",
                 "binding.platform",
                 suggestion=f"Valid providers are: {', '.join(supported)}",
                 documentation_url="https://agenticstiger.github.io/forge_docs/cli/providers.html",
@@ -931,7 +960,7 @@ class ContractValidator:
         if held is None and self.validation_provider is not None:
             return rules
         reason, fix = held or (
-            f"there is no live check for the {self.provider_name or 'unknown'} platform",
+            f"there is no live check for the {self._platform_shown} platform",
             "Run this contract where `fluid test` can reach the data",
         )
         from fluid_build.util.dq_checks import reads_as_0_8
@@ -986,7 +1015,7 @@ class ContractValidator:
         results = None
         if held is None and self.validation_provider is None:
             held = (
-                f"there is no live check for the {self.provider_name or 'unknown'} platform",
+                f"there is no live check for the {self._platform_shown} platform",
                 "Run this contract where `fluid test` can reach the data",
             )
         if held is None:
@@ -1506,15 +1535,19 @@ class ContractValidator:
                 "ENUM",
             ]
 
-            col_type = column.get("type", "").upper()
+            declared = column.get("type", "")
+            col_type = declared.upper()
             # The name decides, not the arguments: decimal(12,2) and varchar(255) are standard.
             from fluid_build.util.type_table import split_parameterized
 
             if col_type and split_parameterized(col_type)[0] not in valid_types:
+                place = f"{path.removesuffix('schema')}contract.schema[{idx}].type"
+                written = self._as_written(place, declared)
+                shown = col_type if written == declared else written
                 self.report.add_issue(
                     "warning",
                     "schema",
-                    f"Non-standard column type '{col_type}' in {expose_id}",
+                    f"Non-standard column type '{shown}' in {expose_id}",
                     f"{col_path}.type",
                 )
 
@@ -2140,7 +2173,8 @@ class ContractValidator:
                 self.report.add_issue(
                     "warning",
                     "metadata",
-                    f"Layer '{layer}' not in standard set: {valid_layers}",
+                    f"Layer '{self._as_written('metadata.layer', layer)}' not in standard set: "
+                    f"{valid_layers}",
                     "metadata.layer",
                 )
 

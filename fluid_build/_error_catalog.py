@@ -1974,6 +1974,13 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_build_dependencies": (
+        [
+            "Name a build of this contract in each dependencies[].buildId, and remove one "
+            + "entry of a cycle",
+        ],
+        "validate",
+    ),
     "contract_duplicate_build_id": (
         [
             "Give each build its own id: rename the later build the message names (the id "
@@ -2185,8 +2192,23 @@ _VALIDATION_GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
     ),
     "contract_databricks_binding": (
         [
-            "Fix the Databricks binding or setting the message names (a SQL warehouse in "
-            + "DATABRICKS_WAREHOUSE_ID, no workspace host in the contract)",
+            "Fix the Databricks binding or setting the message names (for example, no "
+            + "workspace host belongs in the contract)",
+        ],
+        "validate",
+    ),
+    "contract_databricks_environment": (
+        [
+            "Set what the message names (DATABRICKS_WAREHOUSE_ID, or "
+            + "FLUID_DATABRICKS_RUN_AS_ALLOWLIST) where `fluid plan` and `fluid apply` run; "
+            + "the contract needs no change for it",
+        ],
+        "validate",
+    ),
+    "contract_dbt_project_not_checked": (
+        [
+            "Run `fluid validate` beside the dbt project that builds[].repository names, or "
+            + "correct the path if it is mistyped",
         ],
         "validate",
     ),
@@ -2618,6 +2640,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_duplicate_build_id": _BUILD,
     "contract_connector_name_clash": _BUILD,
     "contract_sql_stage_order": _BUILD,
+    "contract_build_dependencies": _BUILD,
     "contract_duplicate_expose_id": _EXPOSE,
     "contract_producer_invalid": _VERBOSE,
     "contract_producer_unclear_writer": _BUILD,
@@ -2683,6 +2706,11 @@ _EXAMPLES: Dict[str, str] = {
     "contract_databricks_binding": (
         "# exposes[].binding\nplatform: databricks\nformat: delta_table\nlocation:\n"
         "  database: main\n  schema: sales\n  table: orders\n"
+    ),
+    "contract_databricks_environment": "fluid plan contract.fluid.yaml",
+    "contract_dbt_project_not_checked": (
+        "# builds[]\n- id: orders_model\n  pattern: hybrid-reference\n  engine: dbt\n"
+        "  repository: ./dbt\n  properties: {model: orders}\n"
     ),
     "contract_dbt_column_type": _COLUMN,
     "contract_write_mode": _BUILD,

@@ -1613,6 +1613,7 @@ class FakeDatabricks:
         a("POST", r"/api/2\.0/workspace/mkdirs", self._ws_mkdirs)
         a("POST", r"/api/2\.0/workspace/import", self._ws_import)
         a("GET", r"/api/2\.0/workspace/get-status", self._ws_status)
+        a("GET", r"/api/2\.0/workspace/list", self._ws_list)
         a("POST", r"/api/2\.0/workspace/delete", self._ws_delete)
         # ---- files (Unity Catalog volumes)
         a("PUT", r"/api/2\.0/fs/directories(/.*)", self._fs_mkdir)
@@ -2813,6 +2814,23 @@ class FakeDatabricks:
                 "object_id": self._folder_id(bare),
             }
         return _err(404, "RESOURCE_DOES_NOT_EXIST", f"Path ({path}) doesn't exist.")
+
+    def _ws_list(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
+        """What is directly in a folder, as Free Edition answered on 2027-01-01: ``{}`` for an
+        empty one, and 404 for one that is not there."""
+        path = (q.get("path") or [""])[0]
+        if path not in self.workspace_dirs:
+            return _err(404, "RESOURCE_DOES_NOT_EXIST", f"Path ({path}) doesn't exist.")
+        inside = [
+            {"path": p, "object_type": kind, "object_id": self._object_ids.get(p, 0)}
+            for kind, paths in (
+                ("DIRECTORY", self.workspace_dirs),
+                ("FILE", self.workspace_files),
+            )
+            for p in sorted(paths)
+            if p.rsplit("/", 1)[0] == path
+        ]
+        return 200, ({"objects": inside} if inside else {})
 
     def _ws_delete(self, m: Any, q: Any, b: Any) -> Tuple[int, Any]:
         path = b.get("path", "")

@@ -265,21 +265,11 @@ def _catalog_privileges(client: Any, catalog: str, principal: str) -> set:
     return held
 
 
-def _pages(
-    client: Any, path: str, query: Mapping[str, Any], *, has_more: bool = False
-) -> Iterator[Mapping[str, Any]]:
-    """Each page of a paged list, following ``next_page_token`` until there is none, one
-    repeats, or ``_MAX_PAGES`` were read. ``has_more``: the list says ``has_more`` too (Jobs),
-    and a page without it is the last."""
-    token: Optional[str] = None
-    seen: set = set()
-    for _ in range(_MAX_PAGES):
-        page = _get(client, path, {**query, "page_token": token} if token else dict(query))
-        yield page
-        token = page.get("next_page_token") or None
-        if (has_more and not page.get("has_more")) or not token or token in seen:
-            return
-        seen.add(token)
+def _pages(client: Any, path: str, query: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+    """``databricks_lost_state.pages``: every page of a paged list."""
+    from fluid_build.iac.providers.databricks_lost_state import pages
+
+    return pages(client, path, query)
 
 
 def _live_tags(client: Any, entity_type: str, full_name: str) -> Dict[str, str]:
@@ -312,26 +302,17 @@ def _live_tags(client: Any, entity_type: str, full_name: str) -> Dict[str, str]:
 
 
 def _jobs_named(client: Any, name: str) -> List[Dict[str, Any]]:
-    """Every job whose name is exactly ``name`` (the ``name`` filter is a hint, not trusted)."""
-    found: List[Dict[str, Any]] = []
-    for page in _pages(client, "/api/2.2/jobs/list", {"name": name, "limit": 100}, has_more=True):
-        for job in page.get("jobs") or []:
-            settings = job.get("settings") if isinstance(job, Mapping) else None
-            if isinstance(settings, Mapping) and settings.get("name") == name:
-                found.append(dict(job))
-    return found
+    """The jobs ``fluid apply`` would find again under ``name`` (``databricks_lost_state.py``)."""
+    from fluid_build.iac.providers.databricks_lost_state import jobs_named
+
+    return jobs_named(client, name)
 
 
 def _alerts_named(client: Any, name: str) -> List[Dict[str, Any]]:
-    """Every live SQL alert whose display name is exactly ``name`` (Alerts V2 list, paged)."""
-    return [
-        dict(alert)
-        for page in _pages(client, "/api/2.0/alerts", {"page_size": 100})
-        for alert in page.get("alerts") or []
-        if isinstance(alert, Mapping)
-        and alert.get("display_name") == name
-        and alert.get("lifecycle_state") != "DELETED"
-    ]
+    """The alerts ``fluid apply`` would find again under ``name``."""
+    from fluid_build.iac.providers.databricks_lost_state import alerts_named
+
+    return alerts_named(client, name)
 
 
 # ── Dimensions ──────────────────────────────────────────────────────────

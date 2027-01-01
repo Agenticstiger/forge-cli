@@ -387,6 +387,41 @@ def as_written(contract: Mapping[str, Any], *, anywhere: bool = True) -> Any:
     return put_back(contract, "")
 
 
+def text_as_written(place: str, rendered: Any, contract: Mapping[str, Any]) -> Any:
+    """What the author of ``contract`` wrote for ``rendered``, the text that stands at ``place``
+    (``metadata.layer``) now. The text itself where no variable was filled in."""
+    if not isinstance(rendered, str):
+        return rendered
+    with _FILLED_LOCK:
+        filled = dict(_FILLED.get(str(contract.get("id")), {}))
+    # For a caller that names another place than the author's: the same text of any place.
+    anywhere = min((t for (_, now), t in filled.items() if now == rendered != t), default=rendered)
+    return filled.get((place, rendered), anywhere)
+
+
+def message_as_written(message: str, contract: Mapping[str, Any]) -> str:
+    """``message``, about ``contract`` as it was rendered, quoting each placeholder as its author
+    wrote it and not what the variable held (:func:`remember_filled`).
+
+    A short value is put back only where the message begins with its place or with one around it:
+    ``string`` is a word of many messages. A longer one is put back anywhere."""
+    place = message.partition(": ")[0]
+    with _FILLED_LOCK:
+        filled = [
+            (where == place or where.startswith((f"{place}.", f"{place}[")), rendered, text)
+            for (where, rendered), text in _FILLED.get(str(contract.get("id")), {}).items()
+            if rendered and text != rendered
+        ]
+    # Those of its own place first, then the longest: one value can stand inside another.
+    for here, rendered, text in sorted(filled, key=lambda f: (not f[0], -len(f[1]), f)):
+        long = len(rendered) >= _PUT_BACK_ANYWHERE
+        if here or long:
+            message = message.replace(repr(rendered), repr(text))
+        if long:
+            message = message.replace(rendered, text)
+    return message
+
+
 #: The last word of a field name that holds a host, or a URL whose authority is one
 #: (``host``, ``catalog_uri``, ``iceberg.catalog.uri``, ``bootstrap_servers``, ``server_url``):
 #: the destination fields of ``secrets.policy`` plus the spellings connectors use.

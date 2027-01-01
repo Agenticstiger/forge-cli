@@ -454,14 +454,16 @@ jobs:
               Databricks names fake tier=tests/iac/test_iac_databricks_names_fake_e2e.py
               Databricks environment state fake tier=tests/iac/test_iac_databricks_env_state_fake_e2e.py
           # The same stand-in, in a second lane so neither is the longest one: Unity
-          # Catalog comments and tags, data quality monitors, owner alerts, a DuckDB build
-          # that lands bronze into the table the apply made, and a DuckDB connection in a
-          # workspace whose providers OpenTofu linked from a shared cache.
+          # Catalog comments and tags, data quality monitors, owner alerts, an apply whose
+          # state is gone, a DuckDB build that lands bronze into the table the apply made, and
+          # a DuckDB connection in a workspace whose providers OpenTofu linked from a shared
+          # cache.
           - name: "Databricks metadata, quality, alerts, landing (tofu vs a Unity Catalog stand-in, creds-free)"
             tests: >-
               tests/iac/test_iac_databricks_metadata_fake_e2e.py
               tests/iac/test_iac_databricks_quality_fake_e2e.py
               tests/iac/test_iac_databricks_alerts_fake_e2e.py
+              tests/iac/test_iac_databricks_lost_state_fake_e2e.py
               tests/iac/test_iac_databricks_landing_fake_e2e.py
               tests/iac/test_iac_data_dir_duckdb_fake_e2e.py
             pytest-args: "-p no:randomly"
@@ -471,6 +473,7 @@ jobs:
               Databricks metadata fake tier=tests/iac/test_iac_databricks_metadata_fake_e2e.py
               Databricks quality fake tier=tests/iac/test_iac_databricks_quality_fake_e2e.py
               Databricks alerts fake tier=tests/iac/test_iac_databricks_alerts_fake_e2e.py
+              Databricks lost state fake tier=tests/iac/test_iac_databricks_lost_state_fake_e2e.py
               Databricks landing fake tier=tests/iac/test_iac_databricks_landing_fake_e2e.py
               DuckDB in an OpenTofu workspace=tests/iac/test_iac_data_dir_duckdb_fake_e2e.py
           # The AWS emitter's first proof: a contract's module through a real init, plan,

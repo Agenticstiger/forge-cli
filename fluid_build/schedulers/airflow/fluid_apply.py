@@ -132,6 +132,7 @@ from fluid_build.schedulers.airflow._assets import (
     normalize_dataset_uri,
 )
 from fluid_build.util import airflow_pools
+from fluid_build.util.build_dependencies import DependencyError, build_dependencies
 from fluid_build.util.contract import (
     builds_writing_expose,
     declares_external_producer,
@@ -888,30 +889,11 @@ def _task_build_id(build: Dict[str, Any]) -> str:
 
 
 def _dependencies(build: Dict[str, Any], build_id: Any) -> List[Tuple[str, str]]:
-    """``(upstream build id, condition)`` for each ``builds[].dependencies`` entry, deduplicated."""
-    raw = build.get("dependencies")
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ScheduleRenderError(
-            f"build {build_id!r}: dependencies must be a list of {{buildId, condition}} entries"
-        )
-    out: List[Tuple[str, str]] = []
-    for index, entry in enumerate(raw):
-        where = f"build {build_id!r}: dependencies[{index}]"
-        upstream = entry.get("buildId") if isinstance(entry, dict) else None
-        if not isinstance(upstream, str) or not upstream:
-            raise ScheduleRenderError(
-                f"{where} names no buildId; set it to the id of the build this one runs after"
-            )
-        condition = entry.get("condition") or "success"
-        if not isinstance(condition, str) or condition not in TRIGGER_RULES:
-            raise ScheduleRenderError(
-                f"{where}: condition {condition!r} is not one of success, completion, always"
-            )
-        if (upstream, condition) not in out:
-            out.append((upstream, condition))
-    return out
+    """:func:`~fluid_build.util.build_dependencies.build_dependencies`, refused as a schedule is."""
+    try:
+        return build_dependencies(build, build_id)
+    except DependencyError as exc:
+        raise ScheduleRenderError(str(exc)) from None
 
 
 def _describe(schedule: Optional[DagSchedule], trigger: Mapping[str, Any]) -> str:

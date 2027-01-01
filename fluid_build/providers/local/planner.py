@@ -56,6 +56,7 @@ from fluid_build.util.binding_paths import (
     asks_local_provider_for_iceberg,
     local_iceberg_why_and_fix,
 )
+from fluid_build.util.build_dependencies import BuildGraph, build_graph
 from fluid_build.util.contract import (
     BuildOutputsError,
     build_output_exposes,
@@ -523,11 +524,17 @@ def plan_actions(
     explicit_ids: Set[str] = set()  # exposes a build names in its own builds[].outputs
     stage_tables: Set[str] = set()  # tables of stages: never an expose's table by name alone
 
-    for build_idx, build in enumerate(builds):
+    # A build runs after the builds it waits for (``builds[].dependencies``); beside that
+    # the order of the contract stays.
+    graph = build_graph(builds)
+    planned_from: Dict[int, int] = {}  # position of a build -> where its actions begin
+    for build_idx in graph.order:
+        build = builds[build_idx]
         if not build:
             continue
 
         build_id = build.get("id") or f"build_{build_idx}"
+        planned_from[build_idx] = len(actions)
 
         # Acquisition builds (``pattern: acquisition`` + an engine like
         # duckdb / dlt / airbyte / meltano / kafka-connect / debezium)
@@ -716,6 +723,7 @@ def plan_actions(
 
     # ==================== 3. Materialize Actions ====================
     # Write results to exposes[] paths
+    first_file = len(actions)
 
     if ch is not None:
         expose_specs = ch.exposes()
@@ -874,6 +882,11 @@ def plan_actions(
     for res_id, deps in dependencies.items():
         normalized_deps[res_id] = {table_to_resource.get(d, d) for d in deps}
 
+    if graph.waits:
+        _keep_waiting_builds_apart(
+            graph, builds, planned_from, first_file, actions, normalized_deps, log
+        )
+
     sorted_actions = _topological_sort(actions, normalized_deps, log)
 
     # After everything that writes a file: each publish reads one of them.
@@ -903,6 +916,55 @@ def plan_actions(
     log.info(f"Generated {len(sorted_actions)} actions for contract {contract_id}")
 
     return sorted_actions
+
+
+def _keep_waiting_builds_apart(
+    graph: BuildGraph,
+    builds: List[Dict[str, Any]],
+    planned_from: Mapping[int, int],
+    first_file: int,
+    actions: List[Dict[str, Any]],
+    after: Dict[str, Set[str]],
+    log: logging.Logger,
+) -> None:
+    """In a contract whose builds wait for others: a build runs after the files of the builds it
+    waits for are written, because it may read one of them, and each action says which build it
+    is of and which builds have to succeed before it.
+
+    ``planned_from`` is where the actions of each build begin in ``actions``, ``first_file`` where
+    those that write a file do; ``after`` is what :func:`_topological_sort` orders by."""
+    names = {p: str(b.get("id") or f"build_{p}") for p, b in enumerate(builds) if b}
+    of_build: Dict[int, List[Dict[str, Any]]] = {p: [] for p in names}
+    starts = sorted(planned_from.items(), key=lambda item: item[1])
+    ends = [start for _p, start in starts[1:]] + [first_file]
+    makes: Dict[str, int] = {}  # table -> position of the build that makes it
+    for (position, start), end in zip(starts, ends, strict=True):
+        for action in actions[start:end]:
+            of_build[position].append(action)
+            if action["op"] == "execute_sql":
+                makes[str(action["payload"].get("output_table")).lower()] = position
+    for action in actions[first_file:]:
+        made_by = makes.get(str(action["payload"].get("source_table")).lower())
+        if made_by is not None:
+            of_build[made_by].append(action)
+    for position, upstream in graph.waits.items():
+        not_here = [names[p] for p in upstream if not of_build[p]]
+        if of_build[position] and not_here:
+            log.warning(
+                "Build %s waits for %s, which this apply does not run: it reads what is there from "
+                "an earlier run. --mode amend-and-build runs both.",
+                names[position],
+                ", ".join(not_here),
+            )
+        earlier = {str(action["resource_id"]) for p in upstream for action in of_build[p]}
+        for action in of_build[position]:
+            if action["op"] != "materialize":
+                after.setdefault(str(action["resource_id"]), set()).update(earlier)
+    for position, own in of_build.items():
+        for action in own:
+            action["payload"]["of_build"] = names[position]
+            if graph.needs.get(position):
+                action["payload"]["waits_for"] = list(graph.needs[position])
 
 
 def _stage_input_names(build: Mapping[str, Any]) -> Set[str]:

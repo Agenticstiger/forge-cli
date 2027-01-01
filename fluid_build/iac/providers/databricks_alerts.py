@@ -68,6 +68,8 @@ SOURCE_COLUMN = "unhealthy"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+\Z")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _SEVERITY_ORDER = ("info", "warning", "critical")
+#: The product in the summary :meth:`OwnerAlert.summary` writes; an id holds no blank.
+_SUMMARY_RE = re.compile(r"\A(?:\[(?:info|warning|critical)\] )?(\S+) \S+: ")
 
 #: Seconds each read of the trash check may take (connect and read, and no retry once it has
 #: passed), so a workspace that does not answer holds the plan up by little.
@@ -189,6 +191,14 @@ class OwnerAlert:
             "custom_summary": self.summary(),
             **alert_settings(SOURCE_COLUMN, self.recipient),
         }
+
+
+def product_of(alert: Mapping[str, Any]) -> str:
+    """The product an alert was made for, read from its summary (:meth:`OwnerAlert.summary`);
+    ``""`` when that is another text. Its name says only the table, which two products can
+    watch."""
+    found = _SUMMARY_RE.match(str(alert.get("custom_summary") or ""))
+    return found.group(1) if found else ""
 
 
 def alert_settings(source: str, recipient: str) -> Dict[str, Any]:
@@ -511,6 +521,7 @@ __all__ = [
     "owner_email_refusal",
     "plan_actions",
     "plan_alerts",
+    "product_of",
     "trashed_in_state",
     "unwatched_refusals",
 ]

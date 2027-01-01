@@ -3996,6 +3996,10 @@ def _adopt_existing(
     for any reason but "no such object" stops the apply, since the object may
     exist and the plan would then show its replacement as a plain create.
 
+    An object whose id only the cloud gives is looked for by its name (optional plugin
+    capability ``imports_by_name``, a Databricks job or alert): a name that does not say
+    which object stops the run before the first import.
+
     Before the first import, the plugin's checks of the session run
     (:func:`_check_session`).
 
@@ -4005,7 +4009,8 @@ def _adopt_existing(
     ``import`` blocks (``iac.importer.import_section``).
     """
     candidates = plugin.discover_imports(contract, actions)
-    if not candidates:
+    by_name = getattr(plugin, "imports_by_name", None)
+    if not candidates and not callable(by_name):
         return []
     strict = bool(getattr(plugin, "strict_adoption", False))
     in_state = set(runner.tofu_state_list(workdir, env=env))
@@ -4016,6 +4021,11 @@ def _adopt_existing(
         for block in candidates
         if block.to not in in_state and not (state and held_elsewhere(block, state))
     ]
+    if callable(by_name):
+        try:
+            pending += by_name(contract, in_state, say=cprint_literal)
+        except UnsupportedBindingError as exc:
+            raise _binding_error(exc)
     if pending:
         _check_session(plugin, contract, workdir, env)
     adopted: List[Any] = []

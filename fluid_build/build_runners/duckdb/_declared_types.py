@@ -1,0 +1,867 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""What a DuckDB build reads a CSV or JSON file, or an SQLite table, with: the declared types.
+
+DuckDB guesses the type of a column of a file from a sample, and SQLite's is the table's. From
+FLUID 0.8 on every column the expose declares is read as declared. An earlier contract reads as
+it did, except where its load stops today: in a run the schema gate refuses, the columns it
+refuses are read as declared. A declared type is taken only where it changes no value without a
+word; a decimal with more places than declared is rounded, and the run says how many were.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from fluid_build._errors import FluidUserError
+from fluid_build._schema_versions import from_08_on
+from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
+from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
+from fluid_build.util.location_scheme import url_scheme
+
+from .._acquisition_common import gate_baseline
+from .._masking import masked_column_types
+from .._schema_evolution import _same_type_family, resolve
+from .._source_format import shown_address, stream_address, stream_format
+
+LOG = logging.getLogger(__name__)
+
+#: ``{column, lower-cased: (DuckDB type, type as declared)}``.
+Declared = Dict[str, Tuple[str, str]]
+#: A type of the contract to DuckDB's, as the runner's ``_json_column_type`` reads it.
+MapType = Callable[[str, str], str]
+
+_WHOLE = ("INTEGER", "BIGINT", "SMALLINT", "TINYINT")
+#: What the CSV reader may take a column of whole numbers for. ``VARCHAR``: a leading zero, a
+#: space. ``DOUBLE``: "3.0", or a fraction, which stops the stream.
+_MAY_BE_WHOLE = (*_WHOLE, "HUGEINT", "DOUBLE", "VARCHAR")
+#: The guesses a temporal type is read over without dropping a time or an offset.
+_DROPS_NOTHING = {
+    "DATE": ("DATE",),
+    "TIME": ("TIME",),
+    "TIMESTAMP": ("TIMESTAMP", "DATE"),
+    "TIMESTAMPTZ": ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP", "DATE"),
+}
+#: The text of a date or a time that a cast keeps whole.
+_TEMPORAL_TEXT = {
+    "DATE": r"^\d{4}-\d{2}-\d{2}$",
+    "TIME": r"^\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?$",
+    "TIMESTAMP": r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?)?$",
+    "TIMESTAMPTZ": (
+        r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$"
+    ),
+}
+_FRACTION = "TRY_CAST({column} AS DECIMAL(38,18)) % 1 <> 0"
+_INEXACT = ("DOUBLE", "FLOAT")
+_WHOLE_GUESSED = ("BIGINT", "HUGEINT", "UBIGINT")
+#: The text of a date or a time whose order is that of the text, where all are of one length.
+_SORTS_AS_TEXT = r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?Z?)?$"
+_DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)")
+#: The entries of ``ctx.extras`` that keep what a run has read of each stream.
+_READS = "declared_type_reads"
+_DESCRIBED = "declared_type_describes"
+
+
+class DeclaredValueError(RuntimeError):
+    """A value the declared type would change. The text holds no value."""
+
+
+class DeclaredAppendError(RuntimeError):
+    """An append that would change the rows an earlier run wrote."""
+
+
+@dataclass
+class _Read:
+    """What one stream of a run is read with."""
+
+    sql: str
+    stopped: str = ""
+    #: ``{column as the source spells it: (DuckDB type, type as declared)}``.
+    as_declared: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+
+
+def reader_of(ctx: Any, stream: str) -> Optional[str]:
+    """``csv``, ``json`` or ``sqlite``, the three readers that take declared types."""
+    if ctx.source.kind == "sqlite":
+        return "sqlite"
+    if ctx.source.kind not in ("filesystem", "http"):
+        return None
+    said = stream_format(ctx.source, stream).lower()
+    return {"csv": "csv", "json": "json", "ndjson": "json"}.get(said)
+
+
+def warn_options_not_read(ctx: Any, log: logging.Logger) -> None:
+    """One warning naming the reader options that are a list or a mapping, which reach no read."""
+    streams = ctx.source.streams or [""]
+    if ctx.source.reader is None or not from_08_on(ctx.contract.get("fluidVersion")):
+        return
+    if not any(reader_of(ctx, s) == "csv" for s in streams):
+        return
+    names = [
+        str(name)
+        for name, value in dict(ctx.source.reader.options).items()
+        if not isinstance(value, (bool, int, float, str))
+    ]
+    if names:
+        log.warning(
+            "duckdb.reader.option_not_read option=%s: the CSV reader is handed no list or "
+            "mapping. Declare the column types in the expose's contract.schema.",
+            ",".join(names),
+        )
+
+
+def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
+    """``DESCRIBE`` of ``select_sql``, asked once a run: each one reads the file, or fetches the
+    URL, again."""
+    kept: Dict[Tuple[str, str], List[Any]] = ctx.extras.setdefault(_DESCRIBED, {})
+    key = (ctx.run_id, select_sql)
+    if key not in kept:
+        kept[key] = con.execute(f"DESCRIBE {select_sql}").fetchall()
+    return kept[key]
+
+
+def described(ctx: Any, select_sql: str) -> Optional[List[Any]]:
+    """What :func:`describe` already has of ``select_sql``, else ``None``."""
+    kept: Dict[Tuple[str, str], List[Any]] = ctx.extras.get(_DESCRIBED, {})
+    return kept.get((ctx.run_id, select_sql))
+
+
+def _spelled(duck: str) -> str:
+    """``duck`` as ``DESCRIBE`` says it."""
+    return "TIMESTAMP WITH TIME ZONE" if duck == "TIMESTAMPTZ" else duck
+
+
+def _type_of(name: str, said: str, map_type: MapType) -> Optional[str]:
+    """The DuckDB type of the declared type ``said``, else ``None``."""
+    if said.strip().lower() == "json":
+        return "JSON"
+    try:
+        return map_type(name, said)
+    except FluidUserError:
+        return None  # no type the runner is sure of: the reader's guess and the gate have it
+
+
+def _columns(expose: Optional[Mapping[str, Any]]) -> List[Tuple[str, str]]:
+    schema = ((expose or {}).get("contract") or {}).get("schema") or []
+    return [
+        (str(c["name"]), str(c.get("type") or ""))
+        for c in schema
+        if isinstance(c, Mapping) and c.get("name")
+    ]
+
+
+def _declared(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Declared:
+    """The expose's columns that have a DuckDB type to hand over. A masked column is read as its
+    text, which is what gets masked."""
+    masked = masked_column_types(expose)
+    found: Declared = {}
+    for name, said in _columns(expose):
+        duck = "VARCHAR" if name.lower() in masked else _type_of(name, said, map_type)
+        if duck:
+            found[name.lower()] = (duck, said)
+    return found
+
+
+def _gate_plan(
+    compared: Tuple[List[SchemaColumn], SchemaPolicy],
+    expose: Mapping[str, Any],
+    rows: Sequence[Any],
+) -> Any:
+    """What the schema gate decides of a source that DuckDB describes as ``rows``."""
+    baseline, policy = compared
+    masked = masked_column_types(expose)
+    current = [
+        SchemaColumn(name=str(r[0]), type=masked.get(str(r[0]).lower(), str(r[1]))) for r in rows
+    ]
+    overrides = (expose.get("contract") or {}).get("evolutionOverrides") or {}
+    return resolve(baseline, current, policy, overrides=overrides)
+
+
+def _refused(
+    con: Any,
+    ctx: Any,
+    select_sql: str,
+    first_select: Callable[[], str],
+    expose: Optional[Mapping[str, Any]],
+) -> List[str]:
+    """The columns of ``select_sql`` whose type the schema gate refuses, in a run it refuses
+    today; it looks at the first stream. None in a run it passes, nor in one it refuses also for
+    a column that is missing or new, which no type repairs."""
+    compared = gate_baseline((expose or {}).get("contract") or {})
+    if compared is None:
+        return []
+    try:
+        first = _gate_plan(compared, expose or {}, describe(con, ctx, first_select()))
+        failed = [d.event for d in first.decisions if d.action is EvolutionAction.FAIL]
+        if not failed or not all(event.startswith("type_") for event in failed):
+            return []
+        plan = _gate_plan(compared, expose or {}, describe(con, ctx, select_sql))
+    except Exception:  # noqa: BLE001 - a source that cannot be described is reported by its run
+        return []
+    return [
+        d.column
+        for d in plan.decisions
+        if d.action is EvolutionAction.FAIL and d.event.startswith("type_")
+    ]
+
+
+def select_as_declared(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    select_sql: str,
+    first_select: Callable[[], str],
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> str:
+    """``select_sql``, the read of ``stream``, with the declared types where they apply.
+    ``first_select`` gives the read of the first stream, which the schema gate looks at.
+
+    The answer is kept for the run: the gate, the masking check and the load ask for the same
+    stream, and each ``DESCRIBE`` and check reads the file, or fetches the URL, again."""
+    reader = reader_of(ctx, stream)
+    if reader is None:
+        return select_sql
+    kept: Dict[Tuple[str, str], _Read] = ctx.extras.setdefault(_READS, {})
+    key = (ctx.run_id, stream)
+    if key not in kept:
+        try:
+            kept[key] = _decide(
+                con, ctx, stream, reader, select_sql, first_select, expose, map_type
+            )
+        except DeclaredValueError as exc:
+            kept[key] = _Read(select_sql, stopped=str(exc))
+    if kept[key].stopped:
+        raise DeclaredValueError(kept[key].stopped)
+    return kept[key].sql
+
+
+def _decide(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    reader: str,
+    select_sql: str,
+    first_select: Callable[[], str],
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> _Read:
+    declared = _declared(expose, map_type)
+    newer = from_08_on(ctx.contract.get("fluidVersion"))
+    if not newer:
+        refused = _refused(con, ctx, select_sql, first_select, expose)
+        # Only what the gate refuses, by the name it compares: every other column keeps its guess.
+        declared = {n.lower(): declared[n.lower()] for n in refused if n.lower() in declared}
+    read = _Read(select_sql)
+    if declared:
+        typed = {"csv": _typed_csv, "json": _typed_json, "sqlite": _typed_sqlite}[reader]
+        try:
+            read.sql, read.as_declared = typed(con, ctx, stream, select_sql, declared)
+            _refuse_text_cursor(con, ctx, stream, select_sql, read)
+        except DeclaredValueError:
+            raise
+        except Exception:
+            if newer:
+                raise
+            # An earlier contract stopped at the gate here: it still does.
+            LOG.debug("duckdb.declared_types.not_read stream=%s", stream)
+    if not newer:
+        _warn_not_as_declared(con, ctx, stream, select_sql, read, expose, map_type)
+    return read
+
+
+def _refuse_text_cursor(con: Any, ctx: Any, stream: str, select_sql: str, read: _Read) -> None:
+    """Stop an incremental load that would compare its cursor as text where the source holds
+    numbers, or dates spelled in another order: ``10`` comes before ``9``, and the next load would
+    leave rows out without a word."""
+    if not ctx.source.cursor_field or not ctx.source.mode.value.startswith("incremental_"):
+        return
+    for name, (duck, said) in read.as_declared.items():
+        if name.lower() != ctx.source.cursor_field.lower() or duck != "VARCHAR":
+            continue
+        guess = next(str(r[1]) for r in describe(con, ctx, select_sql) if str(r[0]) == name)
+        if guess in ("VARCHAR", "JSON"):
+            return
+        holds, declare = "numbers: as text, 10 comes before 9", "a number type, such as bigint"
+        if guess in ("DATE", "TIME") or guess.startswith("TIMESTAMP"):
+            column = quote_identifier_for("duckdb", name)
+            pattern = quote_ansi_string_literal(_SORTS_AS_TEXT)
+            other, short, long = con.execute(  # nosec B608
+                f"SELECT count_if(NOT regexp_matches({column}, {pattern})), "
+                f"min(length({column})), max(length({column})) FROM ({read.sql})"
+            ).fetchall()[0]
+            if not other and short == long:
+                return
+            holds, declare = "dates or times that sort otherwise as text", "date or timestamp"
+        source = _table(ctx, stream) if ctx.source.kind == "sqlite" else _file(ctx, stream)
+        raise DeclaredValueError(
+            f"the cursor_field '{name}' is declared {said}, but {source} holds {holds}. A later "
+            f"load would leave rows out. {_kept(stream)} Declare '{name}' as {declare}."
+        )
+
+
+def _warn_not_as_declared(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    select_sql: str,
+    read: _Read,
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> None:
+    """One warning naming the columns that ``evolve_all`` lands with another type than declared."""
+    compared = gate_baseline((expose or {}).get("contract") or {})
+    if compared is None or compared[1] is not SchemaPolicy.EVOLVE_ALL:
+        return
+    rows = described(ctx, select_sql)
+    if rows is None:
+        if ctx.source.kind != "sqlite" and url_scheme(stream_address(ctx.source, stream)):
+            return  # another URL than the gate's: it is not fetched once more for a warning
+        try:
+            rows = describe(con, ctx, select_sql)
+        except Exception:  # noqa: BLE001 - the stream's own run reports it
+            return
+    said_of = {name.lower(): said for name, said in _columns(expose)}
+    masked = masked_column_types(expose)
+    other: List[str] = []
+    for row in rows:
+        name, guess = str(row[0]), str(row[1])
+        said = said_of.get(name.lower())
+        if said is None or name in read.as_declared or name.lower() in masked:
+            continue
+        duck = _type_of(name, said, map_type)
+        if duck:
+            same = _spelled(duck) == guess
+        else:
+            same = said.lower() == guess.lower() or _same_type_family(said, guess)
+        if not same:
+            other.append(f"column '{name}' lands as {guess}, declared {said}")
+    if other:
+        LOG.warning(
+            "duckdb.declared_types.not_as_declared stream=%s: %s. schemaPolicy evolve_all lands "
+            "what the source is read as.",
+            stream,
+            "; ".join(other),
+        )
+
+
+def declared_names(ctx: Any, stream: str, rows: Sequence[Any]) -> List[Any]:
+    """``rows`` of a ``DESCRIBE`` for the schema gate: a column that was read as declared has the
+    declared name of its type. ``int64`` is BIGINT, not another type."""
+    read = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
+    if read is None:
+        return list(rows)
+    named: List[Any] = []
+    for row in rows:
+        duck, said = read.as_declared.get(str(row[0]), ("", ""))
+        if duck and str(row[1]) == _spelled(duck) and said.lower() != str(row[1]).lower():
+            row = (row[0], said, *row[2:])
+        named.append(row)
+    return named
+
+
+# ── CSV ──────────────────────────────────────────────────────────────────
+
+
+def _typed_csv(
+    con: Any, ctx: Any, stream: str, select_sql: str, declared: Declared
+) -> Tuple[str, Declared]:
+    """A ``read_csv_auto`` call with the declared types handed to the reader."""
+    typed: Dict[str, str] = {}
+    judged: Declared = {}
+    taken: Declared = {}
+    # Only names the file has: the reader refuses a type for any other.
+    for row in describe(con, ctx, select_sql):
+        name, guess = str(row[0]), str(row[1])
+        duck, said = declared.get(name.lower(), ("", ""))
+        if duck in _WHOLE:
+            if guess in _MAY_BE_WHOLE:  # judged: the reader rounds "3.7" to 4 without a word
+                judged[name] = (duck, said)
+        elif duck in _DROPS_NOTHING:
+            if guess in _DROPS_NOTHING[duck]:
+                typed[name] = duck
+                taken[name] = (duck, said)
+            elif guess == "VARCHAR":  # text, or a column with no value at all
+                judged[name] = (duck, said)
+        elif duck.startswith("DECIMAL") or duck == "JSON":
+            judged[name] = (duck, said)
+        elif duck in _INEXACT and guess in _WHOLE_GUESSED:
+            judged[name] = (duck, said)
+        elif duck:
+            typed[name] = duck
+            taken[name] = (duck, said)
+    if judged:
+        for name, duck in _judged(con, ctx, stream, select_sql, judged).items():
+            typed[name] = duck
+            taken[name] = judged[name]
+    return (_with_types(select_sql, typed) if typed else select_sql), taken
+
+
+def _with_types(select_sql: str, types: Mapping[str, str]) -> str:
+    listed = ", ".join(
+        f"{quote_ansi_string_literal(name)}: {quote_ansi_string_literal(duck)}"
+        for name, duck in types.items()
+    )
+    return f"{select_sql[:-1]}, types={{{listed}}})"
+
+
+def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) -> Dict[str, str]:
+    """The types of ``judged`` to hand over, told by the text of the whole file, not a sample of
+    it, in one read. A whole number with a fraction raises; a temporal column the reader takes
+    for text is typed only when it has no value; the values a decimal rounds are counted."""
+    read = _with_types(select_sql, dict.fromkeys(judged, "VARCHAR"))
+    options = dict(ctx.source.reader.options) if ctx.source.reader else {}
+    point = options.get("decimal_separator")
+    asked: List[str] = []
+    for name, (duck, _said) in judged.items():
+        column = quote_identifier_for("duckdb", name)
+        if duck in _WHOLE:
+            asked.append(f"count_if({_FRACTION.format(column=column)})")
+        elif duck.startswith("DECIMAL"):
+            text = column
+            if isinstance(point, str) and point != ".":
+                text = f"replace({column}, {quote_ansi_string_literal(point)}, '.')"
+            asked.append(f"count_if({_rounded_text(text, duck)})")
+        elif duck == "JSON":
+            asked.append(f"count_if({column} IS NOT NULL AND NOT json_valid({column}))")
+        elif duck in _INEXACT:
+            asked.append(f"count_if({_loses_digits(column, duck)})")
+        else:
+            asked.append(f"count({column})")
+    counts = con.execute(f"SELECT {', '.join(asked)} FROM ({read})").fetchall()[0]  # nosec B608
+    typed: Dict[str, str] = {}
+    rounded: Dict[str, int] = {}
+    for (name, (duck, said)), count in zip(judged.items(), counts, strict=True):
+        if duck.startswith("DECIMAL"):
+            typed[name] = duck
+            if count:
+                rounded[name] = count
+        elif not count:
+            typed[name] = duck
+        elif duck in (*_WHOLE, *_INEXACT, "JSON"):
+            column = quote_identifier_for("duckdb", name)
+            bad = f"NOT json_valid({column})"
+            what = "a value that is no JSON in a column of JSON"
+            if duck in _WHOLE:
+                bad = _FRACTION.format(column=column)
+                what = "a number with a fraction in a column of whole numbers"
+            elif duck in _INEXACT:
+                bad = _loses_digits(column, duck)
+                what = "a whole number with more digits than its declared type holds"
+            raise DeclaredValueError(
+                f"{what}: {_where(con, ctx, stream, read, name, bad)}, column '{name}', declared "
+                f"{said}. {_kept(stream)} Correct the value in the file, or declare a type that "
+                "holds it."
+            )
+    _say_rounded(stream, rounded, judged)
+    return typed
+
+
+def _loses_digits(text: str, duck: str) -> str:
+    """Whether the whole number written in ``text`` is another one as a ``duck``: a double holds
+    every whole number up to 2**53."""
+    whole = f"TRY_CAST({text} AS HUGEINT)"
+    return (
+        f"(regexp_matches({text}, '^\\s*[+-]?\\d+\\s*$') AND "
+        f"TRY_CAST(TRY_CAST({text} AS {duck}) AS HUGEINT) IS DISTINCT FROM {whole})"
+    )
+
+
+def _rounded_text(text: str, duck: str) -> str:
+    """Whether the number written in ``text`` has more places than the DECIMAL ``duck`` keeps."""
+    scale = int(_DECIMAL.fullmatch(duck)[2])  # type: ignore[index]
+    plain = quote_ansi_string_literal(rf"^\s*[+-]?\d*\.\d{{{scale}}}\d*[1-9]\d*\s*$")
+    wide = f"TRY_CAST({text} AS DECIMAL(38,{max(scale, 18)}))"
+    return (
+        f"regexp_matches({text}, {plain}) OR "
+        f"(regexp_matches({text}, '[0-9][eE]') AND {wide} <> TRY_CAST({wide} AS {duck}))"
+    )
+
+
+def _say_rounded(stream: str, rounded: Mapping[str, int], judged: Declared) -> None:
+    """One line for a stream of which a declared decimal rounded values. No value."""
+    if rounded:
+        LOG.warning(
+            "duckdb.declared_types.rounded stream=%s: %s. The other places are not kept.",
+            stream,
+            "; ".join(
+                f"column '{name}', declared {judged[name][1]}, values rounded: {count}"
+                for name, count in rounded.items()
+            ),
+        )
+
+
+# ── JSON and SQLite ──────────────────────────────────────────────────────
+
+#: ``{column: (type it is judged as, DuckDB type, type as declared)}``.
+Casts = Dict[str, Tuple[str, str, str]]
+#: The guesses whose value the text of the same record gives again, in any version of DuckDB.
+_TELLS_THE_VALUE = ("BIGINT", "HUGEINT", "UBIGINT", "DOUBLE", "BOOLEAN", "VARCHAR")
+_CHANGED = "the file changed while it was read"
+
+
+def _typed_json(
+    con: Any, ctx: Any, stream: str, select_sql: str, declared: Declared
+) -> Tuple[str, Declared]:
+    """A ``read_json_auto`` call, and beside it the declared columns as their text.
+
+    The reader takes types for all columns together, and a guessed type handed back reads
+    otherwise than the guess: a timestamp loses its offset, a key that first comes late is
+    dropped. So the read stays as it is, and only the declared columns come from a second read
+    of the file, joined row by row; a row of which the two do not hold the same stops the load."""
+    guesses = {str(r[0]): str(r[1]) for r in describe(con, ctx, select_sql)}
+    casts: Casts = {}
+    read_as: Dict[str, str] = {}
+    taken: Declared = {}
+    for name, guess in guesses.items():
+        duck, said = declared.get(name.lower(), ("", ""))
+        if not duck or _is_a_twin(name, guesses):
+            continue
+        if guess == _spelled(duck) and duck not in _WHOLE:
+            taken[name] = (duck, said)
+        elif duck not in _DROPS_NOTHING or guess in (*_DROPS_NOTHING[duck], "VARCHAR", "JSON"):
+            casts[name] = (guess, duck, said)
+            read_as[name] = "JSON" if duck == "JSON" else "VARCHAR"
+    if not casts:
+        return select_sql, taken
+    whole = describe(con, ctx, f"{select_sql[:-1]}, sample_size=-1)")
+    if {str(r[0]) for r in whole} - set(guesses):
+        raise DeclaredValueError(
+            f"a key that first comes after the records the columns are read from: "
+            f"{_file(ctx, stream)}. {_kept(stream)} Put the key into the first record."
+        )
+    columns = ", ".join(
+        f"{quote_ansi_string_literal(name)}: {quote_ansi_string_literal(duck)}"
+        for name, duck in read_as.items()
+    )
+    text = f"{select_sql[:-1]}, columns={{{columns}}})"
+    # A column a folder names (year=2026) keeps the type DuckDB gives it, whatever is asked for:
+    # it is left as guessed, and the gate has it.
+    given = {str(r[0]): str(r[1]) for r in describe(con, ctx, text)}
+    casts = {name: cast for name, cast in casts.items() if given.get(name) == read_as[name]}
+    cast = _judge_casts(con, ctx, stream, text, casts, taken, True)
+    if not cast:
+        return select_sql, taken
+    replaced = ", ".join(_of_the_same_row(name, guesses[name], duck) for name, duck in cast)
+    joined = f"({select_sql}) AS w POSITIONAL JOIN ({text}) AS t"
+    return f"SELECT w.* REPLACE ({replaced}) FROM {joined}", taken  # nosec B608
+
+
+def _of_the_same_row(name: str, guess: str, duck: str) -> str:
+    """The cast of the text ``t`` holds of ``name``, which raises where ``w`` holds another value
+    in that row. Of a date only whether there is one: the reader knows more spellings."""
+    column = quote_identifier_for("duckdb", name)
+    cast = f"CAST(t.{column} AS {duck})"
+    text = f"(t.{column} ->> '$')" if duck == "JSON" else f"t.{column}"
+    if guess in _TELLS_THE_VALUE:
+        same = f"TRY_CAST({text} AS {guess}) IS NOT DISTINCT FROM w.{column}"
+    elif guess in _DROPS_NOTHING["TIMESTAMPTZ"]:
+        same = f"(t.{column} IS NULL) = (w.{column} IS NULL)"
+    else:
+        return f"{cast} AS {column}"
+    stop = f"error({quote_ansi_string_literal(_CHANGED)})"
+    return f"CASE WHEN {same} THEN {cast} ELSE {stop} END AS {column}"
+
+
+def _is_a_twin(name: str, names: Mapping[str, str]) -> bool:
+    """Whether ``name`` is what DuckDB calls a second key that differs only in case (``A_1``
+    beside ``a``): no key of the file, so it cannot be asked for by name."""
+    base, _, number = name.rpartition("_")
+    return number.isdigit() and any(o != base and o.lower() == base.lower() for o in names)
+
+
+def _typed_sqlite(
+    con: Any, ctx: Any, stream: str, select_sql: str, declared: Declared
+) -> Tuple[str, Declared]:
+    """A cast around the scan of the table, for the columns that have another type."""
+    casts: Casts = {}
+    taken: Declared = {}
+    for row in describe(con, ctx, select_sql):
+        name, guess = str(row[0]), str(row[1])
+        duck, said = declared.get(name.lower(), ("", ""))
+        if not duck:
+            continue
+        if guess == _spelled(duck):
+            taken[name] = (duck, said)
+        elif _can_cast(guess, duck):
+            casts[name] = (guess, duck, said)
+    cast = _judge_casts(con, ctx, stream, select_sql, casts, taken, False)
+    if not cast:
+        return select_sql, taken
+    replaced = ", ".join(
+        f"CAST({quote_identifier_for('duckdb', name)} AS {duck}) AS "
+        f"{quote_identifier_for('duckdb', name)}"
+        for name, duck in cast
+    )
+    return f"SELECT * REPLACE ({replaced}) FROM ({select_sql})", taken  # nosec B608
+
+
+def _can_cast(guess: str, duck: str) -> bool:
+    """Whether DuckDB casts an SQLite column of ``guess`` to ``duck`` at all, and without
+    dropping a part of every value. Bytes have no text of their own, and of a date or a time the
+    scanner gives its own spelling, not the table's."""
+    if duck == "VARCHAR":
+        return guess in ("BIGINT", "DOUBLE", "BOOLEAN")
+    if duck in _DROPS_NOTHING:
+        return guess == "VARCHAR" or guess in _DROPS_NOTHING[duck]
+    if duck in ("UUID", "JSON"):
+        return guess == "VARCHAR"
+    return guess in ("BIGINT", "DOUBLE", "BOOLEAN", "VARCHAR")
+
+
+def _unfit(column: str, source: str, duck: str) -> str:
+    """Whether a value of ``column``, of type ``source``, cannot be a ``duck`` unchanged."""
+    if duck == "JSON":
+        return f"NOT json_valid({column})"
+    unfit = f"(TRY_CAST({column} AS {duck}) IS NULL AND {column} IS NOT NULL)"
+    if duck in _WHOLE and source in ("DOUBLE", "VARCHAR"):
+        unfit += f" OR {_FRACTION.format(column=column)}"
+    if duck in _INEXACT and source in ("BIGINT", "VARCHAR"):
+        unfit += f" OR {_loses_digits(f'CAST({column} AS VARCHAR)', duck)}"
+    if duck == "BOOLEAN" and source == "VARCHAR":
+        unfit += f" OR lower({column}) NOT IN ('true', 'false', '0', '1')"
+    elif duck == "BOOLEAN" and source != "BOOLEAN":
+        unfit += f" OR {column} NOT IN (0, 1)"
+    return unfit
+
+
+def _too_long(column: str, duck: str) -> str:
+    """Whether a double of ``column`` has digits past what it holds exactly, 2**53 in the last
+    place ``duck`` keeps: the JSON reader and the SQLite scanner give a number with a fraction as
+    one, so the file's digits are already gone."""
+    found = _DECIMAL.fullmatch(duck)
+    limit = 2**53 / 10 ** (int(found[2]) if found else 0)
+    return f"abs(TRY_CAST({column} AS DOUBLE)) >= {limit}"
+
+
+def _judge_casts(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    read: str,
+    casts: Casts,
+    taken: Declared,
+    of_json: bool,
+) -> List[Tuple[str, str]]:
+    """The columns of ``casts`` to cast, each value judged first, in one read of ``read``: what
+    cannot be cast raises, a date or time written another way is left to the gate, the values a
+    decimal rounds are counted. ``of_json``: ``read`` gives the text of a JSON file."""
+    asked: Dict[str, Tuple[str, str]] = {}  # name -> (unfit, rounded)
+    for name, (guess, duck, _said) in casts.items():
+        column = quote_identifier_for("duckdb", name)
+        source = "VARCHAR" if of_json else guess
+        written = duck in _DROPS_NOTHING and guess in ("VARCHAR", "JSON")
+        if of_json and duck == "JSON":
+            unfit = "false"
+        elif written:
+            pattern = quote_ansi_string_literal(_TEMPORAL_TEXT[duck])
+            unfit = f"NOT regexp_matches({column}, {pattern})"
+        else:
+            unfit = _unfit(column, source, duck)
+            if of_json and guess != "VARCHAR" and duck not in ("DOUBLE", "FLOAT", "BOOLEAN"):
+                # Only a number written with a point or an exponent: a whole one keeps its text.
+                fraction = f"regexp_matches({column}, '[.eE]')"
+                unfit += f" OR {fraction} AND {_too_long(column, duck)}"
+            elif guess == "DOUBLE" and duck.startswith("DECIMAL"):
+                unfit += f" OR {_too_long(column, duck)}"
+        rounded = "false"
+        if duck.startswith("DECIMAL"):
+            exact = f"TRY_CAST({column} AS {duck}) <> {column}"
+            rounded = _rounded_text(column, duck) if source == "VARCHAR" else exact
+        asked[name] = (unfit, rounded)
+    if not asked:
+        return []
+    listed = ", ".join(f"count_if({unfit}), count_if({lost})" for unfit, lost in asked.values())
+    counts = con.execute(f"SELECT {listed} FROM ({read})").fetchall()[0]  # nosec B608
+    cast: List[Tuple[str, str]] = []
+    rounded_counts: Dict[str, int] = {}
+    for index, (name, (guess, duck, said)) in enumerate(casts.items()):
+        bad, lost = counts[2 * index], counts[2 * index + 1]
+        if bad and duck in _DROPS_NOTHING and guess in ("VARCHAR", "JSON"):
+            continue  # text that is no date or time as written: the gate has it
+        if bad:
+            fix = "Correct the value, or declare a type that holds it (text holds every value)."
+            if duck == "VARCHAR":
+                fix = (
+                    "The JSON reader keeps about 15 digits of a number with a point or an exponent: "
+                    "write it as text in the file, in quotes."
+                )
+            raise DeclaredValueError(
+                f"a value that does not fit its declared type: "
+                f"{_where(con, ctx, stream, read, name, asked[name][0])}, column '{name}', "
+                f"declared {said}. {_kept(stream)} {fix}"
+            )
+        cast.append((name, duck))
+        taken[name] = (duck, said)
+        if lost:
+            rounded_counts[name] = lost
+    _say_rounded(stream, rounded_counts, taken)
+    return cast
+
+
+def _where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) -> str:
+    """The file or table and the row of the first value of ``name`` that is ``unfit``. Files
+    behind a pattern are counted as one, so no row is named for them."""
+    sqlite = ctx.source.kind == "sqlite"
+    source = _table(ctx, stream) if sqlite else _file(ctx, stream)
+    if not sqlite and any(c in source for c in "*?["):
+        return source
+    column = quote_identifier_for("duckdb", name)
+    row = con.execute(  # nosec B608
+        f"SELECT n FROM (SELECT row_number() OVER () AS n, {column} FROM ({read})) "
+        f"WHERE {unfit} LIMIT 1"
+    ).fetchall()[0][0]
+    return f"{source}, {'row' if sqlite else 'data row'} {row}"
+
+
+# ── Appends ──────────────────────────────────────────────────────────────
+
+_WIDTHS = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+
+
+def newly_declared(ctx: Any, stream: str) -> List[str]:
+    """The columns of ``stream`` read as declared that an earlier release may have written as
+    guessed: all but a CSV file of a contract from 0.8 on, read so before."""
+    read = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
+    if read is None or (
+        reader_of(ctx, stream) == "csv" and from_08_on(ctx.contract.get("fluidVersion"))
+    ):
+        return []
+    return list(read.as_declared)
+
+
+def _keeps(old: str, joined: str) -> bool:
+    """Whether a file's column of type ``old`` keeps its values as a column of type ``joined``."""
+    if old == joined or (old, joined) == ("FLOAT", "DOUBLE"):
+        return True
+    if old in _WIDTHS and joined in _WIDTHS:
+        return _WIDTHS.index(old) < _WIDTHS.index(joined)
+    before, after = _DECIMAL.fullmatch(old), _DECIMAL.fullmatch(joined)
+    if not before or not after:
+        return False
+    whole, places = int(before[1]) - int(before[2]), int(before[2])
+    return int(after[2]) >= places and int(after[1]) - int(after[2]) >= whole
+
+
+def refuse_changing_append(con: Any, old_sql: str, new_sql: str, columns: Sequence[str]) -> None:
+    """Refuse an append of ``new_sql`` to the rows of ``old_sql`` that would give one of
+    ``columns``, as an earlier run wrote it, another type."""
+    if not columns:
+        return
+    old = {str(r[0]).lower(): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
+    new = {str(r[0]).lower(): str(r[1]) for r in con.execute(f"DESCRIBE {new_sql}").fetchall()}
+    shared = [name for name in columns if name.lower() in old and name.lower() in new]
+    for name in shared:
+        was, now = old[name.lower()], new[name.lower()]
+        if was == now:
+            continue
+        column = quote_identifier_for("duckdb", name)
+        try:
+            joined = str(
+                con.execute(  # nosec B608
+                    f"DESCRIBE SELECT CAST(NULL AS {was}) AS {column} UNION ALL "
+                    f"SELECT CAST(NULL AS {now}) AS {column}"
+                ).fetchall()[0][1]
+            )
+        except Exception:  # noqa: BLE001 - two types DuckDB cannot join
+            joined = ""
+        if not _keeps(was, joined):
+            raise DeclaredAppendError(
+                f"column '{name}' is read as {now}, as declared, but the file holds it as {was} "
+                "from an earlier run: appending would change the earlier rows. Nothing was "
+                "written and the position did not move. Move the file aside and load it again, "
+                f"or declare the column as {was}."
+            )
+
+
+# ── What is said ─────────────────────────────────────────────────────────
+
+
+def _file(ctx: Any, stream: str) -> str:
+    """The file ``stream`` reads, as it is shown."""
+    return shown_address(stream_address(ctx.source, stream))
+
+
+def _table(ctx: Any, stream: str) -> str:
+    """The table ``stream`` reads and the database it is in."""
+    conn = dict(ctx.source.connection.raw)
+    path = str(conn.get("uri") or conn.get("path") or conn.get("database") or "")
+    return f"table '{stream}' of {shown_address(path)}"
+
+
+def _kept(stream: str) -> str:
+    return f"Nothing of stream '{stream}' was written and its position did not move."
+
+
+def said_without_values(
+    exc: BaseException,
+    ctx: Any,
+    stream: str,
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> Optional[str]:
+    """What the build says of a read that failed, in place of DuckDB's own text, which prints
+    values, the whole line of a file and its path. ``None`` for any other error."""
+    reader = reader_of(ctx, stream)
+    read = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
+    newer = from_08_on(ctx.contract.get("fluidVersion"))
+    if reader is None or not (newer or (read is not None and read.as_declared)):
+        return None
+    if reader == "csv":
+        return _said_of_csv(str(exc), ctx, stream, expose, map_type)
+    import duckdb
+
+    quoting = (
+        duckdb.ConversionException,
+        duckdb.InvalidInputException,
+        duckdb.OutOfRangeException,
+        duckdb.TypeMismatchException,
+    )
+    if not isinstance(exc, quoting):
+        return None
+    source = _table(ctx, stream) if reader == "sqlite" else _file(ctx, stream)
+    if _CHANGED in str(exc):
+        return f"{_CHANGED}: {source}. {_kept(stream)} Load it again."
+    line = re.search(r"\bin line (\d+)", str(exc))
+    if line:
+        source = f"{source}, line {line[1]}"
+    return (
+        f"the source cannot be read with the declared types: {source}. {_kept(stream)} Correct "
+        "the value or the line, or declare types that hold it."
+    )
+
+
+def _said_of_csv(
+    text: str,
+    ctx: Any,
+    stream: str,
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> Optional[str]:
+    if "CSV Error on Line" not in text and "Original Line" not in text:
+        return None
+    file = _file(ctx, stream)
+    line = re.search(r"CSV Error on Line: (\d+)", text)
+    if line:
+        many = " of one of its files" if any(c in file for c in "*?[") else ""
+        file = f"{file}, line {line[1]}{many}"
+    column = re.search(r'Error when converting column "(.*?)"\. Could not convert', text, re.S)
+    if column is None:
+        what = f"the file cannot be read as CSV: {file} does not fit its layout (number of "
+        what += "columns, quoting or encoding)"
+        fix = "Correct the line, or set source.reader.options."
+    else:
+        _duck, said = _declared(expose, map_type).get(column[1].lower(), ("", ""))
+        if said:
+            what = f"a value does not fit its declared type: {file}, column '{column[1]}', "
+            what += f"declared {said}"
+            fix = "Correct the value in the file, or declare a type that holds it."
+        else:
+            what = f"a value does not fit the type read from the first rows: {file}, column "
+            what += f"'{column[1]}'"
+            fix = "Declare the column's type in the expose's contract.schema, or correct it."
+    return f"{what}. {_kept(stream)} {fix}"

@@ -163,7 +163,7 @@ With the binding's `region: eu-central-1`, `fluid validate` exits 0. Change that
 `us-east-1` and it exits 1:
 
 ```
-❌ Invalid FLUID contract (1 error(s)) (schema v0.7.7)
+❌ Invalid FLUID contract (1 error(s)) (schema v0.7.6)
  1. ❌ [customer_events] Region 'us-east-1' (jurisdiction: US) does not match required jurisdiction: EU
    💡 Consider using regions in EU jurisdiction
 ```

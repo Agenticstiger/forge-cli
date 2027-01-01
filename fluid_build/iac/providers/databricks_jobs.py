@@ -84,8 +84,9 @@ from ..naming import TofuExpr, safe_ident, tofu_ref, unique_ident
 from ..source import current_contract_source
 from . import databricks_names as names
 from .databricks_dbt_names import job_name_refusals, schemas_refusal
-from .databricks_dbt_tests import runs_rules, written_tables
+from .databricks_dbt_tests import rules_folders, runs_rules, written_tables
 from .databricks_keys import REBUILD_FILE, REBUILD_TASK, REBUILD_TIMEOUT_SECONDS
+from .databricks_retention import project_folder_is_absent
 
 if TYPE_CHECKING:
     from ...build_runners.dbt.project_files import ProjectSelection
@@ -162,6 +163,9 @@ class DbtJob:
     root: str = ""
     #: The dbt tests its contract's DQ rules run as, by name (``databricks_dbt_tests.py``).
     tests: Tuple[str, ...] = ()
+    #: Below ``root``, the folders such tests are run from and nothing but forge-cli writes;
+    #: none for a Git source (``databricks_lost_state.remove_old_tests``).
+    test_folders: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -1208,6 +1212,16 @@ def _project_source(
     from ...build_runners.dbt.runner import resolve_dbt_project_path
 
     project = resolve_dbt_project_path(Path(source), dict(item.build))
+    if project is None and project_folder_is_absent(Path(source), item.build):
+        refusals.append(
+            _refusal(
+                "project-absent",
+                f"{item.where} repository {repository!r} holds no dbt_project.yml: there is no "
+                f"such folder (looked from {Path(source).parent}).",
+                "Point repository at the dbt project directory, relative to the contract.",
+            )
+        )
+        return None
     if project is None:
         refusals.append(
             _refusal(
@@ -1287,6 +1301,7 @@ def _emit_job(
             files=tuple(rel for rel, _ in uploads),
             root=item.root,
             tests=source.tests,
+            test_folders=rules_folders(source.files) if source.git is None else (),
         )
     )
 

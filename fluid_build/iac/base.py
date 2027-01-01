@@ -64,6 +64,12 @@ class IacProviderPlugin(Protocol):
     * ``strict_adoption``: ``True`` when the provider replaces an object it
       creates over, so an import that fails for any reason but "no such
       object" must stop the apply (:meth:`discover_imports`).
+    * ``imports_by_name(contract, in_state, say=...)``: the imports of objects whose ids
+      only the cloud gives, found in the live cloud by the names the module gives them (a
+      Databricks job or alert). Asked once before the plan, with the addresses the state
+      holds, which are not looked for. Raises :class:`UnsupportedBindingError` when a name
+      does not say which object, before anything is imported. Optional; unlike
+      :meth:`discover_imports` it reads the cloud.
     * ``adoptable_tables(contract)``: ``{address: name}`` of every table (or other
       object) the contract names, for a plugin whose imports carry
       ``ImportBlock.table``: such a table is taken over only on

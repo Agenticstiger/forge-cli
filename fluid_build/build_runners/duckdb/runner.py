@@ -105,7 +105,13 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
-from . import _csv_types, _glue_partitions
+from .._source_format import (
+    check_files,
+    no_row_landed,
+    stream_address,
+    stream_format,
+)
+from . import _declared_types, _glue_partitions
 
 if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
@@ -636,12 +642,15 @@ def _build_select_for_filesystem(uri: str, fmt: str, opts: Dict[str, Any]) -> st
     """
     fmt = (fmt or "csv").lower()
     quoted_uri = quote_ansi_string_literal(uri)
+    codec = _codec_of(uri)
+    # DuckDB 1.5 knows the ending in small letters only, 2.0 in any.
+    named = {"compression": codec} if codec and not uri.endswith(tuple(_CODEC_BY_EXTENSION)) else {}
     if fmt == "csv":
-        return f"SELECT * FROM read_csv_auto({quoted_uri}{_csv_options_clause(opts)})"
+        return f"SELECT * FROM read_csv_auto({quoted_uri}{_csv_options_clause({**named, **opts})})"
     if fmt == "parquet":
         return f"SELECT * FROM read_parquet({quoted_uri})"
     if fmt in ("json", "ndjson"):
-        return f"SELECT * FROM read_json_auto({quoted_uri})"
+        return f"SELECT * FROM read_json_auto({quoted_uri}{_csv_options_clause(named)})"
     raise ValueError(f"unsupported reader.format for filesystem: {fmt}")
 
 
@@ -1217,10 +1226,12 @@ def _union_select(
     fmt: str,
     new_relation: str,
     json_columns: Optional[Dict[str, str]] = None,
+    declared_columns: Sequence[str] = (),
 ) -> str:
     """The SELECT of ``out_path``'s rows plus those of ``new_relation``. Every typed
-    refusal a rewrite can raise (undeclared json columns) is raised here, before anything
-    is written."""
+    refusal a rewrite can raise (undeclared json columns, a parquet column of
+    ``declared_columns`` that an earlier run wrote with another type) is raised here, before
+    anything is written."""
     fmt = (fmt or "parquet").lower()
     path = quote_ansi_string_literal(out_path)
     if fmt == "csv":
@@ -1274,6 +1285,7 @@ def _union_select(
     else:
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
+        _declared_types.refuse_changing_append(con, old, new, declared_columns)
     return f"{old} UNION ALL BY NAME {new}"
 
 
@@ -1457,6 +1469,7 @@ def _append_to_file(
     info: Optional[Dict[str, Any]] = None,
     lock_dir: Optional[str] = None,
     before_publish: Optional[Callable[[], None]] = None,
+    declared_columns: Sequence[str] = (),
 ) -> Tuple[int]:
     """Append the rows of ``landed_sel`` to the existing file; returns ``(rows appended,)``.
 
@@ -1473,6 +1486,7 @@ def _append_to_file(
     split's counts and, when rows went to the side file, the newest cursor value landed.
     ``before_publish`` is called once this run's rows have been read from the source and before
     either file is written: what it raises leaves both as they were.
+    ``declared_columns`` are those of :func:`_union_select`.
     """
     con.execute(f"CREATE OR REPLACE TEMP TABLE __fl_append_new AS {landed_sel}")
     try:
@@ -1489,7 +1503,14 @@ def _append_to_file(
                     late_path = _late_file_path(out_path)
                     if Path(late_path).is_file():
                         # Only to refuse early; the select is built again under the lock.
-                        _union_select(con, late_path, fmt, "__fl_append_late", json_columns)
+                        _union_select(
+                            con,
+                            late_path,
+                            fmt,
+                            "__fl_append_late",
+                            json_columns,
+                            declared_columns,
+                        )
                     side = late_path
                     main_rows = "__fl_append_ontime"
                     if info is not None and cursor_field:
@@ -1499,7 +1520,9 @@ def _append_to_file(
                             )
                         )
                         info["cursor_max"] = top[0] if top else None
-            main_select = _union_select(con, out_path, fmt, main_rows, json_columns)
+            main_select = _union_select(
+                con, out_path, fmt, main_rows, json_columns, declared_columns
+            )
             if before_publish is not None:
                 before_publish()
             if side is not None:
@@ -1798,8 +1821,11 @@ class DuckdbRunner:
         )
         try:
             select_sql = _select_for_first_stream(con, ctx)
-            con.execute(f"CREATE TEMP VIEW _fp AS {select_sql}")
-            rows = con.execute("DESCRIBE _fp").fetchall()
+            rows = _declared_types.described(ctx, select_sql)
+            if rows is None:
+                con.execute(f"CREATE TEMP VIEW _fp AS {select_sql}")
+                rows = con.execute("DESCRIBE _fp").fetchall()
+            rows = _declared_types.declared_names(ctx, _first_stream(ctx), rows)
             # What lands, not what the source holds: a masked column lands as
             # the string its strategy makes of it (``_masking``), and the
             # declared schema the gate compares with describes the landed table.
@@ -1988,25 +2014,42 @@ def _attach_with_password_masked(con: Any, statement: str, password: Any) -> Non
         raise _SourceAttachError(masked)
 
 
+def _first_stream(ctx: RunContext) -> str:
+    """The stream the schema gate looks at, by the name the run gives it."""
+    return (ctx.source.streams or DuckdbRunner()._infer_streams(ctx))[0]
+
+
 def _select_for_first_stream(con: Any, ctx: RunContext) -> str:
-    return _select_for_stream(con, ctx, ctx.source.streams[0] if ctx.source.streams else "data")
+    return _select_for_stream(con, ctx, _first_stream(ctx))
 
 
 def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
-    """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached."""
+    """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached,
+    with the declared types where they apply (:mod:`._declared_types`)."""
+    select_sql = _source_select(con, ctx, stream)
+    if _declared_types.reader_of(ctx, stream) is None:
+        return select_sql  # a source with its own types: the contract is not asked
+    return _declared_types.select_as_declared(
+        con,
+        ctx,
+        stream,
+        select_sql,
+        lambda: _source_select(con, ctx, _first_stream(ctx)),
+        _build_expose(ctx),
+        _json_column_type,
+    )
+
+
+def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
+    """The ``SELECT`` of ``stream`` as the source says its columns."""
     kind = ctx.source.kind
     conn = dict(ctx.source.connection.raw)
     if kind in ("filesystem", "http"):
         uri = conn.get("uri") or stream
-        fmt = ctx.source.reader.format if ctx.source.reader else "csv"
+        fmt = stream_format(ctx.source, stream)
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
-        select_sql = build(uri, fmt or "csv", opts)
-        if not _csv_types.applies(ctx):
-            return select_sql
-        return _csv_types.select_as_declared(
-            con, ctx, stream, select_sql, _build_expose(ctx), _json_column_type
-        )
+        return build(uri, fmt, opts)
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)
@@ -2028,6 +2071,9 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
 # runners; see :func:`enforce_schema_policy_or_raise` in
 # ``_acquisition_common``. The duckdb-local helper used to live here.
 
+
+#: The source kinds that read files.
+_FILE_KINDS = ("filesystem", "http")
 
 _INCREMENTAL_MODES = {
     AcquisitionMode.INCREMENTAL_APPEND,
@@ -2672,9 +2718,37 @@ def _apply_incremental_filter(
     # literal for a scalar one. It quotes through ``quote_ansi_string_literal``,
     # so a tampered state file cannot inject SQL into the WHERE clause.
     column_type = _cursor_column_type(con, base_sel, cursor_field_safe) if con is not None else None
+    if column_type == "VARCHAR":
+        _warn_rows_left_out(con, base_sel, stream, cursor_field_safe, str(last_value))
     predicate = _cursor_comparison(cursor_field_safe, last_value, column_type)
     filtered = f"SELECT * FROM ({base_sel}) WHERE {predicate}"
     return filtered, last_value
+
+
+def _warn_rows_left_out(
+    con: Any, base_sel: str, stream: str, field_sql: str, position: str
+) -> None:
+    """Warn of the rows that the filter leaves out because the cursor is text: their number is
+    greater than the position, and their text is not. Asked only where the position is a number."""
+    if not re.fullmatch(r"\s*[+-]?\d+(\.\d+)?\s*", position):
+        return
+    literal = quote_ansi_string_literal(position)
+    greater = f"TRY_CAST({field_sql} AS DECIMAL(38, 9)) > CAST({literal} AS DECIMAL(38, 9))"
+    try:
+        rows = con.execute(  # nosec B608
+            f"SELECT count(*) FROM ({base_sel}) WHERE {greater} AND {field_sql} <= {literal}"
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - the load itself says what is wrong with the source
+        return
+    if rows and rows[0][0]:
+        LOG.warning(
+            "duckdb.cursor.rows_left_out stream=%s rows=%s: the cursor_field %s is text, and as "
+            "text 10 comes before 9, so these rows with a greater number are not loaded. Read it "
+            "as a number, or use another cursor_field.",
+            stream,
+            rows[0][0],
+            field_sql,
+        )
 
 
 #: A trailing UTC offset on a timestamp DuckDB rendered as text: ``Z``, or a
@@ -2875,7 +2949,10 @@ def _cursor_after_run(
         con = _connect_for_destination(ctx)
         try:
             relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
-            row = first_row(con.execute(f"SELECT MAX({cursor_field_safe}) FROM {relation}"))
+            # Not MAX: DuckDB 1.5.0 answers it for a text column of a Parquet file from the
+            # file's statistics, which hold eight characters of it.
+            top = f"arg_max({cursor_field_safe}, {cursor_field_safe})"
+            row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
         finally:
             con.close()
         new_value = row[0] if row is not None else None
@@ -3014,7 +3091,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
-    _csv_types.warn_options_not_read(ctx, LOG)
+    _declared_types.warn_options_not_read(ctx, LOG)
     # Two builds that run under one id cannot be told apart: neither may take the other's
     # expose or quality gates.
     try:
@@ -3075,6 +3152,14 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 ctx, streams_to_run, started_at, time.time(), f"bigquery load: {reason}"
             )
 
+    # Every stream's file is asked about before one lands.
+    refused_file, file_warnings = _check_source_files(ctx, streams_to_run)
+    if refused_file:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_file)
+    for warning in file_warnings:
+        LOG.warning("duckdb.source.format %s", warning)
+
     # Refused for every destination before anything is read. A partitioned Glue table and a
     # BigQuery load have said so above, in their own words.
     refused_write = refused_mode("duckdb", ctx.source.mode.value)
@@ -3121,6 +3206,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     stream_results: List[StreamResult] = []
     failures = 0
     records_total = 0
+    empty_files: Set[str] = set()  # warned of once, though several streams may read one
     # Where each stream's rows went, and whether every count is the write's
     # own; recorded as ``facets.landed`` (see ``_landed_facet``).
     destinations: Dict[str, str] = {}
@@ -3223,7 +3309,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 from fluid_build.distortion._apply import safe_message
 
                 LOG.error("duckdb.masking.check_failed err=%s", type(exc).__name__)
-                reason = _csv_types.said_without_values(
+                reason = _declared_types.said_without_values(
                     exc, ctx, stream, _build_expose(ctx), _json_column_type
                 )
                 return _refused_run(
@@ -3337,6 +3423,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         info=append_info,
                         lock_dir=_lock_dir_for(ctx),
                         before_publish=found.look,
+                        declared_columns=_declared_types.newly_declared(ctx, stream),
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
@@ -3374,6 +3461,13 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     except Exception:
                         n = 0
                 records_total += int(n)
+                # Not for a run that only had nothing new, nor one that says what it rejected.
+                first_read = ctx.source.mode is AcquisitionMode.FULL_REFRESH or (
+                    ctx.source.mode in _INCREMENTAL_MODES and last_cursor_value is None
+                )
+                rejected = found.rows or found.dropped
+                if not n and first_read and not rejected and ctx.source.kind in _FILE_KINDS:
+                    _warn_no_row_landed(con, stream_address(ctx.source, stream), empty_files)
                 destinations[stream] = _recorded_destination(out_path, ctx.workdir)
 
                 # Route bad rows to DLQ — only when gates declared AND
@@ -3425,11 +3519,11 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     type(exc).__name__,
                 )
                 failures += 1
-                csv_said = _csv_types.said_without_values(
+                read_said = _declared_types.said_without_values(
                     exc, ctx, stream, _build_expose(ctx), _json_column_type
                 )
-                if csv_said is not None:
-                    shown = csv_said
+                if read_said is not None:
+                    shown = read_said
                 elif isinstance(exc, DLQOverflowError):
                     # Its own text is two words: the reason and the folder are in these.
                     shown = f"{exc.what}: {exc.why} {exc.fix}"
@@ -4141,6 +4235,33 @@ def _count_file_rows(path: str, sink_format: str) -> int:
 def _mode_name(ctx: RunContext) -> str:
     mode = ctx.source.mode
     return str(getattr(mode, "value", mode))
+
+
+def _check_source_files(ctx: RunContext, streams: List[str]) -> Tuple[Optional[str], List[str]]:
+    """:func:`~fluid_build.build_runners._source_format.check_files` of a filesystem or http
+    source."""
+    if ctx.source.kind not in ("filesystem", "http"):
+        return None, []
+    return check_files(
+        ctx.source.reader.format if ctx.source.reader else None,
+        ctx.source.connection.raw.get("format"),
+        [stream_address(ctx.source, stream) for stream in streams],
+    )
+
+
+def _warn_no_row_landed(con: Any, address: str, warned: Set[str]) -> None:
+    """Warn that no row of the file at ``address`` landed, unless it is empty."""
+    if address in warned:
+        return
+    warned.add(address)
+    try:
+        # The size alone is asked for: the content is not read.
+        sizes = f"SELECT sum(size) FROM read_blob({quote_ansi_string_literal(address)})"
+        size = con.execute(sizes).fetchall()[0][0]  # nosec B608
+    except Exception:  # noqa: BLE001 - the warning is given without the size
+        size = None
+    if size != 0:
+        LOG.warning("duckdb.source.no_row_landed %s", no_row_landed(address, size))
 
 
 def _refused_run(

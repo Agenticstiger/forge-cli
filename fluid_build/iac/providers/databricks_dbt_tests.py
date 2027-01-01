@@ -287,6 +287,24 @@ def _test_folder(
     return PurePosixPath(first) / TEST_DIR
 
 
+def rules_folders(files: Sequence[Tuple[str, bytes]]) -> Tuple[str, ...]:
+    """Every folder of an uploaded project where dbt would run a test an earlier apply wrote:
+    :func:`_test_folder` of each of its test paths, since the first one may have been another
+    then, and also when the contract has no rule left."""
+    folders: List[str] = []
+    for entry in _project_paths(files)["test-paths"]:
+        path = PurePosixPath(entry)
+        if path.is_absolute() or ".." in path.parts:
+            continue
+        folder = str(path / TEST_DIR)
+        try:
+            folder.encode("utf-8")
+        except UnicodeEncodeError:  # an unpaired surrogate (a YAML escape loads one)
+            continue
+        folders.append(folder)
+    return tuple(dict.fromkeys(folders))
+
+
 def _add_test(
     out: CompiledTests,
     check: DqCheck,

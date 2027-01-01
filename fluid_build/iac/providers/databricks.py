@@ -189,7 +189,19 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from ...attribution.keys import (
     KEY_DOMAIN,
@@ -222,6 +234,7 @@ from ..provider_match import canonical_cloud, is_cloud
 from ..published_texts import all_label_refusals, label_refusals, published_texts
 from ..versions import required_providers
 from . import databricks_alerts as _alerts
+from . import databricks_lost_state as _lost_state
 from . import databricks_metrics as _metric_views
 from . import databricks_vacated as _vacated
 from .databricks_access import TableEnforcement, compile_enforcement
@@ -1025,9 +1038,12 @@ def _resolve_table(
         where, exposure, names.get("table") or "", contract, validating=validating
     )
     refusals.extend(retention_refusals)
+    # A project that was not there to read does not take the table with it: the rest of the
+    # expose, and the job that writes it, are still checked (fluid validate only).
+    unread = sum(refusal.kind in UNREAD_PROJECT_KINDS for refusal in retention_refusals)
     comment, column_comments, classified = _comments(where, exposure, contract, columns, refusals)
     enforcement: Optional[TableEnforcement] = None
-    if len(refusals) == before:
+    if len(refusals) == before + unread:
         # The names go into the names of functions. On the emit path no template is left in them.
         plain = {key: _ENV_TEMPLATE_RE.sub("env", str(name)) for key, name in names.items()}
         try:
@@ -1043,7 +1059,7 @@ def _resolve_table(
             )
         except UnsupportedBindingError as exc:
             refusals.append(exc)
-    if len(refusals) > before:
+    if len(refusals) > before + unread:
         return None
     full_name = f"{names['database']}.{names['schema']}.{names['table']}"
     keys = compile_keys(where, full_name, exposure, columns, [] if warnings is None else warnings)
@@ -2697,6 +2713,18 @@ _OIDC_JOB_VARS = {
 }
 
 
+#: The refusals that only say the dbt project is not beside the contract, or what could not
+#: be judged without it. ``fluid plan`` and ``fluid apply`` refuse them as any other;
+#: ``fluid validate``, which may hold the contract alone, warns.
+UNREAD_PROJECT_KINDS = frozenset(
+    {
+        "databricks-job-project-absent",
+        "databricks-retention-dbt-project-absent",
+        "databricks-retention-too-short-unread",
+    }
+)
+
+
 class DatabricksIacPlugin:
     """FLUID contract → ``databricks/databricks`` Unity Catalog resources."""
 
@@ -2798,6 +2826,22 @@ class DatabricksIacPlugin:
         self, contract: Mapping[str, Any], actions: Iterable[Mapping[str, Any]] = ()
     ) -> List[ImportBlock]:
         return _compile(contract, os.environ).imports
+
+    def imports_by_name(
+        self,
+        contract: Mapping[str, Any],
+        in_state: Collection[str],
+        say: Optional[Callable[[str], None]] = None,
+        client_factory: Optional[Callable[[], Any]] = None,
+    ) -> List[ImportBlock]:
+        """The dbt jobs and owner alerts of the module that ``in_state`` does not hold and the
+        workspace has from an earlier apply, found by their names: their ids are the workspace's,
+        so :meth:`discover_imports` cannot give them (``databricks_lost_state.py``). Raises
+        :class:`UnsupportedBindingError` when a name does not say which one, before anything is
+        imported."""
+        return _lost_state.imports_by_name(
+            _compile(contract, os.environ).resources, in_state, say or print, client_factory
+        )
 
     def provider_block(self) -> Dict[str, Any]:
         return {"retry_timeout_seconds": RETRY_TIMEOUT_SECONDS}
@@ -2949,6 +2993,8 @@ class DatabricksIacPlugin:
             preview(targets, say, client_factory)
             _declare_keys(contract, say, client_factory, dry_run=True)
             _metric_views.preview(views, say, client_factory)
+            jobs = _compile(contract, os.environ).jobs
+            _lost_state.remove_old_tests(jobs, say, client_factory, dry_run=True)
         else:
             from .databricks_genie import preflight
 
@@ -2982,6 +3028,7 @@ class DatabricksIacPlugin:
         if not after_failed_apply:
             _declare_keys(contract, say, client_factory)
             _metric_views.post_apply(views, say, client_factory)
+            _lost_state.remove_old_tests(_compile(contract, os.environ).jobs, say, client_factory)
 
     def prepare_destroys(
         self,
@@ -3452,6 +3499,7 @@ def validate_databricks_binding(
     env: Optional[Mapping[str, str]] = None,
     *,
     notes: Optional[List[str]] = None,
+    refused: Optional[List[UnsupportedBindingError]] = None,
 ) -> Tuple[List[str], List[str]]:
     """``(errors, warnings)``: what ``fluid generate iac`` / ``fluid apply`` would refuse.
 
@@ -3460,6 +3508,8 @@ def validate_databricks_binding(
     the first one at apply. The warnings name what applies but loses precision.
     ``notes``, when given, receives what is worth saying but asks nothing of the
     author (a dbt-written table's comments), which ``--strict`` never fails on.
+    ``refused``, when given, receives the refusal behind each error, in the errors'
+    order, for a caller that sorts them by ``kind``.
     """
     env = os.environ if env is None else env
     compiled = _compile(contract, env, validating=True)
@@ -3472,6 +3522,8 @@ def validate_databricks_binding(
         genie = _genie(contract, compiled, env)
         refusals += genie.refusals
         warnings += genie.warnings
+    if refused is not None:
+        refused.extend(refusals)
     errors = [f"{exc} {' '.join(exc.remediation)}".strip() for exc in refusals]
     return errors, warnings
 

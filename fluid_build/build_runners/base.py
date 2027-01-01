@@ -1070,8 +1070,21 @@ def _local_sql_actions(
     actions = provider._derive_actions_from_contract(mini_contract, prevalidated=True)
     if io is not None:
         _bind_embedded_sql_io(actions, io)
-    _identify_publishes(actions, as_written or contract, build)
+    written = as_written or contract
+    _identify_publishes(actions, written, build)
+    names = _env_names(written)
+    for action in actions:
+        if names and action.get("sql"):
+            action["env_names"] = names  # an error quotes them, not what they hold
     return mini_contract, actions
+
+
+def _env_names(as_written: Dict[str, Any]) -> List[str]:
+    """The variables that any build of the contract ``as_written`` names: what one build wrote
+    can hold a value of its own, and an error of the build that reads it would show that."""
+    from fluid_build.util.env_templates import placeholder_names
+
+    return placeholder_names(as_written.get("builds"))
 
 
 def _identify_publishes(
@@ -2118,13 +2131,58 @@ def run_builds_from_args(
     # Builds whose engine runs on another platform: not run here, and not a
     # skip either, which means a missing artifact (see the guard below).
     total_external = 0
+    # Builds not run because one they wait for did not succeed: counted as skipped, and no
+    # missing artifact either. ``--build-id`` runs its one build and asks nothing, as each
+    # task of the Airflow DAG calls it.
+    total_waiting = 0
+    needs: Dict[int, Tuple[str, ...]] = {}
+    if not args.build_id:
+        from fluid_build.util.build_dependencies import build_graph
+
+        graph = build_graph(builds)
+        if graph.warning:
+            _show(f"⚠️  {one_line(graph.warning)}")
+        needs = {id(builds[position]): ids for position, ids in graph.needs.items()}
+        builds = [builds[position] for position in graph.order]
+    # Builds that failed or were not run, so nothing that waits for one runs; and the ones not
+    # run that --allow-skipped-builds says are made elsewhere, which hold nothing up.
+    unsuccessful: Set[str] = set()
+    made_elsewhere: Set[str] = set()
+    skipped_is_bad = not getattr(args, "allow_skipped_builds", False)
+    previous, before = "", (0, 0)
     from fluid_build.providers._duckdb_sandbox import folders_may_have_changed
 
     for build in builds:
+        ended = (total_failed + total_waiting, total_skipped)
+        if ended != before:
+            bad = ended[0] > before[0] or skipped_is_bad
+            (unsuccessful if bad else made_elsewhere).add(previous)
+        previous, before = str(build.get("id") or ""), ended
         # A build (dbt, a script, a plugin) makes folders of any name: the next contract SQL has
         # them looked at again, and so has what runs after the last one.
         folders_may_have_changed()
         build_id = build.get("id", "unknown")
+        waited = needs.get(id(build), ())
+        waits_for = next((u for u in waited if u in unsuccessful), None)
+        not_here = next((u for u in waited if u in made_elsewhere), None)
+        if waits_for is None and not_here is not None:
+            _show(
+                f"\n⚠️  Build '{one_line(build_id)}' waits for build '{one_line(not_here)}', which "
+                "was not run here: it reads what is there from an earlier run."
+            )
+        if waits_for is not None:
+            _show(
+                f"\n⏭️  Build '{one_line(build_id)}' skipped: it waits for build "
+                f"'{one_line(waits_for)}', which did not succeed."
+            )
+            total_waiting += 1
+            if report is not None:
+                report.record_build(
+                    build_id=build_id,
+                    status="skipped",
+                    reason=f"dependency_not_successful:{waits_for}",
+                )
+            continue
         runs_before = _run_ids(contract_path.parent, product_id, build_id) if report else None
 
         if is_lakeflow_build(build) or is_databricks_job_build(build):
@@ -2339,7 +2397,7 @@ def run_builds_from_args(
     cprint(f"Total builds: {len(builds)}")
     success(f"Executed: {total_executed}")
     console_error(f"Failed: {total_failed}")
-    cprint(f"⏭️  Skipped: {total_skipped}")
+    cprint(f"⏭️  Skipped: {total_skipped + total_waiting}")
     if total_external:
         cprint(f"🛰️  Run outside forge-cli: {total_external}")
     cprint(f"{'=' * 80}\n")
@@ -2376,7 +2434,8 @@ def run_builds_from_args(
         if report is not None:
             report.build_failed("builds_all_skipped")
         console_error(
-            f"Every build was skipped ({total_skipped}/{len(builds) - total_external}) — nothing "
+            f"Every build was skipped ({total_skipped + total_waiting}/"
+            f"{len(builds) - total_external}) — nothing "
             "was transformed and no rows were produced. Fix the missing build "
             "artifact(s) reported above, or pass --allow-skipped-builds if the "
             "skip is expected."
@@ -2384,6 +2443,18 @@ def run_builds_from_args(
         LOG.error(
             "build.all_skipped skipped=%d total=%d", total_skipped, len(builds) - total_external
         )
+        return 1
+
+    # Nothing failed, so the build they wait for was not run: their tables are missing or old.
+    if total_waiting:
+        if report is not None:
+            report.build_failed("builds_waiting_not_run")
+        console_error(
+            f"{total_waiting} build(s) were not run, because a build they wait for was not run. "
+            "Fix the missing build artifact(s) reported above, write condition: completion where a "
+            "build should run all the same, or pass --allow-skipped-builds if the skip is expected."
+        )
+        LOG.error("build.waiting_not_run count=%d total=%d", total_waiting, len(builds))
         return 1
 
     return 0

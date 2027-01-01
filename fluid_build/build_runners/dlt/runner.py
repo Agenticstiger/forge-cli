@@ -22,6 +22,7 @@ matching dlt extra is installed.
 
 from __future__ import annotations
 
+import glob
 import importlib
 import importlib.util
 import logging
@@ -30,7 +31,8 @@ import re
 import sys
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 from typing import (
     Any,
@@ -38,6 +40,7 @@ from typing import (
     ContextManager,
     Dict,
     FrozenSet,
+    Iterator,
     List,
     Mapping,
     Optional,
@@ -57,6 +60,7 @@ from fluid_build.api.runner import (
 )
 from fluid_build.api.schema import SchemaFingerprint
 from fluid_build.iac.provider_match import is_cloud
+from fluid_build.util.location_scheme import url_scheme
 
 from .._acquisition_common import (
     landed_exposes,
@@ -72,11 +76,52 @@ from .._landing_place import (
     local_path,
 )
 from .._path_safety import confine_to_workspace
+from .._source_format import (
+    check_files,
+    is_json_document,
+    no_row_landed,
+    source_file_format,
+)
 
 LOG = logging.getLogger("fluid.acquire.dlt")
 
 
 # ── Verified-source dispatch ────────────────────────────────────────────
+
+
+def _read_json(items: Any, chunksize: int = 500) -> Iterator[Any]:
+    """The rows of JSON files. dlt's ``read_jsonl`` reads lines: it takes a list for one row, and
+    fails on a document over several lines. So a file that is one document is read whole: the
+    items of a list are the rows, an object is one row. Every other file is read line by line, as
+    ``read_jsonl`` does."""
+    from dlt.common import json
+
+    for item in items:
+        rows = None
+        with item.open() as f:
+            first = next((line for line in f if line.strip()), b"")
+            first = first.removeprefix(b"\xef\xbb\xbf").lstrip()
+            if first.startswith((b"[", b"{")):
+                try:
+                    rows = json.loadb(first)
+                    if isinstance(rows, dict) or any(line.strip() for line in f):
+                        rows = None  # its first line is a document of its own: JSON lines
+                except ValueError:  # the document goes on after its first line
+                    rows = json.loadb(first + f.read())
+                    rows = [rows] if isinstance(rows, dict) else rows
+        if rows is not None:
+            for start in range(0, len(rows), chunksize):
+                yield rows[start : start + chunksize]
+            continue
+        with item.open() as f:
+            while lines := list(islice(f, chunksize)):
+                yield [json.loadb(line) for line in lines]
+
+
+def _gzip(item: Any) -> Any:
+    """``item``, a file dlt found, marked as compressed."""
+    item["encoding"] = "gzip"
+    return item
 
 
 def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) -> Any:
@@ -86,8 +131,16 @@ def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) 
     uri = connection.get("uri")
     if uri is None:
         raise ValueError("filesystem source requires connection.uri")
-    fmt = (reader or {}).get("format", "csv")
+    declared = (reader or {}).get("format")
+    refused, warnings = check_files(declared, connection.get("format"), [uri])
+    if refused:
+        raise ValueError(refused)
+    for warning in warnings:
+        LOG.warning("dlt.source.format %s", warning)
+    fmt = source_file_format(declared, uri)
     fs = filesystem(bucket_url=os.path.dirname(uri), file_glob=os.path.basename(uri))
+    if uri.lower().endswith(".gz") and not uri.endswith(".gz"):
+        fs.add_map(_gzip)  # dlt knows the ending in small letters only
     if fmt == "csv":
         return fs | read_csv()
     if fmt == "parquet":
@@ -95,10 +148,43 @@ def _make_filesystem_source(connection: Dict[str, Any], reader: Dict[str, Any]) 
 
         return fs | read_parquet()
     if fmt in ("json", "ndjson"):
+        if is_json_document(declared, uri):
+            import dlt
+
+            # The name of read_jsonl's resource, which is the name of the table.
+            return fs | dlt.transformer(name="_read_jsonl")(_read_json)
         from dlt.sources.filesystem import read_jsonl
 
         return fs | read_jsonl()
     raise ValueError(f"dlt filesystem: unsupported format '{fmt}'")
+
+
+def _rows_loaded(pipeline: Any) -> Optional[int]:
+    """The rows dlt counted in the last load: its own tables and child tables (``__``) are left
+    out. None where the number cannot be read."""
+    try:
+        counts = pipeline.last_trace.last_normalize_info.row_counts
+        return sum(
+            int(rows)
+            for table, rows in counts.items()
+            if not table.startswith("_dlt") and "__" not in table
+        )
+    except Exception:  # noqa: BLE001 - without the number, nothing is said
+        return None
+
+
+def _warn_no_row_landed(uri: str, contract_dir: Path, mode: str) -> None:
+    """Warn that no row of the file at ``uri`` landed, unless it is empty. Only for a
+    full_refresh: of another mode this runner cannot tell that it had anything new to read."""
+    if mode != "full_refresh":
+        return
+    size = None
+    if not url_scheme(uri):
+        found = glob.glob(os.path.join(contract_dir, uri))
+        if found:
+            size = sum(os.path.getsize(path) for path in found if os.path.isfile(path))
+    if size != 0:
+        LOG.warning("dlt.source.no_row_landed %s", no_row_landed(uri, size))
 
 
 #: A SQLAlchemy dialect name with an optional driver (``postgresql+psycopg``):
@@ -656,6 +742,16 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         LOG.error("dlt.pipeline.run.failed err=%s", exc, exc_info=True)
         return _failed_result(ctx, started_at, str(exc), t_start)
     records_total = sum(result.records for result in stream_results)
+    if not custom_module and ctx.source.kind == "filesystem":
+        # The count above is of a table named after the stream. A file source has no such table.
+        loaded = _rows_loaded(pipeline)
+        if loaded is not None:
+            records_total = loaded
+            if len(stream_results) == 1:
+                stream_results = [replace(stream_results[0], records=loaded)]
+        if loaded == 0:
+            uri = str(ctx.source.connection.raw.get("uri"))
+            _warn_no_row_landed(uri, contract_dir, ctx.source.mode.value)
 
     finished_at = utc_now_iso()
     return RunResult(
