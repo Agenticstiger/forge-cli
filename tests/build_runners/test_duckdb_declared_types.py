@@ -469,13 +469,58 @@ class TestJsonFiles:
         assert {n for n, value in landed_rows.items() if value} == {90001}
 
     @pytest.mark.parametrize("version", VERSIONS)
-    def test_a_field_without_any_value_is_read_as_before(self, work: Path, version: str) -> None:
-        """The other columns too: what such a file lands does not change."""
-        put("parcels.ndjson", _nulls("returned", 20_500))
+    @pytest.mark.parametrize("count", [3, 20_500])
+    @pytest.mark.parametrize("policy", [None, "strict"])
+    @pytest.mark.parametrize(
+        ("declared", "lands"),
+        [
+            ("string", "VARCHAR"),
+            ("date", "DATE"),
+            ("timestamp", "TIMESTAMP"),
+            ("bigint", "BIGINT"),
+            ("double", "DOUBLE"),
+            ("boolean", "BOOLEAN"),
+            ("decimal(12,2)", "DECIMAL(12,2)"),
+            (None, "JSON"),
+        ],
+    )
+    def test_a_field_without_any_value_fits_every_declared_type(
+        self,
+        work: Path,
+        version: str,
+        count: int,
+        policy: Optional[str],
+        declared: Optional[str],
+        lands: str,
+    ) -> None:
+        """An order is not returned in the first month. DuckDB 2.0's own type for such a column
+        fits no declared type: the gate stopped the load, or ``fluid test`` was red after it."""
+        put("parcels.ndjson", _nulls("returned", count))
+        columns = {"id": "bigint", **({"returned": declared} if declared else {})}
+        if policy and not declared:
+            pytest.skip("strict refuses a column that is not declared")
+        document = contract(version, columns=columns, streams=["parcels.ndjson"], policy=policy)
+        assert load(document, work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert types == {"id": "BIGINT", "returned": lands}
+        assert len(rows) == count and {row[1] for row in rows} == {None}
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_the_other_columns_of_such_a_file_are_read_as_before(
+        self, work: Path, version: str
+    ) -> None:
+        many = "".join(
+            f'{{"id": {n}, "sent": "2026-01-{n % 28 + 1:02d}", "box": {{"kg": {n}.5}}, "note": null}}\n'
+            for n in range(20_500)
+        )
+        put("parcels.ndjson", many)
         document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
         assert load(document, work) == 0
         con = duckdb.connect()
-        con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
+        con.execute(
+            "COPY (SELECT * REPLACE (CAST(note AS JSON) AS note) "
+            "FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'"
+        )
         con.close()
         assert _file("out/loans.parquet") == _file("plain.parquet")
 

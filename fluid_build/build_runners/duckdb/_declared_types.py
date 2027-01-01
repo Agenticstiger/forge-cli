@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
-from fluid_build.providers._duckdb_compat import json_read, reads_every_record
+from fluid_build.providers._duckdb_compat import json_read, json_type, reads_every_record
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
 from fluid_build.util.location_scheme import url_scheme
 
@@ -185,7 +185,8 @@ def _gate_plan(
     baseline, policy = compared
     masked = masked_column_types(expose)
     current = [
-        SchemaColumn(name=str(r[0]), type=masked.get(str(r[0]).lower(), str(r[1]))) for r in rows
+        SchemaColumn(name=str(r[0]), type=masked.get(str(r[0]).lower(), json_type(str(r[1]))))
+        for r in rows
     ]
     overrides = (expose.get("contract") or {}).get("evolutionOverrides") or {}
     return resolve(baseline, current, policy, overrides=overrides)
@@ -281,7 +282,26 @@ def _decide(
             LOG.debug("duckdb.declared_types.not_read stream=%s", stream)
     if not newer:
         _warn_not_as_declared(con, ctx, stream, select_sql, read, expose, map_type)
+    if reader == "json":
+        read.sql = _without_a_value_as_json(con, ctx, read.sql)
     return read
+
+
+def _without_a_value_as_json(con: Any, ctx: Any, select_sql: str) -> str:
+    """``select_sql`` with ``JSON`` for a field that is null in every record (:func:`json_type`)."""
+    try:
+        rows = describe(con, ctx, select_sql)
+    except Exception:  # noqa: BLE001 - the stream's own run reports it
+        return select_sql
+    columns = {quote_identifier_for("duckdb", str(r[0])): str(r[1]) for r in rows}
+    casts = [
+        f"CAST({column} AS {json_type(said)}) AS {column}"
+        for column, said in columns.items()
+        if json_type(said) != said
+    ]
+    if not casts:
+        return select_sql
+    return f"SELECT * REPLACE ({', '.join(casts)}) FROM ({select_sql})"  # nosec B608
 
 
 def _refuse_text_cursor(con: Any, ctx: Any, stream: str, select_sql: str, read: _Read) -> None:
@@ -523,7 +543,7 @@ def _typed_json(
     otherwise than the guess: a timestamp loses its offset, a key that first comes late is
     dropped. So the read stays as it is, and only the declared columns come from a second read
     of the file, joined row by row; a row of which the two do not hold the same stops the load."""
-    guesses = {str(r[0]): str(r[1]) for r in describe(con, ctx, select_sql)}
+    guesses = {str(r[0]): json_type(str(r[1])) for r in describe(con, ctx, select_sql)}
     casts: Casts = {}
     read_as: Dict[str, str] = {}
     taken: Declared = {}
