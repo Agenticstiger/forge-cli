@@ -237,7 +237,7 @@ def test_it_reads_the_table_once_and_nothing_else(monkeypatch: pytest.MonkeyPatc
     def no_network(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("no network")
 
-    ext._entries.cache_clear()
+    ext._document.cache_clear()
     ext._table.cache_clear()
     monkeypatch.setattr(builtins, "open", noted)
     monkeypatch.setattr(io, "open", noted)

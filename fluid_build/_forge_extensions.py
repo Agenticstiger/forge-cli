@@ -81,6 +81,18 @@ class ExtensionNotRead(ValueError):
         super().__init__(f"{self.pointer}: {why}" if self.path else why)
 
 
+@dataclass(frozen=True)
+class Move:
+    """One part of a contract of 0.7.7 that goes into an extension."""
+
+    #: Where it stands.
+    source: Steps
+    #: The object that takes the extension.
+    owner: Steps
+    #: Where it goes, below the owner: ``("extensions", name, member[, index or entry name])``.
+    target: Steps
+
+
 def pointer(path: Steps) -> str:
     """``path`` as a JSON Pointer."""
     return "".join(f"/{str(step).replace('~', '~0').replace('/', '~1')}" for step in path)
@@ -214,6 +226,12 @@ class _Member:
         """Where ``path`` stands in the extension; ``None`` when it is not in this part."""
         return (self.new, *path[len(self.old) :]) if path[: len(self.old)] == self.old else None
 
+    def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
+        """``(from, to)`` of each thing that :meth:`out` moves: where it stands below ``node``,
+        and where it goes in the extension."""
+        if _get(node, self.old, _NOTHING) is not _NOTHING:
+            yield self.old, (self.new,)
+
     def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
         """``node``, an object of 0.7.7, with the part in the extension ``name``."""
         value = _get(node, self.old, _NOTHING)
@@ -300,6 +318,12 @@ class _Entries:
             return (self.new, before, *path[end + 1 :])
         return (_ABOVE, *self.old, index - before, *path[end + 1 :])
 
+    def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
+        entries = _get(node, self.old)
+        ours = [i for i, e in enumerate(entries) if self.is_one(e)] if entries else []
+        for number, index in enumerate(ours):
+            yield (*self.old, index), (self.new, number)
+
     def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
         entries = _get(node, self.old)
         places = [i for i, e in enumerate(entries) if self.is_one(e)] if entries else []
@@ -373,20 +397,30 @@ class _Named:
             return None
         return (self.new, _get(self._entries(node)[path[end]], ("name",)), *path[end + 2 :])
 
-    def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
+    def _by_name(self, node: Any) -> Iterator[Tuple[int, Optional[str]]]:
+        """Each entry that holds the member: its index, and its name when it alone has it."""
         entries = self._entries(node)
         called = [_get(entry, ("name",)) for entry in entries]
         times = Counter(each for each in called if isinstance(each, str))
         for index, entry in enumerate(entries):
-            value = _get(entry, (self.member,), _NOTHING)
-            if value is _NOTHING:
-                continue
-            if not isinstance(called[index], str) or times[called[index]] > 1:
+            if _get(entry, (self.member,), _NOTHING) is not _NOTHING:
+                alone = isinstance(called[index], str) and times[called[index]] == 1
+                yield index, called[index] if alone else None
+
+    def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
+        for index, name in self._by_name(node):
+            if name is not None:
+                yield (*self.holder, index, self.member), (self.new, name)
+
+    def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
+        entries = self._entries(node)
+        for index, called in self._by_name(node):
+            if called is None:
                 why = "the extension keeps it by the name of its entry, which one alone has to have"
                 left.append(((*self.holder, index, self.member), why))
                 continue
-            entries[index] = _without(entry, (self.member,))
-            node = _with(node, ("extensions", name, self.new, called[index]), value)
+            node = _with(node, ("extensions", name, self.new, called), entries[index][self.member])
+            entries[index] = _without(entries[index], (self.member,))
         return _with(node, self.holder, entries) if entries else node
 
 
@@ -423,9 +457,19 @@ def _part(row: Mapping[str, Any]) -> _Part:
 
 
 @lru_cache(maxsize=1)
+def _document() -> Dict[str, Any]:
+    """The file of the table; read once."""
+    return json.loads(_TABLE.read_text(encoding="utf-8"))
+
+
 def _entries() -> Dict[str, Dict[str, Any]]:
-    """The rows of the table, in its order; read once."""
-    return json.loads(_TABLE.read_text(encoding="utf-8"))["extensions"]
+    """The rows of the table, in its order."""
+    return _document()["extensions"]
+
+
+def moved_from() -> str:
+    """The version of FLUID whose parts the table places."""
+    return str(_document()["from"])
 
 
 @lru_cache(maxsize=1)
@@ -680,9 +724,14 @@ def at_old_places_only(contract: Any) -> Any:
     return _each(contract, drop)
 
 
+def places(contract: Any) -> List[Steps]:
+    """Where an extension of Forge stands in ``contract``, belonging there or not."""
+    return [path for path, _content in _ours(contract)]
+
+
 def used(contract: Any) -> FrozenSet[str]:
     """The extensions of Forge that stand anywhere in ``contract``."""
-    return frozenset(path[-1] for path, _content in _ours(contract))
+    return frozenset(path[-1] for path in places(contract))
 
 
 def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]]:
@@ -709,6 +758,21 @@ def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]
 
 
 # ── from 0.7.7 into the extensions ────────────────────────────────────────────
+
+
+def moves(contract: Any) -> List[Move]:
+    """Each part of ``contract``, one of 0.7.7, that :func:`into_extensions` moves."""
+    found: List[Move] = []
+
+    def note(kind: str, node: Any, path: Steps) -> Any:
+        for name, kinds in _table().items():
+            for part in kinds.get(kind, []):
+                for source, target in part.moves(node):
+                    found.append(Move((*path, *source), path, ("extensions", name, *target)))
+        return node
+
+    _each(contract, note)
+    return found
 
 
 def into_extensions(contract: Any) -> Tuple[Any, List[Tuple[str, str]]]:

@@ -322,3 +322,28 @@ def test_a_name_that_two_entries_have_keeps_the_part_where_it_is() -> None:
         "/exposes/0/semantics/entities/0/lifecycle",
         "/exposes/0/semantics/entities/2/lifecycle",
     ]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_move_says_where_a_part_stood_and_where_it_stands(seed: int) -> None:
+    old = _old(seed)
+    new, left = ext.into_extensions(old)
+
+    found = ext.moves(old)
+
+    for move in found:
+        assert _at(new, (*move.owner, *move.target)) == _at(old, move.source)
+    assert ext.moves(new) == [] and left == []
+    assert set(ext.places(new)) == {(*move.owner, *move.target[:2]) for move in found}
+
+
+def test_a_part_that_has_to_stay_is_no_move() -> None:
+    """Two entities with one name: :func:`into_extensions` leaves the life cycle of both."""
+    entity = {"name": "card", "type": "natural", "lifecycle": {"activation": "since"}}
+    old = _contract({"semantics": {"entities": [entity, entity]}}, fluidVersion="0.7.7")
+
+    assert len(ext.into_extensions(old)[1]) == 2 and ext.moves(old) == []
+
+
+def test_the_table_says_from_which_version_the_parts_are() -> None:
+    assert ext.moved_from() == "0.7.7"
