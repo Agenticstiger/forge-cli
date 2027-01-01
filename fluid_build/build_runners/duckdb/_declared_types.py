@@ -20,7 +20,12 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
-from fluid_build.providers._duckdb_compat import has_no_value, json_read, reads_every_record
+from fluid_build.providers._duckdb_compat import (
+    EVERY_FIELD,
+    has_no_value,
+    json_read,
+    reads_every_record,
+)
 from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
 from fluid_build.util.location_scheme import url_scheme
 
@@ -572,11 +577,14 @@ def _typed_json(
             read_as[name] = "JSON" if duck == "JSON" else "VARCHAR"
     if not casts:
         return select_sql, taken
+    whole = set(guesses)
     if not reads_every_record(select_sql):
-        whole = describe(con, ctx, f"{select_sql[:-1]}, sample_size=-1)")
-    else:
-        whole = describe(con, ctx, select_sql)
-    if {str(r[0]) for r in whole} - set(guesses):
+        for shape in ("", EVERY_FIELD):
+            rows = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
+            whole = {str(r[0]) for r in rows}
+            if whole >= set(guesses):
+                break  # else DuckDB made one map of a record whose fields are in few records
+    if whole - set(guesses):
         raise DeclaredValueError(
             f"a key that first comes after the records the columns are read from: "
             f"{_file(ctx, stream)}. {_kept(stream)} Put the key into the first record."

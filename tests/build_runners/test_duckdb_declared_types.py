@@ -408,6 +408,22 @@ class TestJsonFiles:
         assert "zebracorn" not in said(capsys, caplog, work)
 
     @pytest.mark.parametrize("version", VERSIONS)
+    def test_fields_that_come_only_in_the_first_records_stop_nothing(
+        self, work: Path, version: str
+    ) -> None:
+        """Over the whole file they are in so few records that DuckDB makes one map of each. Its
+        one column was taken for a key that first comes late."""
+        few = {f"f{n}": n for n in range(25)}
+        rows = [
+            {"id": n, "sent": "2026-01-31", **(few if n < 2_100 else {})} for n in range(90_000)
+        ]
+        put("parcels.ndjson", "".join(json.dumps(row) + "\n" for row in rows))
+        columns = {"id": "integer", "sent": "string"}
+        assert load(contract(version, columns=columns, streams=["parcels.ndjson"]), work) == 0
+        types, landed_rows = _file("out/loans.parquet")
+        assert len(types) == 27 and types["sent"] == "VARCHAR" and len(landed_rows) == 90_000
+
+    @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("declared", [None, "string", "date"])
     @pytest.mark.parametrize("layout", ["rows", "files"])
     def test_a_field_that_is_null_at_first_keeps_its_later_values(

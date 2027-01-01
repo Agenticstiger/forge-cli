@@ -198,15 +198,12 @@ def json_read(
     return select_sql
 
 
-#: What is tried for the types of every record, until the columns are those of the sample: as
-#: DuckDB guesses; a field as a field, however few records have it (by default it makes a ``MAP``
-#: of an object whose fields are in fewer than a tenth of the records on average); and also more
-#: than 200 of them.
-_SHAPES = (
-    "",
-    ", field_appearance_threshold=0",
-    ", field_appearance_threshold=0, map_inference_threshold=-1",
-)
+#: The options with which each field of a record is a column, and each field of an object a field,
+#: however few records have it and however many there are. By default DuckDB makes one ``MAP`` of
+#: those whose fields are in fewer than a tenth of the records on average, and of more than 200.
+EVERY_FIELD = ", field_appearance_threshold=0, map_inference_threshold=-1"
+#: What is tried for the types of every record, until the columns are those of the sample.
+_SHAPES = ("", ", field_appearance_threshold=0", EVERY_FIELD)
 
 
 def _keeps_the_shape(sampled: Dict[str, str], found: Dict[str, str]) -> bool:
@@ -404,6 +401,7 @@ def storage_compat_config(version: Tuple[int, int, int]) -> Dict[str, str]:
 
 
 __all__ = [
+    "EVERY_FIELD",
     "NO_ROWS_TO_WRITE",
     "STORAGE_COMPATIBILITY_VERSION",
     "first_row",
