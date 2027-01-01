@@ -44,6 +44,7 @@ Nothing here imports duckdb at module level: callers pass what they hold, and
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Set, Tuple
 
@@ -144,21 +145,45 @@ _NO_VALUE_SEEN = '"NULL"'
 _EVERY_RECORD = ", sample_size=-1, maximum_sample_files=-1)"
 
 
-def json_read(select_sql: str, describe: Callable[[str], Sequence[Any]]) -> str:
+def json_read(
+    con: Any, select_sql: str, describe: Optional[Callable[[str], Sequence[Any]]] = None
+) -> str:
     """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of the whole file where
     a field is null in every record DuckDB samples and has a value after them.
 
     DuckDB 2.0 reads those values as null, without an error. Any other file is read as it was:
     also one in which the field has no value at all, for which the file is read once more.
-    ``describe`` gives the rows of the ``DESCRIBE`` of a select.
+    ``describe`` gives the rows of the ``DESCRIBE`` of a select, for a caller that keeps them.
     """
+    if describe is None:
+
+        def describe(sql: str) -> Sequence[Any]:
+            return con.execute(f"DESCRIBE {sql}").fetchall()
+
     sampled = {str(row[0]): str(row[1]) for row in describe(select_sql)}
     unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN in said]
     if not unseen or reads_every_record(select_sql):
         return select_sql
+    if all(sampled[name] == _NO_VALUE_SEEN for name in unseen):
+        # A scan for a value is some times faster than one for the types.
+        if not _has_a_value(con, select_sql, unseen):
+            return select_sql
     whole = f"{select_sql[:-1]}{_EVERY_RECORD}"
     found = {str(row[0]): str(row[1]) for row in describe(whole)}
     return whole if any(found.get(name) != sampled[name] for name in unseen) else select_sql
+
+
+def _has_a_value(con: Any, select_sql: str, names: Sequence[str]) -> bool:
+    """Whether a field of ``names`` is anything else than null in the JSON of ``select_sql``."""
+    from ._sql_safety import quote_ansi_string_literal, quote_identifier_for
+
+    # DuckDB calls the second of two keys that differ only in case ``A_1``: no key of the file.
+    if any(re.search(r"_\d+$", name) for name in names):
+        return True
+    listed = ", ".join(f"{quote_ansi_string_literal(name)}: 'JSON'" for name in names)
+    counts = ", ".join(f"count({quote_identifier_for('duckdb', name)})" for name in names)
+    read = f"{select_sql[:-1]}, columns={{{listed}}})"
+    return any(one_row(con.execute(f"SELECT {counts} FROM ({read})")))  # nosec B608
 
 
 def reads_every_record(select_sql: str) -> bool:

@@ -381,9 +381,7 @@ class DuckDBDriver(EngineDriver):
                 )
             select = f"SELECT * FROM {read_fn}({quote_ansi_string_literal(self._path.as_posix())})"
             if read_fn == "read_json_auto":
-                select = json_read(
-                    select, lambda sql: connection.execute(f"DESCRIBE {sql}").fetchall()
-                )
+                select = json_read(connection, select)
             connection.execute(f"CREATE OR REPLACE VIEW {self._table} AS {select}")
         # Future: handle ``attach`` paths once the schema for them
         # solidifies; today they are accepted but ignored to keep the

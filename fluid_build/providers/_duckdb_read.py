@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Dict, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 from ._duckdb_compat import json_read
 from ._sql_safety import quote_ansi_string_literal, validate_ident
@@ -36,15 +36,15 @@ def build_register_view_sql(
     *,
     quote_identifier: bool = False,
     files: Optional[Sequence[str]] = None,
-    describe: Optional[Callable[[str], Sequence[Any]]] = None,
+    con: Any = None,
 ) -> str:
     """Return ``CREATE OR REPLACE VIEW <table> AS SELECT * FROM read_*(...)``.
 
     ``files`` names the objects ``path`` (a glob) stands for, listed by the caller; the reader
     then takes that list, each name quoted, in place of the glob.
 
-    ``describe`` gives the rows of the ``DESCRIBE`` of a select. With it a JSON file is read so
-    that a field which is null at first keeps its later values (:func:`json_read`).
+    With ``con``, the connection that runs the statement, a JSON file is read so that a field
+    which is null at first keeps its later values (:func:`json_read`).
 
     ``table`` is a contract-supplied identifier and ``path`` a
     contract-supplied string, so both route through the central SQL-safety
@@ -94,8 +94,8 @@ def build_register_view_sql(
 
     if fmt in _JSON_FORMATS or suffix in _JSON_SUFFIXES:
         select = f"SELECT * FROM read_json_auto({literal})"
-        if describe is not None:
-            select = json_read(select, describe)
+        if con is not None:
+            select = json_read(con, select)
         return f"CREATE OR REPLACE VIEW {ident} AS {select};"
 
     return f"CREATE OR REPLACE VIEW {ident} AS SELECT * FROM read_csv_auto({literal});"

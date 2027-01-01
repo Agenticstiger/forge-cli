@@ -1814,7 +1814,7 @@ class LocalProvider(BaseProvider):
                 options,
                 quote_identifier=quote_identifier,
                 files=files,
-                describe=lambda sql: con.execute(f"DESCRIBE {sql}").fetchall(),
+                con=con,
             )
         )
 

@@ -129,7 +129,7 @@ def json_of_every_record(con: Any, ctx: Any, select_sql: str) -> str:
     """``select_sql``, the read of a JSON file, that loses no value of a field which is null at
     first (:func:`json_read`)."""
     try:
-        return json_read(select_sql, lambda sql: describe(con, ctx, sql))
+        return json_read(con, select_sql, lambda sql: describe(con, ctx, sql))
     except Exception:  # noqa: BLE001 - the stream's own run reports it
         return select_sql
 

@@ -2294,9 +2294,7 @@ def _enforce_late_arrival_split(
                 landed_rows = f"SELECT * FROM {reader_func}({quoted_main})"
                 if reader_func == "read_json_auto":
                     # The file is written again from what is read here.
-                    landed_rows = json_read(
-                        landed_rows, lambda sql: con.execute(f"DESCRIBE {sql}").fetchall()
-                    )
+                    landed_rows = json_read(con, landed_rows)
                 con.execute(f"CREATE OR REPLACE TABLE __la_main AS {landed_rows}")
                 # The splitter appends to a side table that exists. The stream before this one
                 # left its late rows there, and maybe other columns.

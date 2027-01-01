@@ -137,8 +137,8 @@ def _reader(con: Any, path: Path) -> str:
     if path.suffix == ".csv":
         return f"SELECT * FROM read_csv({literal}, header = true, auto_detect = true)"
     return json_read(
+        con,
         f"SELECT * FROM read_json({literal}, format = 'newline_delimited', auto_detect = true)",
-        lambda sql: con.execute(f"DESCRIBE {sql}").fetchall(),
     )
 
 

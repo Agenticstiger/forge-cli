@@ -282,7 +282,7 @@ def _read(path: Path) -> Any:
         return con.execute(f"DESCRIBE {sql}").fetchall()
 
     select = f"SELECT * FROM read_json_auto('{path.as_posix()}')"
-    return con, select, json_read(select, describe), asked
+    return con, select, json_read(con, select, describe), asked
 
 
 def test_json_read_keeps_a_value_that_comes_after_the_nulls(tmp_path):
@@ -291,14 +291,31 @@ def test_json_read_keeps_a_value_that_comes_after_the_nulls(tmp_path):
     assert [str(row[0]).strip('"') for row in late] == ["2026-01-31", "None"]
 
 
+@pytest.mark.parametrize(
+    ("early", "late"),
+    [
+        ('"kg": null, "KG": null', '"kg": null, "KG": 3.75'),
+        ('"it\'s \\"kg\\"": null', '"it\'s \\"kg\\"": 3.75'),
+        ('"box": {"kg": null}', '"box": {"kg": 3.75}'),
+        ('"kg": null, "box": [null]', '"kg": 3.75, "box": [null]'),
+    ],
+    ids=["names that differ in case", "a name with quotes", "of an object", "beside a list"],
+)
+def test_json_read_finds_the_value_of_any_field(tmp_path, early, late):
+    path = tmp_path / "parcels.json"
+    path.write_text(f"{{{early}}}\n" * 20_480 + f"{{{late}}}\n", encoding="utf-8")
+    con, _, read, _ = _read(path)
+    assert "3.75" in str(con.execute(f"SELECT * FROM ({read})").fetchall()[-1])
+
+
 @pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 gives such a field the type JSON")
 def test_json_read_takes_the_types_of_the_whole_file_only_there(tmp_path):
     con, select, read, _ = _read(_returned(tmp_path, '"2026-01-31"'))
     assert read != select and reads_every_record(read)
-    assert json_read(read, lambda sql: con.execute(f"DESCRIBE {sql}").fetchall()) == read
+    assert json_read(con, read) == read
     # A field without any value, and a file without such a field, are read as they were.
     _, select, read, asked = _read(_returned(tmp_path, "null"))
-    assert read == select and len(asked) == 2
+    assert read == select and len(asked) == 1
     path = tmp_path / "full.json"
     path.write_text('{"id": 1, "returned": "2026-01-31"}\n', encoding="utf-8")
     _, select, read, asked = _read(path)
