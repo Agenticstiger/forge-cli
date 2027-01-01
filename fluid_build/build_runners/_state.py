@@ -233,11 +233,10 @@ class FileStateStore(StateStore):
 
     def is_another_json(self, product_id: str, build_id: str, stream: str, folder: str) -> bool:
         """Whether the file of a position is JSON and holds none, such as one without its value."""
-        try:
-            path = self._cursor_path(product_id, build_id, stream, folder)
-            d = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):  # no file, or no JSON
-            return False
+        path = self._cursor_path(product_id, build_id, stream, folder)
+        d = _read_json(path)
+        if d is None:  # no file, no JSON, or the word null
+            return path.is_file() and path.read_bytes().strip() == b"null"
         return not (isinstance(d, dict) and {"stream", "value", "updated_at"} <= d.keys())
 
     def has_place(self, product_id: str, build_id: str, folder: str) -> bool:
