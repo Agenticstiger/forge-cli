@@ -56,8 +56,9 @@ _OPERATOR = {
     "FLUID_SPARK_PACKAGE_ALLOWLIST": "s3://commerce-artifacts/code/",
     "FLUID_ACQUISITION_DEPLOYMENT_HOST_ALLOWLIST": "schema-registry.example.internal,"
     "schema-registry.example.com,msk.example,example.internal",
-    "FLUID_ACQUISITION_SECRET_REF_ALLOWLIST": "SCHEMA_REGISTRY_AUTH@schema-registry.example."
-    "internal,SCHEMA_REGISTRY_API_SECRET@schema-registry.example.com",
+    # Which variable may go to which host; no value of one stands here.
+    "FLUID_ACQUISITION_SECRET_REF_ALLOWLIST": "SCHEMA_REGISTRY_AUTH@schema-registry.example."  # pragma: allowlist secret
+    "internal,SCHEMA_REGISTRY_API_SECRET@schema-registry.example.com",  # pragma: allowlist secret
     "KAFKA_BOOTSTRAP_SERVERS": "msk.example:9098",
     "AWS_EC2_METADATA_DISABLED": "true",
     "AWS_CONFIG_FILE": "/dev/null",
