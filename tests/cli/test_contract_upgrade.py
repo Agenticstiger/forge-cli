@@ -813,6 +813,16 @@ class TestAnEnvironmentWithADotInItsName:
         assert _invariants(path, "prod.eu") == [{"id": "ends_after_start", "check": "loan_id > 10"}]
 
 
+def test_the_name_of_a_preview_is_no_environment(folder: Path) -> None:
+    """``--env pr-12`` is a database of its own and reads no overlay."""
+    _put(folder, "c.fluid.yaml", CONTRACT + "environments: {pr-7: {labels: {a: b}}}\n")
+    stays = _put(folder, "overlays/pr-12.yaml", "no_member: 1\n").read_bytes()
+
+    assert _run("c.fluid.yaml", "--write") == 0
+
+    assert (folder / "overlays/pr-12.yaml").read_bytes() == stays
+
+
 class TestAnOverlayThatNamesAFile:
     def test_one_that_is_only_a_ref_is_upgraded(self, folder: Path) -> None:
         path = _put(folder, "c.fluid.yaml", CONTRACT)

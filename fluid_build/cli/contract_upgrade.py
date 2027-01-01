@@ -419,8 +419,9 @@ def _environments(contract: Path) -> List[str]:
     """Every environment that ``--env`` would find an overlay for beside ``contract``: each
     ``overlays/<env>.yaml``, each ``<contract>.<env>.yaml``, with a dot in ``<env>`` too, and
     each file ``<env>.yaml`` that can be one (:func:`_is_overlay`), such as not ``cards.yaml``,
-    a whole contract, beside ``loans.yaml``."""
+    a whole contract, beside ``loans.yaml``. A name of a preview, ``pr-12``, reads no overlay."""
     from fluid_build.loader import _is_env_component, available_overlay_envs
+    from fluid_build.preview_env import is_reserved_env
 
     found = dict.fromkeys(available_overlay_envs(contract))
     prefix = f"{contract.stem}."
@@ -429,7 +430,7 @@ def _environments(contract: Path) -> List[str]:
             found.setdefault(file.stem[len(prefix) :])
         elif _kind(file):
             found.setdefault(file.stem)
-    return [name for name in found if _is_env_component(name)]
+    return [name for name in found if _is_env_component(name) and not is_reserved_env(name)]
 
 
 def _left_alone(contract: Path) -> List[Path]:
@@ -446,8 +447,10 @@ def _declared(document: Any, version: str) -> List[str]:
     """Each name in the ``environments`` block of ``document`` that ``--env`` applies once the
     contract is on ``version``."""
     from fluid_build.loader import _environments_of, _is_env_component
+    from fluid_build.preview_env import is_reserved_env
 
-    return [name for name in _environments_of(document, version) if _is_env_component(name)]
+    names = (name for name in _environments_of(document, version) if _is_env_component(name))
+    return [name for name in names if not is_reserved_env(name)]
 
 
 def _overlay_of(contract: Path, env: str) -> Optional[Path]:
