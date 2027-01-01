@@ -4085,6 +4085,8 @@ def _connect_for_destination(ctx: RunContext) -> Any:
                 con.execute(f"LOAD {ext}")
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("DuckDB extension load failed (%s): %s", ext, type(exc).__name__)
+        # The store that the contract names: its endpoint and its keys, as for the write.
+        _apply_object_store_secret(con, ctx)
         _apply_destination_secret(con, ctx, dest)
 
     # Reads back (and the late-arrival split rewrites) what this run landed,
