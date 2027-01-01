@@ -49,6 +49,8 @@ from typing import (
     Tuple,
 )
 
+import yaml
+
 from fluid_build import _forge_extensions as ext
 from fluid_build._console import one_line, shown_error
 from fluid_build._schema_versions import (
@@ -98,6 +100,9 @@ _TEXT_REF = re.compile(
     r"""\$ref["']?[ \t]*:\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s,\[\]{}"'#][^\s,\[\]{}]*))"""
 )
 
+#: A ``\uXXXX`` escape in a JSON text.
+_ESCAPED = re.compile(r"(?<!\\)(?:\\\\)*\\u[0-9a-fA-F]{4}")
+
 
 class UpgradeRefused(Exception):
     """Why the contract is not upgraded; nothing is written."""
@@ -139,6 +144,8 @@ class Upgrade:
     left: List[Path]
     #: What could not be looked at.
     notes: List[str]
+    #: Each credential of the contract as it is written: masked in what is printed.
+    secrets: Tuple[str, ...]
 
     def write(self) -> List[Tuple[Path, BaseException]]:
         """Write every file, or none: see :func:`_replace_all`."""
@@ -230,12 +237,12 @@ def _check_can_move(documents: Mapping[Optional[str], Any], version: str) -> Non
             stays[found] = f"{why}{where}"
     if there:
         raise UpgradeRefused(
-            f"the contract holds an extension of Forge already: {', '.join(there)}. "
+            f"the contract holds an extension of Forge already: {', '.join(map(spelled, there))}. "
             f"{FROM} gives it no meaning and {version} does; take it out, or move the "
             "contract by hand"
         )
     if stays:
-        lines = "".join(f"\n   {found}: {why}" for found, why in sorted(stays.items()))
+        lines = "".join(f"\n   {spelled(at)}: {spelled(why)}" for at, why in sorted(stays.items()))
         raise UpgradeRefused(
             f"these parts have no place in an extension that this data-product-forge reads:"
             f"{lines}\nSuch a contract stays on fluidVersion {FROM} until Forge reads that "
@@ -334,14 +341,24 @@ def _new_document(file: _File, version: str) -> Tuple[Any, List[Move]]:
     return new, here
 
 
+def _json_text(text: str, new: Any) -> str:
+    """``new`` as JSON in the way of ``text``: its indent, its line ends, a final newline or
+    none, and what is not ASCII escaped when ``text`` had it so."""
+    indented = re.search(r"\n([ \t]+)\S", text)
+    indent: Any = indented.group(1) if indented else 0 if "\n" in text.strip() else None
+    escaped = text.isascii() and _ESCAPED.search(text) is not None
+    written = json.dumps(new, indent=indent, ensure_ascii=escaped)
+    written += "\n" if text.endswith("\n") else ""
+    return written.replace("\n", "\r\n" if "\r\n" in text else "\n")
+
+
 def _new_bytes(file: _File, new: Any, moves: List[Move]) -> Tuple[bytes, List[str], List[str]]:
     """``(data, anew, lost)``: the new content of ``file``."""
     text = file.data.decode("utf-8")
     mark = "\ufeff" if text.startswith("\ufeff") else ""
     if file.is_json:
-        written = json.dumps(new, indent=2, ensure_ascii=False) + "\n"  # as split writes it
-        newline = "\r\n" if "\r\n" in text else "\n"
-        return (mark + written.replace("\n", newline)).encode("utf-8"), [], []
+        written = mark + _json_text(text[len(mark) :], new)
+        return written.encode("utf-8"), [WHOLE_FILE], []
     try:
         written, anew = upgrade_yaml(text, file.document, new, moves)
     except SpliceRefused as exc:
@@ -602,6 +619,41 @@ def _check_not_shared(contract: Path, written: List[Path], own: List[Path]) -> L
         f"Only the first {_MOST_FILES} files below the folder were looked at for other "
         "contracts that read a file written here; there are more."
     ]
+
+
+# ── what is printed ──────────────────────────────────────────────────────────
+
+
+def _secrets(documents: List[Any], texts: List[str]) -> Tuple[str, ...]:
+    """Each credential value in ``documents``, each line of it, and each line of ``texts`` that
+    writes one: a value on a line of its own has no name beside it that would mask it."""
+    from fluid_build.observability.secret_redactor import collect_secret_values
+
+    values = {value for document in documents for value in collect_secret_values(document)}
+    if not values:
+        return ()
+    written = {line for value in values for line in value.splitlines()}
+    written.update(json.dumps(value, ensure_ascii=False)[1:-1] for value in values)
+    written.update(json.dumps(value)[1:-1] for value in values)
+    for text in texts:
+        try:
+            for token in yaml.scan(text):
+                if isinstance(token, yaml.ScalarToken) and token.value in values:
+                    own = text[token.start_mark.index : token.end_mark.index].splitlines()
+                    # The first line of a block scalar is its header.
+                    written.update(own[1:] if token.style in ("|", ">") else own)
+        except yaml.YAMLError:
+            continue
+    lines = {line.strip() for line in written}
+    lines |= {line.strip("\"'").rstrip("\\") for line in lines}
+    return tuple(sorted(values | (lines - {""})))
+
+
+def _hidden(text: str, secrets: Tuple[str, ...]) -> str:
+    """``text`` with each of ``secrets`` masked."""
+    from fluid_build.observability.secret_redactor import redact_known_values
+
+    return redact_known_values(text, extra=secrets) if secrets else text
 
 
 # ── checks of the new files ──────────────────────────────────────────────────
@@ -924,7 +976,13 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
     }
     # One that an environment of the block names is read as its overlay all the same.
     left = [file for file in _left_alone(contract) if file not in now.overlays.values()]
-    return Upgrade(contract, target, version, ordered, moves, expected, in_force, left, notes)
+    secrets_of = _secrets(
+        [*old.values(), *(d for path in changes for d in (files[path].document, new[path]))],
+        [data.decode("utf-8") for c in changes.values() for data in (c.old, c.new) if data],
+    )
+    return Upgrade(
+        contract, target, version, ordered, moves, expected, in_force, left, notes, secrets_of
+    )
 
 
 def _check_says_the_same(
@@ -1065,7 +1123,7 @@ def _shown_file(upgrade: Upgrade, path: Path) -> str:
 
 def _say_left(upgrade: Upgrade) -> None:
     if upgrade.left:
-        names = ", ".join(_shown_file(upgrade, path) for path in upgrade.left)
+        names = ", ".join(_one(_shown_file(upgrade, path)) for path in upgrade.left)
         _say(
             f"Left alone, as each is a whole contract of its own: {names}. Upgrade each by a "
             "call of its own."
@@ -1075,7 +1133,7 @@ def _say_left(upgrade: Upgrade) -> None:
 def _diff(upgrade: Upgrade) -> str:
     lines: List[str] = []
     for change in upgrade.changes:
-        name = _shown_file(upgrade, change.source)
+        name = _one(_shown_file(upgrade, change.source))
         before = (change.old or b"").decode("utf-8").splitlines()
         after = change.new.decode("utf-8").splitlines()
         lines += difflib.unified_diff(before, after, name, name, lineterm="")
@@ -1085,32 +1143,38 @@ def _diff(upgrade: Upgrade) -> str:
 def _summary(upgrade: Upgrade) -> None:
     from fluid_build.util.masked_values import mask_pointer
 
-    _say(f"fluidVersion {FROM} -> {upgrade.version}")
+    def say(line: str) -> None:
+        _say(_hidden(line, upgrade.secrets))
+
+    def place_of(pointer: str) -> str:
+        return spelled(mask_pointer(pointer))
+
+    say(f"fluidVersion {FROM} -> {upgrade.version}")
     if upgrade.moves:
-        _say("Parts that move into an extension:")
+        say("Parts that move into an extension:")
     for path, source, target in upgrade.moves:
-        where = "" if path == upgrade.contract else f"  (in {_shown_file(upgrade, path)})"
-        _say(f"   {mask_pointer(source)} -> {mask_pointer(target)}{where}")
+        where = "" if path == upgrade.contract else f"  (in {_one(_shown_file(upgrade, path))})"
+        say(f"   {place_of(source)} -> {place_of(target)}{where}")
     for change in upgrade.changes:
-        name = _shown_file(upgrade, change.source)
+        name = _one(_shown_file(upgrade, change.source))
         if change.anew:
-            what = [a if a == WHOLE_FILE else f"the part at {a}" for a in change.anew]
-            _say(f"{name}: written anew, its layout is not kept: {', '.join(what)}")
+            what = [a if a == WHOLE_FILE else f"the part at {place_of(a)}" for a in change.anew]
+            say(f"{name}: written anew, its layout is not kept: {', '.join(what)}")
         if change.lost:
-            _say(f"{name}: {len(change.lost)} comments were not kept:")
+            say(f"{name}: {len(change.lost)} comments were not kept:")
             for comment in change.lost:
-                _say(f"   {comment[:100]}")
+                say(f"   {_one(_hidden(comment, upgrade.secrets))[:100]}")
     in_force = {env: places for env, places in upgrade.in_force.items() if places}
     if in_force:
-        _say(
+        say(
             f"{FROM} passes over the environments block of a contract, and {upgrade.version} "
             "applies it. So these change too:"
         )
     for env, places in in_force.items():
         more = f" and {len(places) - 5} more" if len(places) > 5 else ""
-        _say(f"   --env {env}: {', '.join(mask_pointer(place) for place in places[:5])}{more}")
+        say(f"   --env {_one(env)}: {', '.join(place_of(p) for p in places[:5])}{more}")
     for note in upgrade.notes:
-        _say(note)
+        say(note)
 
 
 def run(args: Any, logger: logging.Logger) -> int:
@@ -1135,11 +1199,12 @@ def run(args: Any, logger: logging.Logger) -> int:
         return 1
 
     if upgrade is None:
-        _say(f"{args.contract} is already on fluidVersion {target_version()}; nothing to change.")
+        name = _one(args.contract)
+        _say(f"{name} is already on fluidVersion {target_version()}; nothing to change.")
         return 0
     if not args.write and out is None:
         diff = _diff(upgrade)
-        shown = shown_error(diff)
+        shown = shown_error(_hidden(diff, upgrade.secrets))
         sys.stdout.write(shown)
         sys.stdout.flush()
         _summary(upgrade)
@@ -1155,7 +1220,7 @@ def run(args: Any, logger: logging.Logger) -> int:
         return 1
     _summary(upgrade)
     for change in upgrade.changes:
-        _say(f"Written: {os.path.relpath(change.path)}")
+        _say(f"Written: {_one(os.path.relpath(change.path))}")
     for place, why in copies:
         reason = "interrupted" if isinstance(why, KeyboardInterrupt) else why
         _say(

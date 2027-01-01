@@ -377,17 +377,6 @@ def test_an_alias_of_a_part_keeps_its_meaning(folder: Path) -> None:
     assert [c["extensions"][RULES] for c in columns[1:]] == [wanted, wanted]
 
 
-def test_a_json_contract_is_written_with_two_blanks(folder: Path) -> None:
-    old = yaml.safe_load(CONTRACT)
-    path = _put(folder, "c.fluid.json", json.dumps(old, indent=4))
-
-    assert _run("c.fluid.json", "--write") == 0
-
-    new = ext.into_extensions(old)[0]
-    new["fluidVersion"] = NEWEST
-    assert path.read_text(encoding="utf-8") == json.dumps(new, indent=2, ensure_ascii=False) + "\n"
-
-
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
 def test_line_ends_and_the_mark_of_the_file_stay(folder: Path, newline: str, bom: str) -> None:
@@ -1170,6 +1159,99 @@ class TestOut:
 
         assert "Not upgraded: the new file cannot be read" in capsys.readouterr().err
         assert _tree(folder) == before
+
+
+class TestAJsonContract:
+    @pytest.mark.parametrize("indent", [2, 4, "\t", None], ids=["two", "four", "tab", "one-line"])
+    def test_it_keeps_its_indent_and_is_said_to_be_written_anew(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], indent: "int | str | None"
+    ) -> None:
+        old = yaml.safe_load(CONTRACT)
+        path = _put(folder, "c.fluid.json", json.dumps(old, indent=indent))
+
+        assert _run("c.fluid.json", "--write") == 0
+
+        new = ext.into_extensions(old)[0]
+        new["fluidVersion"] = NEWEST
+        written = path.read_text(encoding="utf-8")
+        assert json.loads(written) == new
+        assert written.count("\n") == json.dumps(new, indent=indent).count("\n")
+        assert written == json.dumps(new, indent=indent, ensure_ascii=False)
+        err = capsys.readouterr().err
+        assert "c.fluid.json: written anew, its layout is not kept: the whole file" in err
+
+    @pytest.mark.parametrize("escaped", [True, False], ids=["escapes", "as-written"])
+    def test_it_keeps_its_escapes(self, folder: Path, escaped: bool) -> None:
+        old = yaml.safe_load(CONTRACT)
+        old["name"] = "Loans of Z\u00fcrich \u202e"
+        path = _put(folder, "c.fluid.json", json.dumps(old, indent=2, ensure_ascii=escaped))
+
+        assert _run("c.fluid.json", "--write") == 0
+
+        written = path.read_text(encoding="utf-8")
+        assert ("Z\\u00fcrich \\u202e" in written) is escaped
+        assert ("Z\u00fcrich \u202e" in written) is not escaped
+
+
+class TestASecretOnALineOfItsOwn:
+    @pytest.mark.parametrize(
+        "written",
+        [
+            ">-\n    Zq7wvNk3pLm9\n",
+            ">-\n    Zq7wvNk3\n    pLm9Rt2x\n",
+            "|\n    Zq7wvNk3\n    pLm9Rt2x\n",
+            '"Zq7wvNk3\\\n    pLm9Rt2x"\n',
+        ],
+        ids=["folded", "folded-over-two-lines", "literal", "quoted-over-two-lines"],
+    )
+    def test_it_is_not_printed_and_the_file_keeps_it(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], written: str
+    ) -> None:
+        version = 'fluidVersion: "0.7.7"  # the version\n'
+        block = f"labels:\n  password: {written}"
+        path = _put(folder, "c.fluid.yaml", CONTRACT.replace(version, version + block))
+
+        assert _run("c.fluid.yaml") == 0
+
+        out, err = capsys.readouterr()
+        assert "password:" in out
+        assert "Zq7wvNk3" not in out + err and "pLm9" not in out + err
+        assert "is masked" in err
+        assert _run("c.fluid.yaml", "--write") == 0
+        assert block in path.read_text(encoding="utf-8")
+
+
+class TestWhatTheSummaryPrints:
+    def test_a_name_stays_on_its_line(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        text = CONTRACT + (
+            "    semantics:\n"
+            "      entities:\n"
+            '        - name: "a\\nWritten: nothing \\u202e"\n'
+            "          type: natural\n"
+            "          lifecycle: {activation: opened}\n"
+        )
+        _put(folder, "c.fluid.yaml", text)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        assert "a\\nWritten: nothing \\u202e" in err and "\u202e" not in err
+        assert not [line for line in err.splitlines() if line.startswith("Written: nothing")]
+
+    def test_a_comment_is_spelled(self, folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        text = CONTRACT.replace(
+            "        - name: loan_id\n          type: integer\n",
+            "        - {name: loan_id,  # inside \u202e the braces\n"
+            "           type: integer, sharedAttribute: branch}\n",
+        )
+        _put(folder, "c.fluid.yaml", text)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        assert "# inside \\u202e the braces" in err and "\u202e" not in err
 
 
 # ── some hundred made-up texts ────────────────────────────────────────────────
