@@ -43,14 +43,14 @@ request, until the release pull request folds them into this file.
   come from the whole file there, and a value further down lands like one at the top. The same goes
   for a field inside of an object or a list, for a JSON output that late rows are split off, for a
   SQL build that reads a JSON file, for the rules of `fluid test`, for `fluid mask` and for the
-  answers of the MCP server.
-- **A field that first comes in a later JSON file is kept.** With DuckDB 2.0 a load of several files
-  (`in/*.json`) left out a field that first came in the 33rd file or later, or after 20,480 records
-  of a file, without a word and even where the contract declares it. Every record of several files
-  is looked at now. Where that would change another column, the run keeps the columns and types of
-  the first records and names the fields it leaves out: where it would make a map of an object or of
-  the whole record, `DOUBLE` of whole numbers because of one fraction, or `JSON` of a text because
-  of one number.
+  answers of the MCP server. An incremental load only says what it leaves out: see the known issues.
+- **A field that first comes in a later JSON file is kept in a full refresh.** With DuckDB 2.0 a
+  load of several files (`in/*.json`) left out a field that first came in the 33rd file or later, or
+  after 20,480 records of a file, without a word and even where the contract declares it. Every
+  record of several files is looked at now. Where that would change another column, the run keeps the
+  columns and types of the first records and names the fields it leaves out: where it would make a
+  map of an object or of the whole record, `DOUBLE` of whole numbers because of one fraction, or
+  `JSON` of a text because of one number.
 - **A JSON field without any value fits its declared type again.** With DuckDB 2.0 a declared date
   or number that was null in every record stopped the load with `type_changed`, and `fluid test`
   was red for a declared string. Such a column now lands as declared, and an append takes the file
@@ -145,9 +145,9 @@ request, until the release pull request folds them into this file.
 - **A JSON file that was loaded with DuckDB 2.0 can have lost values** where a field was null in the
   first 20,480 records. Look for a column that is empty, or has the type `"NULL"`, and load the file
   once more. Where several files were loaded, look also for a field that only later files have.
-- **With several JSON files, a field that first comes in a later file is a new column now.** So
-  `schemaPolicy: strict` and `discover_and_freeze` stop for it, and so does an `incremental_append`
-  to a JSON output where the contract does not declare it. The field was lost without a word.
+- **With several JSON files, a field that first comes in a later file is a new column in a full
+  refresh now.** So `schemaPolicy: strict` and `discover_and_freeze` stop for it. The field was lost
+  without a word.
 - A JSON source takes longer to load where its columns are read as declared, or where it has several
   files: DuckDB then reads the files more than once. 363 MB in 200 files took 12 to 16 seconds where
   0.58.0 took 2.
@@ -234,6 +234,11 @@ request, until the release pull request folds them into this file.
   declares whole numbers.
 - **An `incremental_append` to a JSON file rounds the fractions that earlier rows hold** in a column
   declared as a whole number: the next run writes `3.7` back as `4.0`. Earlier versions do this too.
+- **An incremental load leaves out what comes late in its JSON files** with DuckDB 2.0: the later
+  values of a field that is null in the first 20,480 records or 32 files, and a field that first
+  comes after them. Taking them would change the types of the rows that an earlier run landed.
+  Earlier versions leave them out without a word, and this one says so (`duckdb.json.sample_only`).
+  Run a full refresh, or give each field a value in the first file.
 - **A CSV file whose first text in quotes comes after 20,480 rows is not read right.** DuckDB then
   takes the file for one without quotes. A text with a comma stops the load (`Expected Number of
   Columns`, or `the file cannot be read as CSV` for a contract of the 0.8.0 preview), and a text

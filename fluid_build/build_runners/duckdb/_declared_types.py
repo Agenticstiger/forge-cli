@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
+from fluid_build.api.source import AcquisitionMode
 from fluid_build.providers._duckdb_compat import (
     EVERY_FIELD,
     has_no_value,
@@ -133,7 +134,8 @@ def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
 
 def json_of_every_record(con: Any, ctx: Any, stream: str, select_sql: str) -> str:
     """``select_sql``, the read of a JSON file, that loses no value of a field which is null at
-    first (:func:`json_read`). Asked once a run, as :func:`describe` is."""
+    first (:func:`json_read`). An incremental load only says that it does: the types of a later
+    value would be those of the rows that are there. Asked once a run, as :func:`describe` is."""
     kept: Dict[Tuple[str, str], str] = ctx.extras.setdefault(_JSON_READS, {})
     key = (ctx.run_id, select_sql)
     if key not in kept:
@@ -147,7 +149,8 @@ def _json_of_every_record(con: Any, ctx: Any, stream: str, select_sql: str) -> s
     except Exception:  # noqa: BLE001 - the stream's own run reports it
         return select_sql
     try:
-        return json_read(con, select_sql, lambda sql: describe(con, ctx, sql))
+        whole_table = ctx.source.mode is AcquisitionMode.FULL_REFRESH
+        return json_read(con, select_sql, lambda sql: describe(con, ctx, sql), adds=whole_table)
     except Exception as exc:  # noqa: BLE001 - its text can hold a value
         LOG.warning(
             "duckdb.json.later_values_not_checked stream=%s err=%s: a field that is null in the "

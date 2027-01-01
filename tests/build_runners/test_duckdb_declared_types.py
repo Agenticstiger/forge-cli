@@ -528,29 +528,67 @@ class TestJsonFiles:
         assert {number: str(rows[number]) for number in held} == held
 
     @pytest.mark.parametrize("version", VERSIONS)
-    @pytest.mark.parametrize("declared", [None, "bigint"])
-    @pytest.mark.parametrize("late", ["5.0", "3.7", '"none"', "true", "-3"])
+    @pytest.mark.parametrize("among", ["small", "null", "absent"])
+    @pytest.mark.parametrize(
+        ("landed", "small", "late"),
+        [
+            ("9007199254740993", "7", "5.0"),
+            ("9007199254740993", "7", "3.7"),
+            ("9007199254740993", "7", '"none"'),
+            ("9007199254740993", "7", "true"),
+            ("9007199254740993", "7", "-3"),
+            ('"2026-01-01"', '"2026-01-02"', '"2026-01-02T10:00:00"'),
+            ('"x"', '"y"', "5"),
+            ("[1]", "[2]", '["z"]'),
+            ('{"a": 1}', '{"a": 2}', '{"a": "z", "b": 1}'),
+        ],
+    )
     def test_an_append_of_several_files_leaves_the_rows_of_an_earlier_run(
-        self, work: Path, version: str, declared: Optional[str], late: str
+        self, work: Path, caplog, version: str, landed: str, small: str, late: str, among: str
     ) -> None:
         """A type that one later value gives the column would be that of the earlier rows too, and a
         double holds no 9007199254740993."""
+        if among == "null" and not DUCKDB_2:
+            pytest.skip("DuckDB 1.5 gives a field without a value the type JSON, as ever")
         for number in range(3):
-            put(f"in/a{number}.ndjson", f'{{"id": {number}, "no": {9007199254740993 + number}}}\n')
-        columns = {"id": "bigint", **({"no": declared} if declared else {})}
+            put(f"in/a{number}.ndjson", f'{{"id": {number}, "v": {landed}}}\n')
         document = contract(
-            version, columns=columns, streams=["in/*.ndjson"], mode="incremental_append"
+            version, columns={"id": "bigint"}, streams=["in/*.ndjson"], mode="incremental_append"
         )
         assert load(document, work) == 0
         before = _file("out/loans.parquet")
+        for number in range(3):
+            (work / f"in/a{number}.ndjson").unlink()
+        caplog.clear()
+        value = {"small": f', "v": {small}', "null": ', "v": null', "absent": ""}[among]
         for number in range(40):
-            value = late if number == 39 else number
-            put(f"in/b{number:02d}.ndjson", f'{{"id": {100 + number}, "no": {value}}}\n')
+            row = f', "v": {late}' if number == 39 else value
+            put(f"in/b{number:02d}.ndjson", f'{{"id": {100 + number}{row}}}\n')
         code = load(document, work)
         types, rows = _file("out/loans.parquet")
         assert types == before[0]
         assert [row for row in rows if row[0] < 100] == before[1]
         assert len(rows) == (3 if code else 43)
+        if among != "small" and DUCKDB_2:
+            (line,) = lines(caplog, "duckdb.json.sample_only")
+            assert "late_fields=1 (v). An incremental load keeps the types" in line
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
+    def test_a_full_refresh_takes_a_late_field_and_an_append_says_it(
+        self, work: Path, caplog, version: str, mode: str
+    ) -> None:
+        for number in range(40):
+            late = ', "note": "late"' if number == 39 else ""
+            put(f"in/p{number:02d}.ndjson", f'{{"id": {number}{late}}}\n')
+        document = contract(version, columns={"id": "bigint"}, streams=["in/*.ndjson"], mode=mode)
+        code = load(document, work)
+        said = lines(caplog, "duckdb.json.sample_only late_fields=1 (note)")
+        if mode == "full_refresh":
+            assert code == 0 and not said
+            assert sorted(_file("out/loans.parquet")[1])[-1] == (39, "late")
+        else:
+            assert len(said) == 1 and code == int(not DUCKDB_2)  # 1.5 stops at an unknown key
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
@@ -682,7 +720,7 @@ class TestJsonFiles:
     def test_a_second_look_that_fails_says_so(
         self, work: Path, caplog, monkeypatch, version: str
     ) -> None:
-        def fails(*_args: Any) -> str:
+        def fails(*_args: Any, **_options: Any) -> str:
             raise duckdb.IOException("the address of zebracorn did not answer")
 
         monkeypatch.setattr(_declared_types, "json_read", fails)

@@ -163,7 +163,11 @@ _EVERY_RECORD = ", sample_size=-1, maximum_sample_files=-1)"
 
 
 def json_read(
-    con: Any, select_sql: str, describe: Optional[Callable[[str], Sequence[Any]]] = None
+    con: Any,
+    select_sql: str,
+    describe: Optional[Callable[[str], Sequence[Any]]] = None,
+    *,
+    adds: bool = True,
 ) -> str:
     """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of the whole file where
     a field is null in every record DuckDB samples and has a value after them, and with those of
@@ -181,7 +185,8 @@ def json_read(
     quotes; of whole numbers it makes ``DOUBLE`` for one fraction, and an append would make that of
     the rows an earlier run landed too. Where the types of every record would change a column that
     the first ones read, the read stays as it was, with a warning that names the fields it leaves
-    out.
+    out. ``adds=False`` only gives the warning: an append would give the rows that an earlier run
+    landed the type of a value that comes late.
     """
     if reads_every_record(select_sql):
         return select_sql
@@ -214,12 +219,16 @@ def json_read(
         )
         return select_sql
     changes = _changes(sampled, found)
-    if changes.late and not changes.others:
+    if changes.late and not changes.others and adds:
         return whole
     if not changes.late and all(other.holds_all for other in changes.others):
         return select_sql  # the types of the first records hold every value, as they are
-    other = next((one for one in changes.others if not one.holds_all), changes.others[0])
-    why = f"With every record {other.field} would change from {other.was} to {other.now}"
+    other = next((one for one in changes.others if not one.holds_all), None)
+    other = other or next(iter(changes.others), None)
+    if other:
+        why = f"With every record {other.field} would change from {other.was} to {other.now}"
+    else:
+        why = "An incremental load keeps the types of the rows that an earlier run landed"
     _warn_sample_only(changes.late, why)
     return select_sql
 
