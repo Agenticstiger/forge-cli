@@ -491,7 +491,7 @@ def _composed_now(contract: Path, base: Any, names: List[str], block: bool = Fal
         lines, files = "", any(overlay for _name, overlay, _why in failed)
         for name, overlay, why in failed:
             where = os.path.relpath(overlay, contract.parent) if overlay else "its block"
-            reason = " ".join(str(why).split())
+            reason = spelled(" ".join(str(why).split()))
             lines += f"\n   env {_one(name)} ({_one(where)}): {reason}"
         raise UpgradeRefused(
             "the contract does not compose for every environment, so what those say cannot be "
