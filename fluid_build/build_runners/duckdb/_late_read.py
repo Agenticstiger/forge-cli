@@ -477,7 +477,7 @@ def _tell(stream: Stream, left: Mapping[str, Why]) -> None:
     LOG.warning(
         "duckdb.late_values.left_out stream=%s %s.%s What comes after the first 20,480 rows or "
         "records, the first 32 JSON files, or in later CSV or Parquet files, is rounded, null or "
-        "left out there. From FLUID 0.8 on such a run stops.",
+        "left out there. From FLUID 0.8 on it lands, or the run stops.",
         stream.name,
         told(left),
         stream.declares_nothing,
