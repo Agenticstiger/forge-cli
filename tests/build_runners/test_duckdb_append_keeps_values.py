@@ -452,3 +452,45 @@ def test_a_huge_whole_number_counts_as_the_double_it_is_stored_as() -> None:
     refuse_changing_append(con, "SELECT 1 AS id, 7::BIGINT AS v", new, [])
     with pytest.raises(DeclaredAppendError, match="is BIGINT, and with the new rows it is DOUBLE"):
         refuse_changing_append(con, f"SELECT 1 AS id, {LARGE}::BIGINT AS V", new, [])
+
+
+MANY_KEYS = 400
+
+
+def _keys(number: int, *values: Any) -> Dict[str, Any]:
+    """An object with more keys than DuckDB makes fields of: a ``MAP`` of the type of its values."""
+    return {f"k{number}_{n}": values[n % len(values)] for n in range(MANY_KEYS)}
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize(
+    "shape",
+    [lambda m: m, lambda m: [m], lambda m: {"m": m, "n": 1}],
+    ids=["a map", "a map in a list", "a map in an object"],
+)
+@pytest.mark.parametrize(
+    "later", [("x",), (5,), ({"b": "y"},)], ids=["texts", "numbers", "objects"]
+)
+def test_a_map_of_json_takes_later_values_of_one_kind(
+    work: Path, later: Any, shape: Any, version: str
+) -> None:
+    """A word in a map of texts was read as JSON, which ended the load."""
+    runs = [[shape(_keys(n, 1, "t", {"a": n})) for n in range(20)]]
+    runs.append([shape(_keys(n, *later)) for n in range(20, 40)])
+    values = [value for run in runs for value in run]
+    for number, run in enumerate(runs):
+        lines = (json.dumps({"id": 20 * number + n, "v": value}) for n, value in enumerate(run))
+        put("in.json", "\n".join(lines) + "\n")
+        assert load(product(version, "json"), work) == 0, records(work)
+    assert [json.loads(row[1]) for row in _as_json()] == values
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("later", ['{"a": "x"}', '{"a": {"b": "y"}, "c d": null}', "null"])
+def test_an_empty_object_takes_later_ones_with_fields(work: Path, later: str, version: str) -> None:
+    """DuckDB has no field for it, and writes a map of JSON."""
+    for number, value in enumerate(("{}", later, '{"z": 1}'), 1):
+        month(number, "json", value)
+        assert load(product(version, "json"), work) == 0, records(work)
+    held = [json.loads(row[1]) for row in _as_json()]
+    assert held == [{}, json.loads(later), {"z": 1}]

@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Tuple, Union
 
+from ._sql_safety import quote_ansi_string_literal
+
 #: A type as a tree: a plain one is its text, a list ``("[]", type)``, an object ``("STRUCT",
 #: {field: type})`` and a map ``("MAP", key, value)``.
 Tree = Union[str, Tuple[Any, ...]]
@@ -108,6 +110,11 @@ def field_name(name: str) -> str:
     return name if name.startswith('"') else f'"{name}"'
 
 
+def bare(name: str) -> str:
+    """The key that the field ``name`` of a type is, without the quotes of DuckDB."""
+    return name[1:-1].replace('""', '"') if name.startswith('"') else name
+
+
 def field_of(value: str, name: str) -> str:
     return f"({value}).{field_name(name)}"
 
@@ -123,11 +130,21 @@ def converted(value: str, said: Tree, kept: Tree, depth: int = 0) -> str:
         return "NULL"
     if kept == "JSON":
         return f"to_json({value})"
-    if isinstance(said, str) or isinstance(kept, str) or said[0] != kept[0] or said[0] == "MAP":
+    each, there = f"x{depth}", dict(parts_of(said))
+    if kept[0] == "MAP" and said[0] == "MAP":
+        key = converted(f"{each}.key", said[1], kept[1], depth + 1)
+        held = converted(f"{each}.value", said[2], kept[2], depth + 1)
+        entries = f"[struct_pack(k := {key}, v := {held}) FOR {each} IN map_entries({value})]"
+        return f"CASE WHEN {value} IS NOT NULL THEN map_from_entries({entries}) END"
+    if kept[0] == "MAP" and said[0] == "STRUCT":
+        keys = ", ".join(quote_ansi_string_literal(bare(name)) for name in there)
+        values = ", ".join(
+            converted(field_of(value, name), part, kept[2], depth) for name, part in there.items()
+        )
+        return f"CASE WHEN {value} IS NOT NULL THEN map([{keys}], [{values}]) END"
+    if isinstance(said, str) or isinstance(kept, str) or said[0] != kept[0]:
         return f"CAST({value} AS {text_of(kept)})"
-    there = dict(parts_of(said))
     if kept[0] == "[]":
-        each = f"x{depth}"
         return f"[{converted(each, there['0'], kept[1], depth + 1)} FOR {each} IN {value}]"
     fields = ", ".join(
         f"{field_name(name)} := {converted(field_of(value, name), there[name], part, depth)}"

@@ -38,6 +38,7 @@ from fluid_build.providers._duckdb_compat import (
 from fluid_build.providers._duckdb_types import (
     NO_VALUE,
     Tree,
+    bare,
     converted,
     parts_of,
     quoted,
@@ -1370,6 +1371,8 @@ def _beside(was: Tree, now: Tree, held: Any, added: Any, own: bool) -> Tuple[Tre
         return now, now
     if "NULL" in (held, added) or was == "JSON":
         return was, was
+    if was[0] == "MAP" and was[2] == "JSON" and now[0] == "STRUCT":  # an object without a field
+        return was, was
     if isinstance(was, str) or isinstance(now, str) or was[0] != now[0]:
         return was, now
     parts, there = dict(parts_of(was)), dict(parts_of(now))
@@ -1406,8 +1409,7 @@ def _inside(tree: Tree, name: str, found: Any) -> Any:
     """What ``found`` says of the part ``name`` of ``tree``."""
     if tree[0] == "[]":
         return found[0] if isinstance(found, list) else None
-    bare = name[1:-1].replace('""', '"') if name.startswith('"') else name
-    return found.get(bare) if tree[0] == "STRUCT" and isinstance(found, dict) else None
+    return found.get(bare(name)) if tree[0] == "STRUCT" and isinstance(found, dict) else None
 
 
 def stops_at_a_changed_value(ctx: Any) -> bool:
