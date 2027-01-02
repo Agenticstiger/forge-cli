@@ -1499,7 +1499,7 @@ def _append_to_file(
         with _target_lock(out_path, lock_dir):
             count = first_row(con.execute("SELECT COUNT(*) FROM __fl_append_new"))
             if info is not None and cursor_field:
-                field = validate_ident(cursor_field)
+                field = _as_a_name(cursor_field)
                 top = first_row(
                     con.execute(f"SELECT arg_max({field}, {field}) FROM __fl_append_new")
                 )
@@ -2496,25 +2496,27 @@ def _build_quality_predicates(
         if rule == "not_null" and cols:
             for c in cols:
                 c_safe = validate_ident(str(c))
-                good_clauses.append(f"{c_safe} IS NOT NULL")
+                good_clauses.append(f"{_as_a_name(c_safe)} IS NOT NULL")
                 reasons[c_safe] = f"not_null gate failed on column '{c_safe}'"
         elif rule == "range" and col is not None:
             c_safe = validate_ident(str(col))
+            column = _as_a_name(c_safe)
             mn, mx = gate.get("min"), gate.get("max")
             parts = []
             if mn is not None:
-                parts.append(f"{c_safe} >= {quote_ansi_string_literal(str(mn))}")
+                parts.append(f"{column} >= {quote_ansi_string_literal(str(mn))}")
             if mx is not None:
-                parts.append(f"{c_safe} <= {quote_ansi_string_literal(str(mx))}")
+                parts.append(f"{column} <= {quote_ansi_string_literal(str(mx))}")
             if parts:
-                good_clauses.append(f"({c_safe} IS NULL OR ({' AND '.join(parts)}))")
+                good_clauses.append(f"({column} IS NULL OR ({' AND '.join(parts)}))")
                 reasons.setdefault(
                     c_safe, f"range gate failed on column '{c_safe}' (min={mn} max={mx})"
                 )
         elif rule == "regex" and col is not None and gate.get("pattern"):
             c_safe = validate_ident(str(col))
+            column = _as_a_name(c_safe)
             pat = quote_ansi_string_literal(str(gate["pattern"]))
-            good_clauses.append(f"({c_safe} IS NULL OR regexp_matches({c_safe}, {pat}))")
+            good_clauses.append(f"({column} IS NULL OR regexp_matches({column}, {pat}))")
             reasons.setdefault(
                 c_safe, f"regex gate failed on column '{c_safe}' (pattern={gate['pattern']!r})"
             )
@@ -2739,7 +2741,7 @@ def _apply_incremental_filter(
             f"source.mode={ctx.source.mode.value} requires "
             "properties.source.cursor_field to be set."
         )
-    cursor_field_safe = validate_ident(cursor_field)
+    cursor_field_safe = _as_a_name(cursor_field)
     last_cursor = ctx.state_store.get_cursor(ctx.product_id, ctx.build_id, stream)
     if last_cursor is None:
         # First run for this stream. Treat as full refresh; subsequent
@@ -2780,7 +2782,7 @@ def _warn_rows_left_out(
             "as a number, or use another cursor_field.",
             stream,
             rows[0][0],
-            field_sql,
+            field_sql.strip('"'),
         )
 
 
@@ -2867,6 +2869,11 @@ _EPOCH_US_TYPES = frozenset(
         "TIME",
     }
 )
+
+
+def _as_a_name(column: str) -> str:
+    """``column``, a valid name, in quotes: ``at``, ``order`` and ``end`` are words of SQL too."""
+    return f'"{validate_ident(column)}"'
 
 
 def _cursor_column_type(con: Any, base_sel: str, field_sql: str) -> Optional[str]:
@@ -2963,7 +2970,7 @@ def _cursor_after_run(
     cursor_field = ctx.source.cursor_field
     if not cursor_field:
         return None
-    cursor_field_safe = validate_ident(cursor_field)
+    cursor_field_safe = _as_a_name(cursor_field)
 
     import duckdb
 

@@ -157,17 +157,17 @@ def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
         types = {str(column[0]).lower(): str(column[1]).upper() for column in columns}
         if field.lower() not in types:
             raise NoOrder(f"the rows there have no column '{field}'")
-        numbers = "0"
+        named, numbers = runner._as_a_name(field), "0"
         if types[field.lower()] == "VARCHAR":
-            numbers = f"count_if(regexp_full_match(trim({field}), '[+-]?[0-9]+([.,][0-9]+)?'))"
+            numbers = f"count_if(regexp_full_match(trim({named}), '[+-]?[0-9]+([.,][0-9]+)?'))"
         top, count, as_numbers = con.execute(
-            f"SELECT arg_max({field}, {field}), count(*), {numbers} FROM {rows}"
+            f"SELECT arg_max({named}, {named}), count(*), {numbers} FROM {rows}"
         ).fetchall()[0]
         if not count:
             return None
         _refuse_text_of_numbers(as_numbers)
         shared = con.execute(
-            f"SELECT count(*) FROM {rows} WHERE {field} = (SELECT arg_max({field}, {field}) "
+            f"SELECT count(*) FROM {rows} WHERE {named} = (SELECT arg_max({named}, {named}) "
             f"FROM {rows})"
         ).fetchall()[0][0]
     return Greatest(top, types[field.lower()], int(shared))
@@ -227,11 +227,12 @@ def _take_position(con: Any, ctx: Any, stream: str, refreshed: bool) -> None:
     if found is None:
         return
     source = runner._select_for_stream(con, ctx, stream)
-    kind = runner._cursor_column_type(con, source, field)
+    named = runner._as_a_name(field)
+    kind = runner._cursor_column_type(con, source, named)
     if not _same_order(kind, found.type):
         raise NoOrder(f"it is {found.type} there and {kind or 'of no known type'} in the source")
     value = runner._canonical_cursor_text(found.value)
-    same = runner._cursor_comparison(field, value, kind, "=")
+    same = runner._cursor_comparison(named, value, kind, "=")
     shared = con.execute(f"SELECT count(*) FROM ({source}) WHERE {same}").fetchall()[0][0]
     position = Cursor(stream=stream, value=value, updated_at=utc_now_iso())
     ctx.state_store.go_on_after(ctx.product_id, ctx.build_id, position)
