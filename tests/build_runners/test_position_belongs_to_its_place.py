@@ -855,7 +855,7 @@ class _Tables:
 def tables(monkeypatch: pytest.MonkeyPatch) -> _Tables:
     monkeypatch.delenv("BIGQUERY_EMULATOR_HOST", raising=False)
     fake = _Tables()
-    module = SimpleNamespace(Client=fake.client, LoadJobConfig=lambda **kw: SimpleNamespace(**kw))
+    module = SimpleNamespace(Client=fake.client, LoadJobConfig=SimpleNamespace)
     monkeypatch.setattr(_bigquery_load, "_bigquery_module", lambda: module)
     return fake
 
