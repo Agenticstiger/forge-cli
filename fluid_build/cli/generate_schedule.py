@@ -208,10 +208,12 @@ def run(args: Any, logger: logging.Logger) -> int:
         ):
             # Said, never dropped: only the fluid apply DAGs carry a table's maintenance.
             cprint(
-                "Note: a table's iceberg.maintenance (backend spark) runs from its maintenance "
-                "DAG, which only the Airflow fluid apply DAGs carry (--scheduler airflow, with "
-                "no hand-declared orchestration.tasks). Here none is written: run fluid apply "
-                "--mode maintain --expose-id <expose> on the table's schedule yourself."
+                said(
+                    "Note: a table's iceberg.maintenance (backend spark) runs from its maintenance "
+                    "DAG, which only the Airflow fluid apply DAGs carry (--scheduler airflow, with "
+                    "no hand-declared orchestration.tasks). Here none is written: run fluid apply "
+                    "--mode maintain --expose-id <expose> on the table's schedule yourself."
+                )
             )
         if fluid_apply.runs_only_outside_schedulers(contract, keepalive=keepalive) and not (
             fluid_apply.has_explicit_tasks(contract)
@@ -292,6 +294,7 @@ def run(args: Any, logger: logging.Logger) -> int:
             _say_builds_left_out(contract)
             owner = (fluid_apply.validate_id(contract.get("id"), kind="contract.id"), dag_env or "")
             _say_builds_that_run_nothing(contract)
+            files = _places_of_the_file(files, contract)
             return _write_files(args, files, scheduler_name, owner=owner)
 
         # Synthesize orchestration from builds when the contract lacks one.
@@ -367,7 +370,7 @@ def run(args: Any, logger: logging.Logger) -> int:
         if say_builds_left_out:
             _say_builds_left_out(contract)
 
-        return _write_files(args, files, scheduler_name)
+        return _write_files(args, _places_of_the_file(files, contract), scheduler_name)
 
     except CLIError as e:
         error(logger, f"{e.event}: {said(e.context)}")
@@ -567,6 +570,21 @@ def task_plan_or_exit(
         )
     except fluid_apply.ScheduleRenderError as exc:
         raise CLIError(2, exc.code or event, {"error": str(exc)}) from exc
+
+
+#: The places that the comments and docstrings of a generated DAG name.
+_NAMED_IN_A_DAG = ("exposes[].iceberg.maintenance", "alerts.routes")
+
+
+def _places_of_the_file(files: Dict[str, str], contract: Dict[str, Any]) -> Dict[str, str]:
+    """``files`` with each place their comments name as the file of ``contract`` has it."""
+    from fluid_build._written_places import text
+
+    for place in _NAMED_IN_A_DAG:
+        here = text(place, contract)
+        if here != place:
+            files = {name: source.replace(place, here) for name, source in files.items()}
+    return files
 
 
 def _write_files(

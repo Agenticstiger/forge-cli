@@ -403,7 +403,8 @@ _DAG_FLAGS = {"runner-of-a-build": "--task-namespace data --task-secret postgres
 def _dags(folder: Path) -> Dict[str, str]:
     out = folder / "dags"
     return {
-        str(path.relative_to(out)): _alike(path.read_text(encoding="utf-8"), folder)
+        # The comments of a 0.8.0 DAG name a place of an extension; nothing else differs.
+        str(path.relative_to(out)): _as_0_7_7(_alike(path.read_text(encoding="utf-8"), folder))
         for path in sorted(out.rglob("*"))
         if path.is_file()
     }
