@@ -364,13 +364,19 @@ class _Lines:
         # Where each extension goes is found before anything is cut.
         for owner, moves in owners.items():
             self._put_extensions(owner, moves, parts, carried)
-        for part in parts.values():
+        for move, part in parts.items():
             self.cut.update(range(part.first, part.end))
+            # A value may move and leave another one: ``kind: other`` of a data profile.
+            stays = value_at(self.new, move.source) if part.key is not None else _NOTHING
+            line = ""
+            if stays is not _NOTHING:
+                line = _dumped({move.source[-1]: stays}, flow=False).rstrip("\n")
             if part.after_dash:
-                dash = part.column - 2
-                self.put.setdefault(part.first, []).append(
-                    ((1, 0), [" " * dash + "-" + self.newline])
-                )
+                line = f"{' ' * (part.column - 2)}- {line}".rstrip()
+            elif line:
+                line = " " * part.column + line
+            if line:
+                self.put.setdefault(part.first, []).append(((1, 0), [line + self.newline]))
         return self._assembled()
 
     def _assembled(self) -> str:

@@ -7,7 +7,9 @@
   children of a relationship, identifier formats and shared attributes); packages, streams,
   mappings, changes of a sink and managed Flink jobs; Spark settings; Kafka topics, schema
   registries and Protobuf numbers; alerts, Airflow pools and task runners and the upkeep of
-  Iceberg tables; and compute classes. An object that the move leaves empty goes with it.
+  Iceberg tables; compute classes; the rules for releases, the audience and clearance of a
+  consumer and the masks that distort; placeholders; data profiles; and outside producers:
+  every part of 0.7.7 that is a tool's. An object that the move leaves empty goes with it.
   `requiredExtensions` gets the extensions without which another tool would build something
   else, and no others. Nothing is written unless the new
   files compose to the same contract, for every environment, and pass the checks of the new
@@ -26,5 +28,6 @@
   upgraded with the contract, and only when that is right for it by itself too; with another
   `id` it is left alone, and so are the overlays under its name.
 
-  A contract with a part that no extension holds yet stays on 0.7.7: the command names each
-  such part and writes nothing.
+  No environment loses a mask or a clearance by the move: where an overlay could not say the
+  same afterwards, the command names the place and writes nothing. It does the same for a part
+  that cannot move as it stands, such as the life cycles of two entities with one name.

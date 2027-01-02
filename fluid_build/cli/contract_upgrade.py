@@ -20,8 +20,9 @@ overlay ``<contract>.<env>.yaml`` that is a whole contract with the ``id`` of th
 checked a second time, as the contract it is. With another ``id`` it is another contract, as
 one under a bare name, and neither it nor an overlay under its name is touched.
 
-A part that no extension holds yet keeps the contract on 0.7.7. That version passes over the
-``environments`` block, and the new one applies it: what changes by that is said.
+A part that no extension can take as it stands, such as the life cycle of two entities with one
+name, keeps the contract on 0.7.7. That version passes over the ``environments`` block, and the
+new one applies it: what changes by that is said.
 """
 
 from __future__ import annotations
@@ -243,7 +244,8 @@ def _in_environments(document: Any, version: str, moves: List[Move]) -> Iterator
 
 
 def _check_can_move(documents: Mapping[Optional[str], Any], version: str) -> None:
-    """Refuse a contract with an extension of Forge already, or with a part none holds yet."""
+    """Refuse a contract with an extension of Forge already, or with a part none can take as it
+    stands."""
     from fluid_build._tool_parts import tool_parts
 
     there: Dict[str, None] = {}
@@ -257,6 +259,8 @@ def _check_can_move(documents: Mapping[Optional[str], Any], version: str) -> Non
             stays.update(_in_environments(document, version, moves))
             moving = [move.source for move in moves]
             for path, name in tool_parts({**document, "fluidVersion": version}):
+                if path == ("orchestration", "airflow", "taskRunner"):
+                    name = ext.TASK_RUNNER_OF_A_BUILD
                 if not any(path[: len(source)] == source for source in moving):
                     stays.setdefault(pointer(path), f"{name}{where}")
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -275,9 +279,8 @@ def _check_can_move(documents: Mapping[Optional[str], Any], version: str) -> Non
     if stays:
         lines = "".join(f"\n   {spelled(at)}: {spelled(why)}" for at, why in sorted(stays.items()))
         raise UpgradeRefused(
-            f"these parts have no place in an extension that this data-product-forge reads:"
-            f"{lines}\nSuch a contract stays on fluidVersion {FROM} until Forge reads that "
-            "extension"
+            f"no extension of Forge can take these parts as they stand:{lines}\n"
+            f"The contract stays on fluidVersion {FROM} until they are changed"
         )
 
 

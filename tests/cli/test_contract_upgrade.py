@@ -18,7 +18,7 @@ import yaml
 from fluid_build import _forge_extensions as ext
 from fluid_build._schema_versions import BUNDLED_VERSIONS
 from fluid_build.cli import main
-from fluid_build.cli.contract_upgrade import plan_upgrade
+from fluid_build.cli.contract_upgrade import UpgradeRefused, plan_upgrade
 from fluid_build.loader import compose_contract
 from tests.build_runners.spark.test_local import batch_contract
 from tests.build_runners.test_sink_changes import _contract as sink_contract
@@ -247,20 +247,24 @@ def test_a_version_it_cannot_move_from_is_refused(
     assert _tree(folder) == before
 
 
-def test_a_part_without_an_extension_is_named_and_nothing_is_written(
+def test_a_part_that_no_extension_can_take_is_named_and_nothing_is_written(
     folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    text = CONTRACT.replace("kind: DataProduct\n", "kind: DataProduct\nprivacy: {}\n").replace(
-        "          description: the card\n",
-        "          description: the card\n          placeholders: []\n",
-    )
+    """A task runner of the contract, which no version reads, and the life cycles of two
+    entities with one name."""
+    runner = "orchestration: {engine: airflow, airflow: {taskRunner: {kind: bash}}}\n"
+    twice = "{name: loan, type: natural, lifecycle: {activation: loan_id}}"
+    text = CONTRACT.replace("kind: DataProduct\n", f"kind: DataProduct\n{runner}")
+    text += f"    semantics:\n      entities: [{twice}, {twice}]\n"
     _put(folder, "c.fluid.yaml", text)
     before = _tree(folder)
 
     assert _run("c.fluid.yaml", "--write") == 1
 
     err = capsys.readouterr().err
-    assert "/privacy" in err and "/exposes/0/contract/schema/1/placeholders" in err
+    assert "/orchestration/airflow/taskRunner: a task runner is not read at the contract" in err
+    assert "/exposes/0/semantics/entities/0/lifecycle" in err
+    assert "/exposes/0/semantics/entities/1/lifecycle" in err
     assert "stays on fluidVersion 0.7.7" in err
     assert _tree(folder) == before
 
@@ -1652,7 +1656,15 @@ class TestAWholeContractWithAnotherIdUnderAnOverlaysName:
 
 import random  # noqa: E402 - used by the generator below only
 
-from tests.cli._upgrade_corpus import Written, comments, written_contract  # noqa: E402
+from tests.cli._upgrade_corpus import (  # noqa: E402
+    DISTORTING,
+    Written,
+    comments,
+    consumer,
+    mask,
+    protect,
+    written_contract,
+)
 
 SEEDS = range(300)
 
@@ -1689,8 +1701,9 @@ def _leaves(node: Any, path: str = "") -> Dict[str, Any]:
 
 def _kept_lines_are_there(old: str, new: str, movable: "set[int]") -> None:
     """Each line of ``old`` that belongs to nothing that moves is in ``new``, in order."""
-    rest = iter(new.splitlines())
-    for number, line in enumerate(old.splitlines()):
+    # The byte order mark belongs to the file, whichever line comes first.
+    rest = iter(new.removeprefix("\ufeff").splitlines())
+    for number, line in enumerate(old.removeprefix("\ufeff").splitlines()):
         if number not in movable:
             assert any(line == other for other in rest), f"line {number + 1}: {line!r}"
 
@@ -1770,6 +1783,335 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
         assert not change.lost
         _kept_lines_are_there(made.text, new_text, made.movable)
     assert plan_upgrade(path) is None, "a second run changes nothing"
+
+
+# ── what protects data ────────────────────────────────────────────────────────
+
+
+def _protection(contract: Dict[str, Any]) -> Dict[str, Any]:
+    """Who may read what of a composed contract, in either version: each mask in its order, each
+    consumer, the owner's rules and each data profile. Read here anew, without the package."""
+
+    def held(node: Dict[str, Any], topic: str) -> Dict[str, Any]:
+        return (node.get("extensions") or {}).get(f"io.github.agenticstiger.forge.{topic}", {})
+
+    outputs = {}
+    for expose in contract["exposes"]:
+        ours, profile = held(expose, "privacy"), held(expose, "profiles")
+        core = (expose.get("policy") or {}).get("privacy") or {}
+        masks = list(core.get("masking", []))
+        extra = ours.get("masking", [])
+        total = len(masks) + len(extra)
+        at = ours.get("maskingPositions", range(len(masks), total))
+        placed = dict(zip(at, extra, strict=True))
+        rest = iter(masks)
+        outputs[expose["exposeId"]] = {
+            "masks": [placed[i] if i in placed else next(rest) for i in range(total)],
+            "key": ours.get("contributorKey", core.get("contributorKey")),
+            "sums": ours.get("sensitiveSums", core.get("sensitiveSums")),
+            "kind": profile.get("kind", expose["kind"]),
+            "profile": profile.get("profile", expose.get("profile")),
+        }
+    consumers = {
+        each["name"]: [
+            held(each, "privacy").get(label, each.get(label)) for label in ("audience", "clearance")
+        ]
+        for each in contract.get("consumers", [])
+    }
+    rules = held(contract, "privacy").get("privacy", contract.get("privacy"))
+    return {"outputs": outputs, "consumers": consumers, "rules": rules}
+
+
+PROTECTED = """\
+fluidVersion: 0.7.7
+kind: DataProduct
+id: library.loans
+name: Library loans
+metadata: {owner: {team: library}}
+consumers:
+  - name: city
+    type: dashboard
+    # never more than this
+    clearance: public
+    audience: external
+  - name: desk
+    type: application
+exposes:
+  - exposeId: loans
+    kind: table
+    binding: {platform: local, format: csv, location: {path: out/loans.csv}}
+    contract:
+      schema:
+        - {name: loan_id, type: integer}
+        - {name: card, type: string}
+        - {name: day, type: date}
+        - {name: shelf, type: string}
+    policy:
+      privacy:
+        masking:
+          - column: day   # the day tells who it was
+            strategy: shift
+            params: {maxDays: 90}
+          - column: card
+            strategy: hash
+          - column: loan_id
+            strategy: scale
+  - exposeId: loans_profile
+    version: 1.0.0
+    # only numbers
+    kind: data_profile  # never a row
+    binding: {platform: local, format: json, location: {path: out/profile}}
+    profile:
+      source: loans
+      window: {mode: snapshot}
+      columns: [{name: shelf, domain: category}]
+      families: [histogram]
+      disclosure: {minCellSize: 10, differencing: accepted}
+"""
+
+
+class TestWhatProtectsData:
+    """Masks, clearances, rules for releases and data profiles: an upgrade moves each of them, or
+    it writes nothing."""
+
+    def test_each_moves_and_the_rest_of_the_text_stays(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", PROTECTED)
+        before = _protection(compose_contract(path).document)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        text = path.read_text(encoding="utf-8")
+        new = compose_contract(path).document
+        assert _protection(new) == before
+        assert _listed(path) == [ext.PRIVACY, ext.PROFILES]
+        held = new["exposes"][0]["extensions"][ext.PRIVACY]
+        assert held["maskingPositions"] == [0, 2]
+        for comment in ("# never more than this", "# the day tells who", "# only numbers"):
+            assert comment in text
+        assert "    version: 1.0.0\n    kind: other\n    binding: {platform" in text
+        assert "kind: data_profile  # never a row\n" in text
+        assert main(["validate", "c.fluid.yaml"]) == 0
+
+    def test_a_profile_whose_kind_follows_the_dash(self, folder: Path) -> None:
+        text = PROTECTED.replace("  - exposeId: loans_profile\n", "").replace(
+            "    version: 1.0.0\n    # only numbers\n    kind: data_profile  # never a row\n",
+            "  - kind: data_profile  # never a row\n"
+            "    exposeId: loans_profile\n    version: 1.0.0\n",
+        )
+        path = _put(folder, "c.fluid.yaml", text)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert "  - kind: other\n    exposeId: loans_profile\n" in path.read_text("utf-8")
+
+    def test_an_overlay_that_changes_a_clearance_and_a_mask(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", PROTECTED)
+        _put(
+            folder,
+            "overlays/prod.yaml",
+            "consumers:\n"
+            "  - {name: city, clearance: internal}\n"
+            "exposes:\n"
+            "  - exposeId: loans\n"
+            "    policy: {privacy: {masking: [{strategy: shift, params: {maxDays: 400}}]}}\n",
+        )
+        before = {env: _protection(compose_contract(path, env).document) for env in (None, "prod")}
+        assert before["prod"]["consumers"]["city"] == ["external", "internal"]
+        assert before["prod"]["outputs"]["loans"]["masks"][0]["params"] == {"maxDays": 400}
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        for env, wanted in before.items():
+            assert _protection(compose_contract(path, env).document) == wanted
+
+    @pytest.mark.parametrize(
+        "masking",
+        [
+            "[{}, {}, {params: {family: one}}]",
+            "[{column: day, strategy: hash, params: {maxDays: null}}]",
+            "[{}, {strategy: shift}]",
+            "[{}, {}, {}, {column: loan_id, strategy: shift}]",
+        ],
+        ids=["no-strategy", "another-strategy", "a-core-mask-distorts", "one-more"],
+    )
+    def test_an_overlay_that_would_lose_a_mask_is_refused_or_says_the_same(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], masking: str
+    ) -> None:
+        path = _put(folder, "c.fluid.yaml", PROTECTED)
+        overlay = f"exposes: [{{exposeId: loans, policy: {{privacy: {{masking: {masking}}}}}}}]\n"
+        _put(folder, "overlays/prod.yaml", overlay)
+        files = _tree(folder)
+        before = {env: _protection(compose_contract(path, env).document) for env in (None, "prod")}
+
+        if _run("c.fluid.yaml", "--write") != 0:
+            assert _tree(folder) == files
+            assert "prod" in capsys.readouterr().err
+            return
+        for env, wanted in before.items():
+            assert _protection(compose_contract(path, env).document) == wanted
+
+    def test_a_ref_file_that_holds_an_output_takes_its_masks(self, folder: Path) -> None:
+        head, output = PROTECTED.split("  - exposeId: loans\n")
+        output, profile = output.split("  - exposeId: loans_profile\n")
+        lines = ["exposeId: loans", *(line[4:] for line in output.splitlines())]
+        part = _put(folder, "parts/loans.yaml", "\n".join(lines) + "\n")
+        root = head + "  - $ref: ./parts/loans.yaml\n  - exposeId: loans_profile\n" + profile
+        path = _put(folder, "c.fluid.yaml", root)
+        before = _protection(compose_contract(path).document)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _protection(compose_contract(path).document) == before
+        assert f"{ext.PRIVACY}:" in part.read_text(encoding="utf-8")
+        assert "- $ref: ./parts/loans.yaml" in path.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("member", ["policy", "consumers"])
+    def test_a_ref_file_with_the_masks_or_the_consumers_alone(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], member: str
+    ) -> None:
+        document = yaml.safe_load(PROTECTED)
+        owner = document["exposes"][0] if member == "policy" else document
+        _put(folder, "part.yaml", yaml.safe_dump(owner[member], sort_keys=False))
+        owner[member] = {"$ref": "./part.yaml"}
+        path = _put(folder, "c.fluid.yaml", yaml.safe_dump(document, sort_keys=False))
+        files, before = _tree(folder), _protection(compose_contract(path).document)
+
+        code = _run("c.fluid.yaml", "--write")
+
+        if member == "policy":  # the extension belongs to the output, in the other file
+            assert code == 1 and _tree(folder) == files
+            assert "part.yaml" in capsys.readouterr().err
+        else:
+            assert code == 0 and _protection(compose_contract(path).document) == before
+
+    def test_a_whole_contract_as_an_overlay_keeps_its_own(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", PROTECTED)
+        stricter = PROTECTED.replace("clearance: public", "clearance: internal").replace(
+            "{maxDays: 90}", "{maxDays: 365}"
+        )
+        overlay = _put(folder, "c.fluid.prod.yaml", stricter)
+        before = [
+            _protection(compose_contract(*each).document)
+            for each in ((path,), (path, "prod"), (overlay,))
+        ]
+        assert before[0] != before[1] == before[2]
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        after = [
+            _protection(compose_contract(*each).document)
+            for each in ((path,), (path, "prod"), (overlay,))
+        ]
+        assert after == before
+        assert _listed(overlay) == [ext.PRIVACY, ext.PROFILES]
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "consumers: [{name: city, clearance: restricted}]",
+            "privacy: {minimumCell: 10}",
+            "exposes: [{exposeId: loans, policy: {privacy: {masking: []}}}]",
+            "exposes: [{exposeId: loans_profile, kind: table}]",
+        ],
+        ids=["clearance", "rules", "masks", "kind"],
+    )
+    def test_the_block_of_the_contract_changes_no_protection(
+        self, folder: Path, entry: str
+    ) -> None:
+        _put(folder, "c.fluid.yaml", f"{PROTECTED}environments:\n  prod:\n    {entry}\n")
+        files = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+        assert _tree(folder) == files
+
+    @pytest.mark.parametrize(
+        "old, new",
+        [
+            ("kind: data_profile  # never a row", "kind: table"),
+            ("    profile:\n      source: loans\n", "    docs:\n      source: loans\n"),
+        ],
+        ids=["a-table-with-a-profile", "a-profile-without-its-rules"],
+    )
+    def test_half_a_profile_is_refused(self, folder: Path, old: str, new: str) -> None:
+        assert old in PROTECTED
+        _put(folder, "c.fluid.yaml", PROTECTED.replace(old, new))
+        files = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+        assert _tree(folder) == files
+
+    @pytest.mark.parametrize("seed", range(150))
+    def test_no_environment_loses_a_mask_or_a_clearance(self, tmp_path: Path, seed: int) -> None:
+        """Made-up overlays change masks by their place in the list, with and without the words
+        that say what a mask is, and consumers by name. Either every environment reads as
+        before, or nothing is written."""
+        rng = random.Random(f"protect {seed}")
+        made = yaml.safe_load(PROTECTED)
+        del made["exposes"][1]
+        protect(rng, made)
+        path = _put(tmp_path, "c.fluid.yaml", yaml.safe_dump(made, sort_keys=False))
+        for env in ("prod", "eu"):
+            _put(tmp_path, f"overlays/{env}.yaml", yaml.safe_dump(_change(rng, made)))
+        envs = (None, "prod", "eu")
+        before = {env: _protection(compose_contract(path, env).document) for env in envs}
+        files = _tree(tmp_path)
+
+        try:
+            upgrade = plan_upgrade(path)
+        except UpgradeRefused:
+            assert _tree(tmp_path) == files
+            return
+        assert upgrade is not None
+        upgrade.write()
+        for env, wanted in before.items():
+            assert _protection(compose_contract(path, env).document) == wanted, env
+
+    def test_the_made_up_overlays_are_written_and_refused(self, tmp_path: Path) -> None:
+        """Both happen, so that the test above judges something."""
+        counts = {"written": 0, "refused": 0, "distorting": 0}
+        for seed in range(60):
+            rng = random.Random(f"protect {seed}")
+            made = yaml.safe_load(PROTECTED)
+            del made["exposes"][1]
+            protect(rng, made)
+            folder = tmp_path / str(seed)
+            path = _put(folder, "c.fluid.yaml", yaml.safe_dump(made, sort_keys=False))
+            for env in ("prod", "eu"):
+                change = _change(rng, made)
+                masks = change["exposes"][0]["policy"]["privacy"]["masking"]
+                counts["distorting"] += any(m.get("strategy") in DISTORTING for m in masks)
+                _put(folder, f"overlays/{env}.yaml", yaml.safe_dump(change))
+            try:
+                plan_upgrade(path)
+                counts["written"] += 1
+            except UpgradeRefused:
+                counts["refused"] += 1
+        assert min(counts.values()) > 5, counts
+
+
+def _change(rng: random.Random, made: Dict[str, Any]) -> Dict[str, Any]:
+    """An overlay of ``made``: some masks by their place, and some consumers."""
+    privacy = (made["exposes"][0].get("policy") or {}).get("privacy") or {}
+    there = privacy.get("masking", [])
+    masks: list = []
+    for old in there[: rng.randint(1, 3)]:
+        change: Dict[str, Any] = {}
+        if rng.random() < 0.7:
+            change["strategy"] = old["strategy"]
+        if old["strategy"] == "shift" and rng.random() < 0.6:
+            change["params"] = {"maxDays": rng.randint(60, 400)}
+        if rng.random() < 0.15:
+            change = mask(rng, old["column"])
+        masks.append(change)
+    if len(masks) == len(there) and rng.random() < 0.3:
+        masks.append(mask(rng, "day"))
+    out: Dict[str, Any] = {
+        "exposes": [{"exposeId": "loans", "policy": {"privacy": {"masking": masks}}}]
+    }
+    if rng.random() < 0.6:
+        names = [each["name"] for each in made["consumers"]]
+        out["consumers"] = [{**consumer(rng, 0), "name": name} for name in names[:1]]
+    return out
 
 
 # ── what the moved contract has to list ───────────────────────────────────────

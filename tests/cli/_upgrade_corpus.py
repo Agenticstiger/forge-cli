@@ -24,9 +24,23 @@ import yaml
 _MOVES = {"invariants", "identifierFormat", "sharedAttribute", "lifecycle", "minChildren"}
 _MOVES |= {"package", "stream", "mapping", "spark", "protobuf", "topic", "registry"}
 _MOVES |= {"alerts", "poolPerOutputTable", "taskRunner", "maintenance", "computeClass"}
+_MOVES |= {"audience", "clearance", "contributorKey", "sensitiveSums", "perturbation"}
+_MOVES |= {"placeholders", "profile", "producer"}
 #: Members that go, or turn into ``{}``, when all they hold has moved.
 _HOLDERS = {"dq", "rules", "contract", "properties", "parameters", "iceberg"}
 _HOLDERS |= {"execution", "runtime", "resources", "orchestration", "airflow"}
+_HOLDERS |= {"policy", "privacy", "masking"}
+#: The masks that stand in an extension, in a list with those of the core.
+DISTORTING = ("scale", "shift", "permute")
+
+
+def _moves_out(listed: str, entry: Any) -> bool:
+    """Whether ``entry`` of the list ``listed`` stands in a list of an extension afterwards."""
+    if not isinstance(entry, dict):
+        return False
+    if listed == "masking":
+        return entry.get("strategy") in DISTORTING
+    return listed == "rules" and entry.get("type") == "condition"
 
 
 @dataclass(frozen=True)
@@ -88,7 +102,9 @@ class _Writer:
         if self.rng.random() < 0.3:
             self.rng.shuffle(keys)
         for number, key in enumerate(keys):
-            inside = moves or key in _MOVES
+            # The contract's own ``privacy`` is a part; that of an output's policy holds some.
+            whole = (key == "privacy" and not col) or value[key] == "data_profile"
+            inside = moves or key in _MOVES or whole
             start = dash if dash and not number else " " * col
             if not (dash and not number):
                 if self.rng.random() < 0.05:
@@ -133,9 +149,7 @@ class _Writer:
 
     def sequence(self, key: str, values: List[Any], col: int, moves: bool) -> None:
         for value in values:
-            inside = moves or (
-                key == "rules" and isinstance(value, dict) and value.get("type") == "condition"
-            )
+            inside = moves or _moves_out(key, value)
             self.above(col, inside)
             dash = " " * col + "- "
             if not isinstance(value, dict):
@@ -278,6 +292,72 @@ def _other_parts(rng: random.Random, contract: Dict[str, Any]) -> None:
         contract["exposes"].append(_topic(rng))
 
 
+def mask(rng: random.Random, column: str) -> Dict[str, Any]:
+    """A mask of ``column``: of the core, or one that distorts, with its settings or without."""
+    strategy = rng.choice(["hash", "mask", "tokenize", *DISTORTING, *DISTORTING])
+    made: Dict[str, Any] = {"column": column, "strategy": strategy}
+    if strategy == "shift" and rng.random() < 0.5:
+        made["params"] = {"family": f"f_{column}", "maxDays": rng.randint(60, 400)}
+    elif strategy == "mask" and rng.random() < 0.5:
+        made["params"] = {"keepLast": rng.randint(0, 4)}
+    return made
+
+
+def protect(rng: random.Random, contract: Dict[str, Any]) -> None:
+    """Masks, consumers, rules for releases, placeholders, a data profile and an outside
+    producer, in some of the contracts."""
+    for expose in contract["exposes"]:
+        if rng.random() < 0.5:
+            columns = [column["name"] for column in expose["contract"]["schema"]]
+            rng.shuffle(columns)
+            privacy: Dict[str, Any] = {
+                "masking": [mask(rng, name) for name in columns[: rng.randint(1, 4)]]
+            }
+            if rng.random() < 0.3:
+                privacy["contributorKey"] = ["loan_id"]
+            if rng.random() < 0.3:
+                privacy["sensitiveSums"] = "suppress"
+            expose["policy"] = {"privacy": privacy}
+            if rng.random() < 0.3:
+                expose["policy"]["classification"] = "Confidential"
+        for column in expose["contract"]["schema"]:
+            if column["type"] == "string" and rng.random() < 0.3:
+                column["placeholders"] = {"values": ["TBD"], "mustBeLessThan": 9}
+        if expose["kind"] == "stream" and rng.random() < 0.5:
+            expose["producer"] = {"kind": "external", "system": "the desk"}
+    if rng.random() < 0.3:
+        contract["privacy"] = {"formalDpRequired": False, "minimumCell": rng.randint(10, 90)}
+    if rng.random() < 0.5:
+        contract["consumers"] = [consumer(rng, number) for number in range(rng.randint(1, 3))]
+    if rng.random() < 0.3:
+        contract["exposes"].append(_profile())
+
+
+def consumer(rng: random.Random, number: int) -> Dict[str, Any]:
+    made: Dict[str, Any] = {"name": f"reader_{number}", "type": "application"}
+    if rng.random() < 0.7:
+        made["audience"] = rng.choice(["internal", "external"])
+    if rng.random() < 0.7:
+        made["clearance"] = rng.choice(["public", "internal", "confidential", "restricted"])
+    return made
+
+
+def _profile() -> Dict[str, Any]:
+    return {
+        "exposeId": "out_profile",
+        "kind": "data_profile",
+        "version": "1.0.0",
+        "binding": {"platform": "local", "format": "json", "location": {"path": "out/profile"}},
+        "profile": {
+            "source": "out_0",
+            "window": {"mode": "snapshot"},
+            "columns": [{"name": "loan_id", "domain": "range", "edges": ["0", "9"]}],
+            "families": ["histogram"],
+            "disclosure": {"minCellSize": 10, "differencing": "accepted"},
+        },
+    }
+
+
 def _environment(rng: random.Random, outputs: List[str]) -> Dict[str, Any]:
     """An entry of the ``environments`` block: the owner, and where some outputs are."""
     entry: Dict[str, Any] = {}
@@ -314,6 +394,7 @@ def written_contract(rng: random.Random) -> Written:
             name: _environment(rng, outputs) for name in ("prod", "dev", "1")[: rng.randint(1, 3)]
         }
     _other_parts(rng, contract)  # after the block, which changes none of what it adds
+    protect(rng, contract)
     writer = _Writer(rng)
     if rng.random() < 0.3:
         writer.line(writer.note(), False)
