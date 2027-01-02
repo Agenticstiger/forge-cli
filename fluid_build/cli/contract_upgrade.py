@@ -837,6 +837,16 @@ def _check_format(contract: Path, target: Path) -> None:
         )
 
 
+def _check_names(document: Any, version: str) -> None:
+    """Refuse a name in the ``environments`` block that YAML read as true or false: ``--env``
+    would not find it once ``version`` applies the block."""
+    from fluid_build.loader import _unquoted_names
+
+    said = _unquoted_names(document, version)
+    if said:
+        raise UpgradeRefused(" ".join(said.values()).rstrip("."))
+
+
 def _names_of(contract: Path, base: Any, version: str) -> List[str]:
     """Every environment of the contract at ``contract``, which composes to ``base``."""
     return list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
@@ -956,6 +966,7 @@ def _check_as_its_own(
     try:
         base = compose_contract(other)
         _check_version(base.document.get("fluidVersion"), version)
+        _check_names(base.document, version)
         now = _to_move(other, base, version, _names_of(other, base, version))
         files = {
             file.path: file
@@ -997,7 +1008,9 @@ def plan_upgrade(
     target = Path(os.path.abspath(out)) if out else contract
     version = target_version()
     base = compose_contract(contract)
-    if not _check_version(base.document.get("fluidVersion"), version):
+    newest = not _check_version(base.document.get("fluidVersion"), version)
+    _check_names(base.document, version)
+    if newest:
         left_older = _check_newest(contract, base, version)
         if older is not None:
             older.extend(left_older)

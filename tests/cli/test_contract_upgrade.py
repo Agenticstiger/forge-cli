@@ -1344,6 +1344,29 @@ class TestAWholeContractNamedAsAnOverlay:
         assert _tree(folder) == before
 
 
+class TestANameThatYamlReadsAsTrueOrFalse:
+    @pytest.mark.parametrize("base", [CONTRACT, EXPECTED], ids=["to-upgrade", "on-the-newest"])
+    @pytest.mark.parametrize("argv", [[], ["--write"]], ids=["shown", "write"])
+    def test_it_is_refused_with_what_to_do(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], base: str, argv: "list[str]"
+    ) -> None:
+        _put(folder, "c.fluid.yaml", base + "environments:\n  no: {tags: [north]}\n")
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", *argv) == 1
+
+        out, err = capsys.readouterr()
+        assert "YAML reads a name in the block 'environments' as false" in err
+        assert "quotes" in err and out == "" and _tree(folder) == before
+
+    def test_a_quoted_one_is_a_name(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT + 'environments:\n  "no": {tags: [north]}\n')
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert compose_contract(path, "no").document["tags"] == ["north"]
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only
