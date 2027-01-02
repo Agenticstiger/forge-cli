@@ -47,7 +47,7 @@ from .._acquisition_common import gate_baseline
 from .._masking import masked_column_types
 from .._schema_evolution import _same_type_family, diff_columns, resolve
 from .._source_format import shown_address, stream_address, stream_format
-from ._late_csv import TIMES, holds_more_than, with_types
+from ._late_csv import TIMES, holds_more_than, sizes_of, with_types
 
 LOG = logging.getLogger(__name__)
 
@@ -158,17 +158,31 @@ def without_a_record(
     expose: Optional[Mapping[str, Any]],
     map_type: MapType,
 ) -> Optional[str]:
-    """The declared columns without a row, where ``select_sql``, the read of a JSON source, finds no
-    record: DuckDB then has a column ``json``, which is none of the table. ``None`` where it finds
-    one, or where the contract declares no column."""
+    """:func:`without_a_row`, where ``select_sql``, the read of a JSON source, finds no record:
+    DuckDB then has a column ``json``, which is none of the table. ``None`` where it finds one."""
     if "json" not in [str(row[0]) for row in describe(con, ctx, select_sql)]:
         return None
+    if con.execute(f"SELECT 1 FROM ({select_sql}) LIMIT 1").fetchall():  # nosec B608
+        return None
+    return without_a_row(expose, map_type)
+
+
+def without_a_row(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Optional[str]:
+    """The declared columns without a row, ``None`` where the contract declares none."""
     ducks = declared_ducks(expose, map_type)
     columns = [name for name, _said in _columns(expose) if name.lower() in ducks]
-    if not columns or con.execute(f"SELECT 1 FROM ({select_sql}) LIMIT 1").fetchall():  # nosec B608
+    if not columns:
         return None
     listed = (f"CAST(NULL AS {ducks[name.lower()]}) AS {quoted(name)}" for name in columns)
-    return f"SELECT {', '.join(listed)} WHERE false"  # nosec B608
+    return f"SELECT {', '.join(listed)}{_NO_ROW}"  # nosec B608
+
+
+_NO_ROW = " WHERE false"
+
+
+def has_no_row(select_sql: str) -> bool:
+    """Whether ``select_sql`` is one of :func:`without_a_row`."""
+    return select_sql.endswith(_NO_ROW)
 
 
 def is_one_column(con: Any, ctx: Any, select_sql: str) -> bool:
@@ -553,6 +567,9 @@ def folder_keys(con: Any, ctx: Any, stream: str, reader: str) -> Dict[str, str]:
             files = [
                 str(r[0]) for r in con.execute("SELECT file FROM glob(?)", [address]).fetchall()
             ]
+            if reader == "csv" and len({frozenset(_keys_of(file)) for file in files}) > 1:
+                # A file without a byte is not read.
+                files = [file for file, size in sizes_of(con, files).items() if size]
         except Exception:  # noqa: BLE001 - the read itself reports it
             return {}
     found = {frozenset(_keys_of(file)) for file in files}

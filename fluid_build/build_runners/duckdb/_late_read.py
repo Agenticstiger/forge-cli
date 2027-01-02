@@ -22,12 +22,11 @@ from fluid_build.providers._duckdb_compat import (
     reads_every_record,
 )
 
-from . import _declared_types
+from . import _declared_types, _late_csv
 from ._declared_types import DeclaredValueError, MapType, describe
 from ._late_csv import csv_as_written, types_of, with_types
 from ._late_values import (
     JSON_ENDS,
-    NO_COLUMN,
     Around,
     Found,
     Late,
@@ -120,6 +119,19 @@ def twice(look: Callable[[], _T]) -> _T:
         return look()
 
 
+def files_with_a_byte(stream: Stream, select_sql: str) -> Optional[str]:
+    """:func:`._late_csv.files_with_a_byte`, which a run asks once."""
+    kept = stream.kept("csv_files_with_a_byte")
+    key = (stream.ctx.run_id, select_sql)
+    if key not in kept:
+        try:
+            kept[key] = _late_csv.files_with_a_byte(stream.con, select_sql)
+        except Exception:  # noqa: BLE001 - the read itself says why
+            return select_sql
+    found: Optional[str] = kept[key]
+    return found
+
+
 def first_read(stream: Stream, select_sql: str) -> str:
     """``select_sql``, the read of a CSV or JSON file, with what its first rows do not say: the
     quotes of a CSV file and the numbers of its columns, and the fields of every JSON record where
@@ -182,10 +194,7 @@ def _csv_as_written(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Why
         return select_sql, late.left
     sql = with_types(select_sql, late.taken)
     if names_several_files(con, select_sql):
-        try:
-            stream.describe(sql)
-        except Exception:  # noqa: BLE001 - its text can hold a value
-            return select_sql, {**late.left, **dict.fromkeys(late.taken, NO_COLUMN)}
+        stream.describe(sql)  # raises where a file does not have a column that gets a type
     # What a DESCRIBE of it would say: it is not asked, as that fetches a URL once more.
     _declared_types.described_as(ctx, sql, stream.describe(select_sql), late.taken)
     return sql, late.left

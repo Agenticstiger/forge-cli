@@ -157,10 +157,6 @@ A_TWIN = Why(
     "check",
     "write this key in one way in the source",
 )
-NO_COLUMN = Why(
-    "DuckDB takes no type for it, as one of the files does not have it, such as an empty one",
-    "take that file away",
-)
 APART = Why(
     "DuckDB reads a later file otherwise than the first one, such as its dates or its quotes",
     "name dateformat, timestampformat, quote or delim in source.reader.options",

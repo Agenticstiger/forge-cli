@@ -789,26 +789,6 @@ def test_files_in_which_nothing_comes_late(
     assert count == (3 if "column" in case else 2)
 
 
-@pytest.mark.parametrize("version", VERSIONS)
-def test_a_late_number_beside_an_empty_file(
-    work: Path, caplog: pytest.LogCaptureFixture, version: str
-) -> None:
-    """DuckDB takes no type for a column that one of the files does not have."""
-    _csv("in/a.csv", "id,v", "5", f"{MANY},3.7")
-    put("in/b.csv", "")
-    document = _document(version, "csv")
-    del document["exposes"][0]["contract"]["schema"]
-    code = _ran(document, work)
-    if not DUCKDB_2:  # it asks fewer files for the column
-        assert code == 0 and _held()[1][-1][1] == 3.7
-    elif version == PREVIEW:
-        assert code == 1 and "column 'v' (DuckDB takes no type for it" in _said(work)
-        (work / "in/b.csv").unlink()
-        assert _ran(document, work) == 0 and _held()[1][-1][1] == 3.7
-    else:
-        assert code == 0 and "column 'v' (DuckDB takes no type for it" in _told(caplog)[0]
-
-
 @pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 reads such a column as text")
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("late", ["3.7", "007"])

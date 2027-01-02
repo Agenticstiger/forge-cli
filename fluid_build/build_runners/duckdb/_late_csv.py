@@ -356,8 +356,9 @@ def with_option(select_sql: str, option: str) -> str:
     return f"{call}, {option}{options})"
 
 
+_TEXT = "'(?:[^']|'')*'"
 #: The options of a read, after the file or the list of files.
-_OPTIONS = re.compile(r".*?read_\w+\((?:\[.*?\]|'(?:[^']|'')*')(.*)\)\Z", re.DOTALL)
+_OPTIONS = re.compile(rf".*?read_\w+\((?:\[(?:{_TEXT}(?:, )?)*\]|{_TEXT})(.*)\)\Z", re.DOTALL)
 
 
 def _call_and_options(select_sql: str) -> Tuple[str, str]:
@@ -421,6 +422,33 @@ def by_name(con: Any, select_sql: str) -> List[str]:
 def as_a_file(name: str) -> str:
     """``name``, as DuckDB lists it, in its SQL, where ``a[1].csv`` is a pattern for ``a1.csv``."""
     return _quoted(glob.escape(name))
+
+
+def files_with_a_byte(con: Any, select_sql: str) -> Optional[str]:
+    """``select_sql``, the read of CSV files, without those that do not have a byte, or ``None``
+    where none has one. Such a file has no column, and DuckDB, which asks the first ten files for a
+    column that it is given the type of, ends at it. It is a file without rows."""
+    call, options = _call_and_options(select_sql)
+    read, files = call.split("(", 1)
+    if re.match(r"'https?:", files, re.IGNORECASE):
+        return select_sql
+    first = con.execute(f"SELECT file FROM glob({files}) LIMIT 10").fetchall()  # nosec B608
+    if not first or all(sizes_of(con, [str(row[0]) for row in first]).values()):
+        return select_sql
+    every = con.execute(f"SELECT file FROM glob({files})").fetchall()  # nosec B608
+    sizes = sizes_of(con, [str(row[0]) for row in every])
+    kept = [as_a_file(file) for file, size in sizes.items() if size]
+    if not kept:
+        return None
+    return f"{read}({kept[0] if len(kept) == 1 else '[' + ', '.join(kept) + ']'}{options})"
+
+
+def sizes_of(con: Any, files: Sequence[str]) -> Dict[str, int]:
+    """``{file: its bytes}``, in the order of ``files``. The content is not read."""
+    listed = ", ".join(map(as_a_file, files))
+    rows = con.execute(f"SELECT filename, size FROM read_blob([{listed}])").fetchall()  # nosec B608
+    found = {str(row[0]): int(row[1]) for row in rows}
+    return {file: found.get(file, 1) for file in files}
 
 
 def _of_the_first_file(con: Any, files: str, options: str) -> Dict[str, str]:

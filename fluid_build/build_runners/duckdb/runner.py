@@ -2097,13 +2097,9 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
     with the declared types where they apply (:mod:`._declared_types`)."""
     select_sql = _source_select(con, ctx, stream)
     reader = _declared_types.reader_of(ctx, stream)
-    if reader is None:
-        return select_sql  # a source with its own types: the contract is not asked
+    if reader is None or _declared_types.has_no_row(select_sql):
+        return select_sql  # a source with its own types, or none: the contract is not asked
     expose = _build_expose(ctx)
-    if reader == "json":
-        empty = _declared_types.without_a_record(con, ctx, select_sql, expose, _json_column_type)
-        if empty is not None:
-            return empty
     read_sql = _declared_types.select_as_declared(
         con,
         ctx,
@@ -2205,7 +2201,18 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
         reader = _declared_types.reader_of(ctx, stream)
         if reader not in ("csv", "json"):
             return select_sql
-        return _late_read.first_read(_stream(con, ctx, stream, reader), select_sql)
+        of_files = _stream(con, ctx, stream, reader)
+        if reader == "csv":
+            with_a_byte = _late_read.files_with_a_byte(of_files, select_sql)
+            if with_a_byte is None:
+                empty = _declared_types.without_a_row(of_files.expose, _json_column_type)
+                return empty or select_sql
+            return _late_read.first_read(of_files, with_a_byte)
+        select_sql = _late_read.first_read(of_files, select_sql)
+        empty = _declared_types.without_a_record(
+            con, ctx, select_sql, of_files.expose, _json_column_type
+        )
+        return empty or select_sql
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)
