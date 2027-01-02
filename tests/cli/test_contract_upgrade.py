@@ -1395,6 +1395,59 @@ class TestAFileThatWasLeftAndThatEnvReads:
         assert "cards.yaml" in err and "does not work" not in err
 
 
+class TestTheWayOutForASharedFile:
+    @pytest.mark.parametrize(
+        "loans, cards",
+        [("loans.fluid.yaml", "cards.fluid.yaml"), ("loans.yaml", "cards.yaml")],
+        ids=["fluid-names", "bare-names"],
+    )
+    def test_for_an_overlay_of_the_folder_it_works(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], loans: str, cards: str
+    ) -> None:
+        _put(folder, loans, CONTRACT)
+        _put(folder, cards, CARDS)
+        shared = _put(folder, "overlays/prod.yaml", STRICTER)
+        copies = [f"{Path(name).stem}.prod.yaml" for name in (loans, cards)]
+
+        assert _run(loans, "--write") == 1
+
+        err = capsys.readouterr().err
+        assert "under <contract>.prod.yaml" in err and " and ".join(copies) in err
+        assert "remove overlays/prod.yaml" in err
+        for copy in copies:
+            _put(folder, copy, STRICTER)
+        shared.unlink()
+        for name in (loans, cards):
+            assert _run(name, "--write") == 0
+        for name in (loans, cards):
+            held = _invariants(folder / name, "prod")
+            assert held == [{"id": "ends_after_start", "check": "loan_id > 10"}]
+
+    def test_for_a_file_behind_a_ref_it_works(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _loans_and_cards(folder)
+
+        assert _run("loans.fluid.yaml", "--write") == 1
+
+        assert "a copy of its own of shared/columns.yaml" in capsys.readouterr().err
+        _put(folder, "loans_columns.yaml", SCHEMA_REF)
+        _put(folder, "loans.fluid.yaml", _with_ref("schema", "./loans_columns.yaml"))
+        assert _run("loans.fluid.yaml", "--write") == 0
+        assert _run("cards.fluid.yaml", "--write") == 0
+
+    def test_the_overlay_of_another_contract_is_no_environment(self, folder: Path) -> None:
+        _put(folder, "loans.fluid.yaml", CONTRACT)
+        cards = _put(folder, "cards.fluid.yaml", CARDS)
+        _put(folder, "loans.fluid.prod.yaml", STRICTER)
+        theirs = _put(folder, "cards.fluid.prod.yaml", STRICTER)
+
+        assert _run("loans.fluid.yaml", "--write") == 0
+
+        assert cards.read_text(encoding="utf-8") == CARDS
+        assert theirs.read_text(encoding="utf-8") == STRICTER
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only

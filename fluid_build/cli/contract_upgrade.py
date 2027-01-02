@@ -397,13 +397,37 @@ def _is_overlay(path: Path, stamp: Tuple[int, int, int]) -> Optional[bool]:
     return True if keys and keys <= _members() | {"$ref"} else None
 
 
-def _kind(path: Path) -> Optional[bool]:
-    """:func:`_is_overlay` of the file as it is now."""
+def _stamp(path: Path) -> Tuple[int, int, int]:
+    """What changes when the file at ``path`` does, for what is kept of it."""
     try:
         found = path.stat()
     except OSError:
-        return None
-    return _is_overlay(path, (found.st_ino, found.st_mtime_ns, found.st_size))
+        return 0, 0, 0
+    return found.st_ino, found.st_mtime_ns, found.st_size
+
+
+def _kind(path: Path) -> Optional[bool]:
+    """:func:`_is_overlay` of the file as it is now."""
+    return _is_overlay(path, _stamp(path))
+
+
+@functools.lru_cache(maxsize=4096)
+def _id_at(path: Path, stamp: Tuple[int, int, int]) -> str:
+    try:
+        return str(_read(path, ()).document.get("id"))
+    except Exception:  # noqa: BLE001 - what cannot be read names none
+        return ""
+
+
+def _of_others(contract: Path, beside: List[Path]) -> Tuple[str, ...]:
+    """How the names begin under which another contract beside ``contract``, a whole one with
+    another ``id``, has its overlays."""
+    own = _id_at(contract, _stamp(contract))
+    return tuple(
+        f"{file.stem}."
+        for file in beside
+        if _kind(file) is False and _id_at(file, _stamp(file)) != own
+    )
 
 
 def _beside_it(contract: Path) -> List[Path]:
@@ -423,16 +447,23 @@ def _environments(contract: Path) -> List[str]:
     """Every environment that ``--env`` would find an overlay for beside ``contract``: each
     ``overlays/<env>.yaml``, each ``<contract>.<env>.yaml``, with a dot in ``<env>`` too, and
     each file ``<env>.yaml`` that can be one (:func:`_is_overlay`), such as not ``cards.yaml``,
-    a whole contract, beside ``loans.yaml``. A name of a preview, ``pr-12``, reads no overlay."""
+    a whole contract, beside ``loans.yaml``, and not ``cards.prod.yaml``, the overlay of a
+    contract ``cards.yaml`` there. A name of a preview, ``pr-12``, reads no overlay."""
     from fluid_build.loader import _is_env_component, available_overlay_envs
     from fluid_build.preview_env import is_reserved_env
 
     found = dict.fromkeys(available_overlay_envs(contract))
     prefix = f"{contract.stem}."
-    for file in _beside_it(contract):
+    beside = _beside_it(contract)
+    theirs: Optional[Tuple[str, ...]] = None
+    for file in beside:
         if file.stem.startswith(prefix):
             found.setdefault(file.stem[len(prefix) :])
         elif _kind(file):
+            if "." in file.stem:
+                theirs = _of_others(contract, beside) if theirs is None else theirs
+                if file.stem.startswith(theirs):
+                    continue
             found.setdefault(file.stem)
     return [name for name in found if _is_env_component(name) and not is_reserved_env(name)]
 
@@ -604,14 +635,21 @@ def _read_by(other: Path) -> Iterator[Path]:
         yield from _named_in(starts)
 
 
-def _check_not_shared(contract: Path, written: List[Path], own: List[Path]) -> List[str]:
+def _check_not_shared(
+    contract: Path, written: List[Path], overlays: Mapping[str, Path]
+) -> List[str]:
     """Refuse when a file of ``written``, none of them the contract itself, is read by another
-    contract below its folder; ``own`` are the overlays under the names of this contract. What
+    contract below its folder; ``overlays`` are those of the contract, by environment. What
     could not be looked at is returned."""
     others, more = _contracts_below(contract.parent)
+    prefix = f"{contract.stem}."
+    folder = contract.parent / "overlays"
+    # An overlay under a name of this contract is its own.
+    own = [p for p in overlays.values() if p.parent == folder or p.stem.startswith(prefix)]
     ours = {_identity(path) for path in (contract, *own)}
     targets = {_identity(path): path for path in written}
     shared: List[str] = []
+    taken: Dict[Path, List[Path]] = {}
     for other in others:
         identity = _identity(other)
         if identity in ours:
@@ -623,14 +661,34 @@ def _check_not_shared(contract: Path, written: List[Path], own: List[Path]) -> L
             name = _one(os.path.relpath(path, contract.parent))
             if found != identity:
                 shared.append(f"{name} is read by {_one(os.path.relpath(other, contract.parent))}")
+                taken.setdefault(path, []).append(other)
             elif _kind(other) is False:
                 shared.append(f"{name} is a whole contract of its own")
+                taken.setdefault(path, [])
     if shared:
         listed = "".join(f"\n   {line}" for line in shared)
+        # The environment of each file that is read by its name and not by a ``$ref``.
+        named = {p: env for env, p in overlays.items() if p.parent == folder or p.stem == env}
+        advice = []
+        for path, readers in taken.items():
+            env = named.get(path)
+            if env is None:
+                continue
+            name = _one(os.path.relpath(path, contract.parent))
+            copies = [f"{c.stem}.{env}{path.suffix}" for c in (contract, *readers[:1])]
+            advice.append(
+                f"Give each contract its own copy of {name} under <contract>.{_one(env)}"
+                f"{path.suffix}, such as {_one(' and '.join(copies))}, and remove {name}"
+            )
+        rest = [_one(os.path.relpath(p, contract.parent)) for p in taken if p not in named]
+        if rest:
+            advice.append(
+                f"Give {_one(contract.name)} a copy of its own of {', '.join(rest)} first, then "
+                "upgrade it"
+            )
         raise UpgradeRefused(
             f"these files have to change and belong to another contract too:{listed}\nThat "
-            f"contract would stop working. Give {_one(contract.name)} a copy of its own of each "
-            "first, then upgrade it"
+            "contract would stop working. " + ". ".join(advice)
         )
     if not more:
         return []
@@ -1092,13 +1150,7 @@ def plan_upgrade(
     notes: List[str] = []
     beside = [path for path in changes if path != contract]
     if beside:  # with --out there is none: it writes one file
-        prefix = f"{contract.stem}."
-        own = [
-            path
-            for path in now.overlays.values()
-            if path.parent == contract.parent / "overlays" or path.stem.startswith(prefix)
-        ]
-        notes = _check_not_shared(contract, beside, own)
+        notes = _check_not_shared(contract, beside, now.overlays)
     ordered = sorted(changes.values(), key=lambda change: change.source != contract)
     in_force = {
         env: [pointer(p) for p in differences(old[env], document) if p[0] not in _OF_A_VERSION]
