@@ -22,6 +22,10 @@
       fluid contract upgrade contract.fluid.yaml --write    # change the files
       fluid contract upgrade contract.fluid.yaml --out new.fluid.yaml
 
+  Forge's own files beside the contract (`fluid.workspace.yaml`, `fluid.compute.yaml`,
+  `fluid.config.yaml`) are never an environment, and a file `<env>.yaml` with which the
+  contract is not valid today is left alone and named.
+
   An environment that does not compose stops the upgrade, and so does a `$ref` file or an
   overlay that would be written and that another contract below the folder reads too. A whole
   contract beside it under a bare name (`cards.yaml` beside `loans.yaml`) is left alone and

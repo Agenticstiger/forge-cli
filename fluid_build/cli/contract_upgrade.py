@@ -159,6 +159,8 @@ class Upgrade:
     notes: List[str]
     #: Each credential of the contract as it is written: masked in what is printed.
     secrets: Tuple[str, ...] = field(repr=False)
+    #: A line for each file with a bare name that is no environment of the contract.
+    no_environments: List[str]
 
     def write(self) -> List[Tuple[Path, BaseException]]:
         """Write every file, or none: see :func:`_replace_all`."""
@@ -572,8 +574,19 @@ def _of_others(contract: Path, beside: List[Path]) -> Callable[[Path], bool]:
     return theirs
 
 
+def _of_forge(path: Path) -> bool:
+    """Whether ``path`` is a file that Forge reads for itself, which is no environment and no
+    contract: the workspace file, the compute policy, or the project's configuration (the names
+    of ``config_manager``), as ``.yaml`` or ``.yml``."""
+    from fluid_build.compute_policy import POLICY_FILENAME
+    from fluid_build.util.workspace_root import WORKSPACE_CONFIG_FILENAME
+
+    names = (WORKSPACE_CONFIG_FILENAME, POLICY_FILENAME, "fluid.config.yaml", ".fluidrc.yaml")
+    return path.suffix.lower() in (".yaml", ".yml") and path.stem in {Path(n).stem for n in names}
+
+
 def _beside_it(contract: Path) -> List[Path]:
-    """Each other YAML or JSON file in the folder of ``contract``."""
+    """Each other YAML or JSON file in the folder of ``contract``, but Forge's own."""
     from fluid_build.loader import _OVERLAY_SUFFIXES
 
     if not contract.parent.is_dir():
@@ -581,7 +594,10 @@ def _beside_it(contract: Path) -> List[Path]:
     return [
         file
         for file in sorted(contract.parent.iterdir())
-        if file != contract and file.suffix.lower() in _OVERLAY_SUFFIXES and file.is_file()
+        if file != contract
+        and file.suffix.lower() in _OVERLAY_SUFFIXES
+        and file.is_file()
+        and not _of_forge(file)
     ]
 
 
@@ -609,8 +625,7 @@ def _environments(contract: Path) -> List[str]:
         for name in names
         if not (
             (overlay := _overlay_of(contract, name))
-            and overlay.parent == contract.parent
-            and theirs(overlay)
+            and (_of_forge(overlay) or (overlay.parent == contract.parent and theirs(overlay)))
         )
     ]
 
@@ -755,7 +770,7 @@ def _contracts_below(folder: Path) -> Tuple[List[Path], bool]:
             if looked == _MOST_FILES:
                 return found, True
             looked += 1
-            if path.is_symlink():
+            if path.is_symlink() or _of_forge(path):
                 continue
             if name.lower().endswith(_CONTRACT_NAMES) or _is_whole(path):
                 found.append(path)
@@ -1127,6 +1142,53 @@ def _names_of(contract: Path, base: Any, version: str) -> List[str]:
     return list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
 
 
+def _why_not_today(contract: Path, base: Any, env: str) -> str:
+    """Why the contract at ``contract``, which composes to ``base``, is not valid today with
+    ``--env env``; ``""`` when nothing says so that it does not say without it."""
+    from fluid_build.loader import compose_contract
+    from fluid_build.schema_manager import FluidSchemaManager
+
+    try:
+        document = compose_contract(contract, env).document
+    except Exception as exc:  # noqa: BLE001 - that is the reason
+        return " ".join(str(exc).split())
+    manager = FluidSchemaManager()
+    of_the_base = set(_schema_errors(manager, base.document))
+    errors = [e for e in _schema_errors(manager, document) if e not in of_the_base]
+    return _hidden(errors[0], _secrets([document], [])) if errors else ""
+
+
+def _today(
+    contract: Path, base: Any, version: str, names: List[str]
+) -> Tuple[List[str], List[str]]:
+    """``(names, said)``: those of ``names`` that are environments of the contract, and one line
+    for each file with a bare name, ``<env>.yaml``, that is none, since the contract is not
+    valid with it today. A file in ``overlays/`` or under the name of the contract, and a name
+    of the ``environments`` block, is an environment by that."""
+    from fluid_build.loader import _OVERLAY_SUFFIXES
+
+    declared = set(_declared(base.document, version))
+    kept: List[str] = []
+    said: List[str] = []
+    for name in names:
+        overlay = _overlay_of(contract, name)
+        bare = overlay and overlay.parent == contract.parent and overlay.stem == name
+        named = name in declared or any(
+            (contract.parent / f"{contract.stem}.{name}{suffix}").is_file()
+            for suffix in _OVERLAY_SUFFIXES
+        )
+        why = _why_not_today(contract, base, name) if bare and not named else ""
+        if overlay and why:
+            said.append(
+                f"Left alone: {_one(overlay.name)} is read by --env {_one(name)}, and the "
+                f"contract is not valid with it today ({_one(why)[:200]}), so it is taken for "
+                "no environment. If you meant it as one, repair it"
+            )
+        else:
+            kept.append(name)
+    return kept, said
+
+
 def _older(path: Path, version: str) -> bool:
     """Whether the file at ``path`` names a fluidVersion that comes before ``version``."""
     try:
@@ -1148,14 +1210,14 @@ def _is_whole_overlay(contract: Path, path: Path) -> bool:
     )
 
 
-def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Path]]:
+def _check_newest(contract: Path, base: Any, version: str) -> List[str]:
     """Refuse a contract on ``version`` already, which composes to ``base``, that does not pass
     what a contract that was upgraded passes. A whole contract of an older version under a name
-    of an overlay is no error of this one, nor is an overlay under its name: each such contract
-    is returned, with its environment."""
+    of an overlay is no error of this one, nor is an overlay under its name: what is to be said
+    about each such contract, and about each file that is no environment, is returned."""
     from fluid_build.schema_manager import FluidSchemaManager
 
-    found = _names_of(contract, base, version)
+    found, said = _today(contract, base, version, _names_of(contract, base, version))
     older = []
     for name in found:
         overlay = _overlay_of(contract, name)
@@ -1196,7 +1258,13 @@ def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Pa
             f"of that version:{listed}\nRun fluid validate on it, with --env for an environment "
             "named above, and repair what it says"
         )
-    return older
+    for env, path in older:
+        said.append(
+            f"Left alone: {_one(path.name)} is a whole contract on an older version. --env "
+            f"{_one(env)} of {_one(contract.name)} reads it too, and does not work as it is. "
+            "It is upgraded by a call of its own."
+        )
+    return said
 
 
 def _to_move(contract: Path, base: Any, version: str, names: List[str]) -> _Now:
@@ -1280,7 +1348,8 @@ def _check_as_its_own(
         base = compose_contract(other)
         _check_version(base.document.get("fluidVersion"), version)
         _check_names(base.document, version)
-        now = _to_move(other, base, version, _names_of(other, base, version))
+        names, _said = _today(other, base, version, _names_of(other, base, version))
+        now = _to_move(other, base, version, names)
         files = {
             file.path: file
             for start in dict.fromkeys((other, *now.overlays.values()))
@@ -1305,11 +1374,11 @@ def _check_as_its_own(
 
 
 def plan_upgrade(
-    contract: Path, out: Optional[Path] = None, older: Optional[List[Tuple[str, Path]]] = None
+    contract: Path, out: Optional[Path] = None, said_of_newest: Optional[List[str]] = None
 ) -> Optional[Upgrade]:
     """What the upgrade of the contract at ``contract`` writes, with ``out`` the file to write
     in its place; ``None`` when it is at the newest version already. Nothing is written. Then
-    ``older`` gets what :func:`_check_newest` left alone.
+    ``said_of_newest`` gets what :func:`_check_newest` says.
 
     Raises:
         UpgradeRefused: the contract cannot be upgraded, or is at the newest version already
@@ -1324,9 +1393,9 @@ def plan_upgrade(
     newest = not _check_version(base.document.get("fluidVersion"), version)
     _check_names(base.document, version)
     if newest:
-        left_older = _check_newest(contract, base, version)
-        if older is not None:
-            older.extend(left_older)
+        lines = _check_newest(contract, base, version)
+        if said_of_newest is not None:
+            said_of_newest.extend(lines)
         return None
     if out and os.path.lexists(target):
         raise UpgradeRefused(
@@ -1340,6 +1409,7 @@ def plan_upgrade(
     found = _names_of(contract, base, version)
     if out:
         found = list(dict.fromkeys([*found, *_environments(target)]))
+    found, no_environments = _today(contract, base, version, found)
     now = _to_move(contract, base, version, found)
     old = now.documents
     files: Dict[Path, _File] = {}
@@ -1415,7 +1485,17 @@ def plan_upgrade(
         [data.decode("utf-8") for c in changes.values() for data in (c.old, c.new) if data],
     )
     return Upgrade(
-        contract, target, version, ordered, moves, expected, in_force, left, notes, secrets_of
+        contract,
+        target,
+        version,
+        ordered,
+        moves,
+        expected,
+        in_force,
+        left,
+        notes,
+        secrets_of,
+        no_environments,
     )
 
 
@@ -1557,6 +1637,8 @@ def _shown_file(upgrade: Upgrade, path: Path) -> str:
 
 
 def _say_left(upgrade: Upgrade) -> None:
+    for line in upgrade.no_environments:
+        _say(line)
     if not upgrade.left:
         return
     said = "Left alone, as each is a whole contract of its own, upgraded by a call of its own:"
@@ -1635,8 +1717,8 @@ def run(args: Any, logger: logging.Logger) -> int:
             check_folder(args.out)
             validate_cli_path(args.out, mode="write", must_exist=False, file_type="output")
             out = Path(os.path.abspath(args.out))
-        older: List[Tuple[str, Path]] = []
-        upgrade = plan_upgrade(contract, out, older)
+        said_of_newest: List[str] = []
+        upgrade = plan_upgrade(contract, out, said_of_newest)
     except UpgradeRefused as refused:
         _say(f"Not upgraded: {refused}. Nothing was written.")
         return 1
@@ -1647,12 +1729,8 @@ def run(args: Any, logger: logging.Logger) -> int:
     if upgrade is None:
         name = _one(args.contract)
         _say(f"{name} is already on fluidVersion {target_version()}; nothing to change.")
-        for env, path in older:
-            _say(
-                f"Left alone: {_one(path.name)} is a whole contract on an older version. --env "
-                f"{_one(env)} of {_one(contract.name)} reads it too, and does not work as it is. "
-                "It is upgraded by a call of its own."
-            )
+        for line in said_of_newest:
+            _say(line)
         return 0
     if not args.write and out is None:
         diff = _diff(upgrade)

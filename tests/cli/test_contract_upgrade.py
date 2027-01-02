@@ -1949,6 +1949,81 @@ class TestAnEmptyObjectInsideAPartThatMoves:
         assert held["icebergMaintenance"] == upkeep
 
 
+#: What stands beside contracts in repositories, and is none of their environments.
+BESIDE = {
+    "docker-compose.yaml": "version: '3.9'\nservices:\n  db: {image: postgres:16}\n",
+    "dbt_project.yml": "name: shop\nversion: '1.0'\nprofile: shop\nmodel-paths: [models]\n",
+    "schema.yml": "version: 2\nmodels:\n  - {name: loans, columns: [{name: loan_id}]}\n",
+    "package.json": '{"name": "web", "version": "1.0.0", "scripts": {}}\n',
+    "values.yaml": "replicaCount: 1\nimage: {tag: '1.2'}\n",
+    "mkdocs.yml": "site_name: Loans\nnav:\n  - index.md\n",
+    "ci.yml": "name: CI\non: [push]\njobs:\n  test: {runs-on: ubuntu-latest}\n",
+    "empty.yaml": "",
+}
+
+
+class TestFilesThatStandBesideContracts:
+    @pytest.mark.parametrize("suffix", [".yaml", ".yml"])
+    def test_forges_own_files_are_no_environment(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], suffix: str
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        own = {
+            f"fluid.workspace{suffix}": "version: 1\n",
+            f"fluid.compute{suffix}": "fluidComputePolicy: 1\nversion: 1\n",
+            f"fluid.config{suffix}": "version: 1\n",
+            f".fluidrc{suffix}": "version: 1\n",
+            f"overlays/fluid.workspace{suffix}": "version: 1\n",
+        }
+        for name, text in own.items():
+            _put(folder, name, text)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        _untouched(folder, before, *own)
+        assert not [name for name in own if name in err]
+
+    @pytest.mark.parametrize("base", [CONTRACT, EXPECTED], ids=["to-upgrade", "on-the-newest"])
+    def test_a_bare_file_that_gives_no_valid_contract_is_left_alone_and_named(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], base: str
+    ) -> None:
+        _put(folder, "c.fluid.yaml", base)
+        _put(folder, "notes.yml", "version: 2\n")
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        _untouched(folder, before, "notes.yml")
+        (said,) = [line for line in err.splitlines() if "notes.yml" in line]
+        assert "--env notes" in said and "is not of type 'string'" in said
+
+    def test_the_usual_files_do_not_stop_the_upgrade(self, folder: Path) -> None:
+        path = _put(folder, "c.fluid.yaml", CONTRACT)
+        for name, text in BESIDE.items():
+            _put(folder, name, text)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        _untouched(folder, before, *BESIDE)
+        assert path.read_text(encoding="utf-8") == EXPECTED
+
+    @pytest.mark.parametrize("name", ["overlays/notes.yaml", "c.fluid.notes.yaml"])
+    def test_one_by_its_place_or_name_stays_an_environment(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], name: str
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, name, "version: 2\n")
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+
+        assert "env notes" in capsys.readouterr().err and _tree(folder) == before
+
+
 # ── what protects data ────────────────────────────────────────────────────────
 
 
