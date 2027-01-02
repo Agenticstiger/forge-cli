@@ -510,6 +510,18 @@ def _overlay_of(contract: Path, env: str) -> Optional[Path]:
     return next((p for p in _overlay_candidates(contract, env) if p.is_file()), None)
 
 
+def _stray(contract: Path, env: Optional[str], overlay: Optional[Path]) -> str:
+    """What to add to a refusal about ``env`` when its overlay may be none: a file that is read
+    as one by its name and holds something else."""
+    if env is None or overlay is None or _kind(overlay) is not None:
+        return ""
+    name = _one(os.path.relpath(overlay, contract.parent))
+    return (
+        f"\n{name} is read as the overlay of env {_one(env)}. If it is none, move it away, or "
+        "give it a name that no --env reads"
+    )
+
+
 @dataclass
 class _Now:
     """What the contract composes to before anything changes."""
@@ -547,6 +559,7 @@ def _composed_now(contract: Path, base: Any, names: List[str], block: bool = Fal
             where = os.path.relpath(overlay, contract.parent) if overlay else "its block"
             reason = spelled(" ".join(str(why).split()))
             lines += f"\n   env {_one(name)} ({_one(where)}): {reason}"
+            lines += _stray(contract, name, overlay)
         raise UpgradeRefused(
             "the contract does not compose for every environment, so what those say cannot be "
             f"checked:{lines}\n"
@@ -1006,6 +1019,7 @@ def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Pa
             wrong += [f"{where}{_hidden(error, masked)}" for error in errors]
     if wrong:
         listed = "".join(f"\n   {line}" for line in wrong[:20])
+        listed += "".join(_stray(contract, env, path) for env, path in now.overlays.items())
         raise UpgradeRefused(
             f"the contract is on fluidVersion {version} already, and does not pass the checks "
             f"of that version:{listed}\nRun fluid validate on it, with --env for an environment "
@@ -1023,7 +1037,8 @@ def _to_move(contract: Path, base: Any, version: str, names: List[str]) -> _Now:
             try:
                 _check_version(document.get("fluidVersion"), version)
             except UpgradeRefused as refused:
-                raise UpgradeRefused(f"for env {env}, {refused}") from refused
+                stray = _stray(contract, env, now.overlays.get(env))
+                raise UpgradeRefused(f"for env {env}, {refused}{stray}") from refused
     _check_can_move(now.documents, version)
     return now
 
@@ -1059,9 +1074,10 @@ def _compared(
             where = f" for env {env}" if env else ""
             masked = _secrets([document, *now.documents.values()], [])
             listed = "".join(f"\n   {_hidden(error, masked)}" for error in errors[:20])
+            stray = _stray(contract, env, now.overlays.get(env or ""))
             raise UpgradeRefused(
                 f"the new contract{where} does not pass the checks of fluidVersion "
-                f"{version}:{listed}"
+                f"{version}:{listed}{stray}"
             )
     return said, expected
 
@@ -1248,6 +1264,7 @@ def _check_says_the_same(
     raise UpgradeRefused(
         f"{where}the new contract would not say the same as the old one: first difference at "
         f"{pointer(difference) or '/'}, written in {file}. Move that part by hand"
+        + _stray(contract, env, overlay)
     )
 
 

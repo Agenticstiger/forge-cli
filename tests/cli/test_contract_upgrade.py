@@ -1522,6 +1522,31 @@ class TestASecretInARefusalOrAComment:
         assert "# password:" in out and "Zq7wvNk3" not in out + err
 
 
+class TestAFileThatIsAnOverlayByItsNameAlone:
+    @pytest.mark.parametrize(
+        "name, text",
+        [
+            ("c.fluid.sarif.json", '{"runs": []}'),
+            ("c.fluid.plan.json", '{"actions": [], "fluidVersion": "0.7.7"}'),
+            ("overlays/list.yaml", "- one\n"),
+        ],
+        ids=["a-report", "a-plan", "a-list"],
+    )
+    @pytest.mark.parametrize("base", [CONTRACT, EXPECTED], ids=["to-upgrade", "on-the-newest"])
+    def test_the_refusal_names_the_file(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], base: str, name: str, text: str
+    ) -> None:
+        _put(folder, "c.fluid.yaml", base)
+        _put(folder, name, text)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+
+        err = capsys.readouterr().err
+        assert f"{name} is read as the overlay of env" in err and "move it away" in err
+        assert _tree(folder) == before
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only
