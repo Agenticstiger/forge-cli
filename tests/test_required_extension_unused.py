@@ -242,7 +242,6 @@ def test_the_catalog_has_no_page_of_it(work: Path) -> None:
 
 def _entries() -> Dict[str, Callable[[Dict[str, Any]], Any]]:
     from fluid_build.api import expand_extensions
-    from fluid_build.api.catalog_publication import CatalogPublicationPayload
     from fluid_build.data_profile import lint_contract
     from fluid_build.data_rules._compile import compile_rules
     from fluid_build.policy.schema_engine import SchemaBasedPolicyEngine
@@ -260,7 +259,6 @@ def _entries() -> Dict[str, Callable[[Dict[str, Any]], Any]]:
         "rules": compile_rules,
         "profiles": lint_contract,
         "policy": SchemaBasedPolicyEngine,
-        "catalog": CatalogPublicationPayload.from_contract,
         "port": port,
     }
 

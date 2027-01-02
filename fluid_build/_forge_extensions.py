@@ -1101,6 +1101,28 @@ def for_engines(contract: Any) -> Any:
             has (:func:`unused`); or an extension is nearly named as one of Forge that protects
             (:func:`misnamed`), or an ``extensions`` is no object.
     """
+    read = _without_the_list_judged(contract)
+    for _name, path, said in () if _marked(contract) else unused(read):
+        raise ExtensionNotRead(path, said)
+    return _judged(read)
+
+
+@_bounded
+def for_telling(contract: Any) -> Any:
+    """:func:`as_told` of ``contract``, in either form or told before: telling twice gives what
+    telling once gives. What is told keeps its ``requiredExtensions`` and holds none of them, so
+    :func:`for_engines` refuses it for somebody who would act on it, and here the list is not
+    judged: that is done where the contract is loaded.
+
+    Raises:
+        ExtensionNotRead: as :func:`for_engines`, but for the list: the text would say less about
+            what is protected than the contract does.
+    """
+    return as_told(_without_the_list_judged(contract))
+
+
+def _without_the_list_judged(contract: Any) -> Any:
+    """:func:`for_engines`, but for a name of the list that no object has."""
     if _marked(contract):
         # Read and judged before. An engine may hold a part of such a contract, without the
         # build or the output that has an extension of the list.
@@ -1112,9 +1134,7 @@ def for_engines(contract: Any) -> Any:
     read = _put_back(contract)
     for name, path in unlisted(read):
         raise ExtensionNotRead(path, why_required(name))
-    for _name, path, said in unused(read):
-        raise ExtensionNotRead(path, said)
-    return _judged(read)
+    return read
 
 
 @_bounded

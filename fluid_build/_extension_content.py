@@ -46,16 +46,16 @@ def without_extensions(contract: Any) -> Tuple[Any, List[Tuple[str, str]]]:
 
 
 def _told(contract: Any) -> Any:
-    """``contract``, in either form, with what others may learn of Forge's extensions at the old
-    places.
+    """``contract``, in either form or told before, with what others may learn of Forge's
+    extensions at the old places.
 
     Raises:
         ExtensionNotRead: an extension cannot be read, so the text would say less about what is
             protected than the contract does.
     """
-    from fluid_build._forge_extensions import as_told, for_engines
+    from fluid_build._forge_extensions import for_telling
 
-    return as_told(for_engines(contract))
+    return for_telling(contract)
 
 
 @lru_cache(maxsize=64)
