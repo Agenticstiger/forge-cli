@@ -126,15 +126,14 @@ def _warn_deprecated(
         for binding, _location in cp.snowflake_bindings(contract)
     )
     if named:
-        from fluid_build import _written_places
+        from fluid_build._written_places import said
 
         log.warning(
             "%s",
-            _written_places.text(
+            said(
                 "compute: builds[].execution.runtime.resources.warehouse and "
                 "binding.properties.warehouse are deprecated. Name a compute class in "
-                "builds[].execution.runtime.resources.computeClass instead.",
-                contract,
+                "builds[].execution.runtime.resources.computeClass instead."
             ),
         )
 

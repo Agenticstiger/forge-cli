@@ -47,10 +47,6 @@ _BARE = {
     "properties.mapping": ("STREAMS", "mapping"),
     "properties.sink.changes": ("STREAMS", "changes"),
     "sink.changes": ("STREAMS", "changes"),
-}
-#: Those of the operations and Snowflake extensions, which a message may name for a contract
-#: that has none of them: "set alerts.defaults: false".
-_TOOLS = {
     "alerts.routes": ("OPERATIONS", "alerts.routes"),
     "alerts.sla": ("OPERATIONS", "alerts.sla"),
     "alerts.defaults": ("OPERATIONS", "alerts.defaults"),
@@ -60,22 +56,15 @@ _TOOLS = {
     ),
     "execution.orchestration.airflow.taskRunner": ("OPERATIONS", "airflow.taskRunner"),
     "orchestration.airflow.poolPerOutputTable": ("OPERATIONS", "airflow.poolPerOutputTable"),
-    "orchestration.airflow.taskRunner": ("OPERATIONS", "airflow.taskRunner"),
     "iceberg.maintenance": ("OPERATIONS", "icebergMaintenance"),
     "execution.runtime.resources.computeClass": ("SNOWFLAKE", "computeClass"),
     "resources.computeClass": ("SNOWFLAKE", "computeClass"),
 }
-_BARE.update(_TOOLS)
-
-
-def _hints(places: Mapping[str, Tuple[str, str]]) -> "re.Pattern[str]":
-    """Each of ``places`` on its own, or behind the ``builds[].`` of a hint."""
-    names = "|".join(map(re.escape, sorted(places, key=len, reverse=True)))
-    return re.compile(rf"(?<![\w.\]/])((?:builds|exposes)\[\]\.)?({names})(?![\w-])")
-
-
-_HINT = _hints(_BARE)
-_TOOL_HINT = _hints(_TOOLS)
+#: One of them on its own, or behind the ``builds[].`` of a hint.
+_HINT = re.compile(
+    r"(?<![\w.\]/])((?:builds|exposes)\[\]\.)?"
+    rf"({'|'.join(map(re.escape, sorted(_BARE, key=len, reverse=True)))})(?![\w-])"
+)
 
 
 def place(holder: Any, *path: Any) -> str:
@@ -91,15 +80,9 @@ def place(holder: Any, *path: Any) -> str:
 
 def text(message: str, contract: Any) -> str:
     """``message`` with each place of ``contract``, which has the form for the engines, as its
-    author wrote it. For a contract without an extension of Forge, only a 0.8 one is told where
-    an alert, an Airflow setting, an upkeep or a compute class stands, and nothing else is
-    changed."""
-    from fluid_build._forge_extensions import used
-
-    if used(contract):
-        return _text(message, contract)
+    author wrote it. ``message`` itself for a contract before 0.8."""
     if isinstance(contract, Mapping) and from_08_on(contract.get("fluidVersion")):
-        return _TOOL_HINT.sub(_bare, message)
+        return _text(message, contract)
     return message
 
 

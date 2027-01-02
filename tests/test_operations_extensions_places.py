@@ -29,7 +29,7 @@ from fluid_build.forge.core import artifact_fanout
 from fluid_build.iac.contract_record import contract_record_yaml
 from tests.test_stream_extensions_places import write, written
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 LOG = logging.getLogger(__name__)
 PREVIEW = "0.8.0-preview.1"
@@ -271,7 +271,8 @@ def test_a_contract_of_0_8_without_a_part_is_told_the_extension() -> None:
     message = "leave the routes out with alerts.defaults: false, or properties.stream"
 
     assert _written_places.text(message, {"fluidVersion": PREVIEW}) == (
-        f"leave the routes out with {OPS}.alerts.defaults: false, or properties.stream"
+        f"leave the routes out with {OPS}.alerts.defaults: false, or "
+        f"extensions.{ext.STREAMS}.stream"
     )
     assert _written_places.text(message, {"fluidVersion": "0.7.7"}) == message
 

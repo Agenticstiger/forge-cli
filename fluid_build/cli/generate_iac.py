@@ -213,26 +213,17 @@ def run(args, logger: logging.Logger) -> int:
         # A binding the provider cannot emit. Typed + actionable rather than
         # collapsed into the generic generate_iac_failed slug, because the
         # remediation is contract-level, not tooling-level.
-        from fluid_build import _written_places
-
-        said = _written_places.text(str(exc), contract)
         raise CLIError(
             1,
             "unsupported_binding",
-            {"kind": exc.kind, "error": said, "remediation": list(exc.remediation)},
+            {"kind": exc.kind, "error": str(exc), "remediation": list(exc.remediation)},
         )
-    except FluidUserError as exc:
+    except FluidUserError:
         # A typed refusal (a sovereignty or residency veto, say) carries its why, fix and doc;
         # the CLI renders all of them. Collapsed into generate_iac_failed it kept only ``what``.
-        from fluid_build import _written_places
-
-        exc.what = _written_places.text(exc.what, contract)
         raise
     except Exception as e:
-        from fluid_build import _written_places
-
-        said = _written_places.text(str(e), contract)
-        raise CLIError(1, "generate_iac_failed", {"error": said})
+        raise CLIError(1, "generate_iac_failed", {"error": str(e)})
 
     info(logger, "generate_iac_ok", provider=provider, resources=count, out=out_path)
     if count == 0 and not getattr(args, "allow_empty", False):

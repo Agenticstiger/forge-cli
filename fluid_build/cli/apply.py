@@ -567,12 +567,9 @@ def _gate_compute_for_apply(
             log=quiet,
         )
     except (ComputePolicyError, ValueError) as exc:
-        from fluid_build import _written_places
-
-        said = f"{exc} {getattr(exc, 'remediation', '')}".rstrip()
         detail = {
             "kind": getattr(exc, "kind", type(exc).__name__),
-            "error": _written_places.text(said, contract),
+            "error": f"{exc} {getattr(exc, 'remediation', '')}".rstrip(),
             "applied": "nothing was applied",
         }
         raise CLIError(1, "apply_compute_refused", detail) from exc
