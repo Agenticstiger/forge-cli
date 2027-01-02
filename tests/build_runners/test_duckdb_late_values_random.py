@@ -9,6 +9,7 @@ nothing. Each case has a fixed seed. ``FLUID_LATE_VALUES_CASES=2000`` runs more 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -38,7 +39,7 @@ VALUES: Dict[str, Value] = {
     "negative": lambda n: -n,
     "large": lambda n: 2**53 + 1 + 2 * n,
     "fraction": lambda n: n + 0.25,
-    "nought": lambda n: float(n),
+    "nought": float,
     "text": lambda n: f"t{n}",
     "digits": lambda n: f"{n:05d}",
     "day": lambda n: f"2026-{1 + n % 12:02d}-{1 + n % 28:02d}",
@@ -212,10 +213,8 @@ def test_each_value_lands_or_is_named(
             put(f"in/{number}-{at:02}.ndjson", text)
         before = OUT.read_bytes() if OUT.exists() else None
         code: Optional[int] = None
-        try:
+        with contextlib.suppress(SchemaDriftError):  # a run that stops: nothing is written
             code = load(document, tmp_path)
-        except SchemaDriftError:
-            pass
         if code != 0:
             assert (OUT.read_bytes() if OUT.exists() else None) == before, case
             return

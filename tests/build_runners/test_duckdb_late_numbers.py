@@ -97,7 +97,8 @@ def test_a_late_fraction_lands_as_an_early_one(
         numbered(kind, f"in.{kind}", {place: "3.7", other: "0"})
         assert load(product(version, f"in.{kind}"), work) == 0
         duck, rows = held()
-        assert (duck, rows.pop(place), rows.pop(other)) == ("DOUBLE", 3.7, 0.0)
+        fraction, nought = rows.pop(place), rows.pop(other)
+        assert (duck, fraction, nought) == ("DOUBLE", 3.7, 0.0)
         results.append(rows)
         OUT.unlink()
     assert results[0] == results[1]
@@ -213,7 +214,8 @@ def test_a_masked_column_keeps_the_pseudonyms_it_has(
         assert load(document, work) == 0
         masks.append(held()[1])
         OUT.unlink()
-    assert masks[0][7] != "7" and masks[0].pop(LAST) != masks[1].pop(LAST)
+    last = [rows.pop(LAST) for rows in masks]
+    assert masks[0][7] != "7" and last[0] != last[1]
     assert masks[0] == masks[1]
 
 
