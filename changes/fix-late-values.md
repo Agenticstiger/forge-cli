@@ -19,8 +19,10 @@
     date lands as text where it is not written as `2026-01-05`, because each file can write it in
     another way.
   - **New columns in an incremental load.** Before FLUID 0.8 it adds one that the contract declares. Any
-    other is left out as before, and the warning below names it: a later contract can declare another
-    type than the one that it would have.
+    other is left out as before, and the warning below names it, because a later run or a later contract
+    can bring another type for it. The same holds for a column without a value in the first records, and
+    for a field that only a later record adds to an object that the contract does not declare. With
+    DuckDB 1.5 a single file with such a field ended the load. Now it lands without the field.
   - **Quotes.** Where no text of the first 20,480 rows of a CSV file is in quotes, a later one landed
     with its quotes, and a comma in it ended the load.
 - **What a load cannot take is named with its column, and with a way out.** From FLUID 0.8 on the stream
@@ -40,9 +42,17 @@
   There a declared date with a word in it landed as text. In a CSV or JSON file a later text that holds
   more than its declared `date`, `time` or `timestamp` keeps, such as a time of day or an offset, now
   stops the stream too.
-- **A field that has no value yet fixes no type.** Where a Parquet file has a column, or a field of an
-  object, with nulls or empty lists only, an append gives it the type of the new rows. Where it has
-  values of two kinds, each later value lands as JSON. So far a later text could end every further load.
+- **A JSON column takes every later value in an append.** Where a Parquet file has a column, or a field
+  of an object, with nulls, empty lists or values of two kinds only, DuckDB writes it as JSON. A later
+  text then ended every further load. Now it lands as JSON beside the values that are there.
+  - From FLUID 0.8 on such a column stays JSON. One that the contract declares and that has no value yet
+    gets its declared type.
+  - Before 0.8 the column gets the type that it always got, and is written as JSON only where the load
+    ended so far.
+- **A load that lost a late field without a word says so.** With DuckDB 1.5 this was so where the
+  contract declares a column of objects or lists as `string`, and in CSV files where only the declared
+  type can read a column. From FLUID 0.8 on such a load stops, and before that the warning
+  `later_values_not_checked` names the stream.
 - **A JSON column that is declared as `string` or `json` holds every kind of value.** Where the first
   20,480 records had numbers, a later text, an object or `true` stopped the load, whatever the contract
   declared.

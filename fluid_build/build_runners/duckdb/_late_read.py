@@ -52,6 +52,7 @@ from ._late_values import (
     more_in_json,
     named,
     told,
+    without_parts,
 )
 from ._spellings import names_of, other_spellings, told_by, without_keys
 
@@ -60,6 +61,7 @@ LOG = logging.getLogger(__name__)
 _FIRST, _WHOLE, _LEFT = "late_first_reads", "late_whole_reads", "late_values_left"
 _FAILED, _TOLD = "late_looks_failed", "late_values_told"
 _OTHERS, _NAMES = "late_other_spellings", "names_in_the_source"
+_HELD = "late_values_held_back"
 _T = TypeVar("_T")
 
 
@@ -240,17 +242,20 @@ def _json_as_a_whole(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Wh
         stream.con, stream.ctx, stream.name, select_sql, stream.expose
     )
     sql = select_sql
+    left: Dict[str, Why] = {}
+    held: Dict[str, str] = {}
     if not stream.adds:
         sql = json_read(stream.con, select_sql, stream.describe, tells=False)
     if sql == select_sql:
-        sql = more_in_json(stream.con, select_sql, stream.describe, _around(stream))
+        sql, left, held = more_in_json(stream.con, select_sql, stream.describe, _around(stream))
     if sql != select_sql:
         had = types_of(stream.describe(select_sql))
         now = types_of(stream.describe(sql))
         others = stream.others(list(now))
         more = [name for name, said in now.items() if had.get(name) != said]
-        _say_taken(stream, [name for name in more if name not in others])
-    return sql, {}
+        _say_taken(stream, [name for name in more if name not in others and name not in held])
+    stream.kept(_HELD)[stream.of_its_table(sql)] = held
+    return sql, left
 
 
 def _csv_as_written(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Why]]:
@@ -347,6 +352,12 @@ def whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
 
 def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     stream.describe(select_sql)  # raises where the source cannot be read
+    held = stream.kept(_HELD).get(stream.of_its_table(select_sql))
+    if held:
+        rows = stream.describe(read_sql)
+        read_sql, types = without_parts(read_sql, types_of(rows), held)
+        kept = [row for row in rows if str(row[0]) in types]
+        _declared_types.described_as(stream.ctx, read_sql, kept, types)
     failed = stream.kept(_FAILED).get(stream.of_its_table(select_sql))
 
     def look() -> Tuple[Found, str]:

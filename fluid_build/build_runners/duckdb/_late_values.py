@@ -54,6 +54,7 @@ from fluid_build.providers._duckdb_compat import (
 from fluid_build.providers._duckdb_types import (
     NO_VALUE,
     Tree,
+    converted,
     field_name,
     field_of,
     parts_of,
@@ -170,6 +171,12 @@ _UNDECLARED = (
 )
 
 
+_A_PART = (
+    "only later records or files have a part of it, such as a field, and before FLUID 0.8 an "
+    "incremental load adds none to a column that the contract does not declare"
+)
+
+
 def _refuses(said: str, text: str = _REFUSED) -> Why:
     """The gate, or what ``text`` says, refuses a column in the DuckDB type ``said``."""
     word = {"VARCHAR": "string", "TIMESTAMP WITH TIME ZONE": "timestamptz"}.get(said, said.lower())
@@ -221,42 +228,118 @@ def late_in_json(
     return whole, every, late._replace(others=[name for name in others if name not in first])
 
 
-def more_in_json(con: Any, select_sql: str, describe: Describe, around: Around) -> str:
+def more_in_json(
+    con: Any, select_sql: str, describe: Describe, around: Around
+) -> Tuple[str, Dict[str, Why], Dict[str, str]]:
     """The read of every record instead of ``select_sql``, where it only has more: columns that can
     all be taken, and fields of an object. Every other value has the type that it had. DuckDB ends
-    the read of one file at a field that its first records do not have."""
+    the read of one file at a field that its first records do not have.
+
+    With it why a part of a column is held back, and the type without it of each such column,
+    ``""`` for a whole one: :func:`without_parts` takes them out of the read."""
+    as_it_is: Tuple[str, Dict[str, Why], Dict[str, str]] = (select_sql, {}, {})
     first = types_of(describe(select_sql))
     found = types_of_every_record(select_sql, first, describe)
     if found is None or found[1] == first:
-        return select_sql
+        return as_it_is
     whole, every = found
     trees = {name: tree_of(said) for name, said in first.items()}
     if not _only_more(("STRUCT", trees), ("STRUCT", {n: tree_of(t) for n, t in every.items()})):
-        return select_sql
+        return as_it_is
     late = Late({}, {})
     others = around.others(list(every))  # the caller leaves them out
     more = [n for n, said in every.items() if first.get(n) != said and n not in others]
     _without_data(late, (first, every), [], more, around)
-    if late.left or late.taken or _with_a_value(con, whole, more) is None:
-        return select_sql  # DuckDB cannot read one of them to its end
+    valued = _with_a_value(con, whole, more)
+    if late.left or late.taken or valued is None:
+        return as_it_is  # DuckDB cannot read one of them to its end
+    held: Dict[str, str] = {}
+    why: Dict[str, Why] = {}
     for name in more:
-        new = name not in first
-        _decide(con, late, lambda _name, _said: whole, name, every[name], False, around, new)
+        new, said = name not in first, every[name]
+        kept = _held_back(around, name, tree_of(first.get(name, NO_VALUE)), tree_of(said))
+        if kept != tree_of(said):
+            held[name] = "" if new and kept == NO_VALUE else text_of(kept)
+            if name in valued:
+                why[name] = _not_declared(around, name, said, kept)
+        if kept != NO_VALUE:
+            _decide(con, late, lambda _name, _said: whole, name, said, False, around, new)
     # An append gives a number the type of a column of text or doubles, as it does to any other, and
     # an object the fields that only the table has.
     as_read = all(
         kept in ("VARCHAR", "DOUBLE") or _only_more(tree_of(every[name]), tree_of(kept))
         for name, kept in late.taken.items()
     )
-    undeclared = all(why.text == _UNDECLARED for why in late.left.values())
-    if late.left and (not undeclared or _reads_to_its_end(con, select_sql, list(first))):
-        return select_sql
-    return whole if as_read else select_sql
+    if late.left or not as_read:
+        return as_it_is
+    if held and (
+        any(around.refused(name, every[name]) for name in held)
+        or _reads_to_its_end(con, select_sql, list(first))
+    ):
+        return as_it_is  # :func:`late_in_json` tells what is held back
+    return whole, why, held
+
+
+def _not_declared(around: Around, name: str, said: str, kept: Tree) -> Why:
+    """Why an earlier contract does not take all of the column ``name``, of the type ``said``, but
+    ``kept``."""
+    if kept != NO_VALUE and name.lower() in around.watched:
+        return WATCHED
+    if around.table and around.table.columns is not None:
+        if name.lower() not in around.table.columns:
+            return NOT_DECLARED
+    return _refuses(said, _UNDECLARED if kept == NO_VALUE else _A_PART)
+
+
+def _held_back(around: Around, name: str, first: Tree, every: Tree) -> Tree:
+    """``every``, the type of the column ``name`` over all records or files, without what only later
+    ones have, where nothing can be added to the table: what neither the ``first`` ones have, with a
+    value, nor the table. Another type of a later run can then not end at it."""
+    if not around.closed or name.lower() in around.says:
+        return every
+    types = (around.table and around.table.types) or {}
+    return _without_later_parts(every, first, tree_of(types.get(name.lower(), NO_VALUE)))
+
+
+def _without_later_parts(every: Tree, first: Tree, there: Tree) -> Tree:
+    if first == NO_VALUE:
+        if there == NO_VALUE:
+            return NO_VALUE
+        first = there
+    if isinstance(every, str) or isinstance(first, str) or every[0] != first[0]:
+        return every
+    had = dict(parts_of(first))
+    of_table = dict(parts_of(there)) if there[0] == every[0] else {}
+    parts = {
+        name: _without_later_parts(part, had.get(name, NO_VALUE), of_table.get(name, NO_VALUE))
+        for name, part in parts_of(every)
+    }
+    if every[0] == "STRUCT":
+        return ("STRUCT", {n: part for n, part in parts.items() if n in had or part != NO_VALUE})
+    return (every[0], *parts.values())
+
+
+def without_parts(
+    select_sql: str, types: Mapping[str, str], held: Mapping[str, str]
+) -> Tuple[str, Dict[str, str]]:
+    """``select_sql``, of these ``types``, without what :func:`more_in_json` holds back, and its
+    types."""
+    out = [quoted(name) for name, kept in held.items() if not kept]
+    other = {name: kept for name, kept in held.items() if kept and types[name] != kept}
+    chosen = f"* EXCLUDE ({', '.join(out)})" if out else "*"
+    if other:
+        instead = (
+            f"{converted(quoted(name), tree_of(types[name]), tree_of(kept))} AS {quoted(name)}"
+            for name, kept in other.items()
+        )
+        chosen += f" REPLACE ({', '.join(instead)})"
+    sql = f"SELECT {chosen} FROM ({select_sql})"  # nosec B608
+    return sql, {n: other.get(n, said) for n, said in types.items() if held.get(n) != ""}
 
 
 def _reads_to_its_end(con: Any, select_sql: str, columns: Sequence[str]) -> bool:
-    """DuckDB before 2.0 ends at a key that the first records do not have. Such a load stopped, and
-    lands with the new column."""
+    """DuckDB before 2.0 ends at a key that the first records do not have, so what is held back has
+    to come from the read of every record."""
     try:
         ends_early(con, select_sql, columns)
     except LookFailedError:
@@ -342,11 +425,12 @@ def _sort(
     def lands(name: str, said: str) -> str:
         return beside(select_sql, first, second_sql, every, {name: said}, ends)[0]
 
-    for name, _said, kept in asked:
+    for name, said, kept in asked:
         if seen.changed[name].late:
-            _decide(con, late, lands, name, kept, seen.changed[name].lossy, around)
+            lossy = seen.changed[name].lossy
+            _decide(con, late, lands, name, kept, lossy, around, first=said)
     for name in seen.new:
-        _decide(con, late, lands, name, _settled(every[name]), False, around, new=True)
+        _decide(con, late, lands, name, _settled(every[name]), False, around, True, first=NO_VALUE)
     return late
 
 
@@ -359,12 +443,21 @@ def _decide(
     lossy: bool,
     around: Around,
     new: bool = False,
+    first: Optional[str] = None,
 ) -> None:
     """Put the column ``name`` among those of ``late`` that are taken, with its type, or among those
     that are not. ``said`` is the type that it gets with its late values, ``""`` where that is one
     that the first ones do not fit, and ``lands`` gives the select that has it with a type. A
-    ``new`` one is in no row of the first read, so nothing but a cursor stands on it."""
+    ``new`` one is in no row of the first read, so nothing but a cursor stands on it. ``first`` is
+    the type of the first read, without what the caller holds back itself."""
     table, key = around.table, name.lower()
+    if said and first is not None:
+        kept_back = _held_back(around, name, tree_of(first), tree_of(said))
+        if kept_back != tree_of(said):
+            late.left[name] = _not_declared(around, name, said, kept_back)
+            if kept_back in (NO_VALUE, tree_of(first)) or lossy or late.left[name] == WATCHED:
+                return
+            said = text_of(kept_back)
     there = None
     if table is not None and table.types is not None:
         there = table.types.get(key) or (None if new else table.of_each)
@@ -378,8 +471,6 @@ def _decide(
         why = TOO_LARGE
     elif table is not None and key not in around.declared:
         why, kept = _in_the_table(con, table, there, lands(name, said), name, said)
-    if not why and new and around.closed and not there and key not in around.says:
-        why = _refuses(kept, _UNDECLARED)
     if not why and around.refused(name, kept):
         why = _refuses(kept)
     if why:
@@ -606,9 +697,11 @@ def _value(
             return value
         return f"to_json({value})" if kept == "JSON" else f"CAST({value} AS {text_of(kept)})"
 
+    if kept == NO_VALUE:
+        return "NULL"
     if first == NO_VALUE:
         return cast(now, every)
-    if _joined(first, every, ends=ends) == first:
+    if kept == first or _joined(first, every, ends=ends) == first:
         return cast(was, first)
     if isinstance(first, str) or isinstance(kept, str) or not first[0] == kept[0] == "STRUCT":
         if every == kept:

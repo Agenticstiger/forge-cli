@@ -338,7 +338,9 @@ def test_a_field_lands_beside_a_column_with_two_kinds_of_values(work: Path, vers
 def test_one_file_with_a_later_field_lands(
     work: Path, caplog: pytest.LogCaptureFixture, mode: str, version: str
 ) -> None:
-    """DuckDB ends the read of one file at a field that its first 20,480 records do not have."""
+    """DuckDB ends the read of one file at a field that its first 20,480 records do not have. An
+    incremental load of an earlier contract leaves it out, as the contract does not declare it."""
+    adds = version == PREVIEW or mode == "full_refresh"
     rows = [{"id": n, "v": 5, "o": {"a": 1}} for n in range(MANY)]
     document = _document(version, "ndjson", mode=mode)
     for run in (0, 1):
@@ -347,16 +349,21 @@ def test_one_file_with_a_later_field_lands(
         assert _ran(document, work) == 0
         types, held = _held()
         again = run if mode == "incremental_append" else 0
+        assert len(held) == MANY + 1 + again
+        if not adds:
+            assert types == {"id": "BIGINT", "v": "BIGINT", "o": "STRUCT(a BIGINT)"}
+            assert held[-1] == (MANY + run, 5, {"a": 1})
+            assert all(f"column '{name}' (only later" in _told(caplog)[run] for name in "oz")
+            continue
         assert types == {
             "id": "BIGINT",
             "v": "BIGINT",
             "o": "STRUCT(a BIGINT, b BIGINT)",
             "z": "BIGINT",
         }
-        assert len(held) == MANY + 1 + again
         assert held[-1] == (MANY + run, 5, {"a": 1, "b": 2}, 7)
         assert held[0] == (0, 5, {"a": 1, "b": None}, None)
-    assert _told(caplog) == []
+    assert not adds or _told(caplog) == []
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -372,8 +379,7 @@ def test_an_append_takes_a_number_into_a_column_of_text(
     _files(rows)
     assert _ran(document, work) == 0
     types, held = _held()
-    # Before FLUID 0.8 a load adds only a declared column. DuckDB 1.5 ended at the field.
-    adds = version == PREVIEW or not DUCKDB_2
+    adds = version == PREVIEW  # before FLUID 0.8 a load adds only a declared column
     if adds:
         assert _told(caplog) == [] and types["extra"] == "BIGINT" and held[-1][2] == 1
     else:
@@ -554,7 +560,12 @@ def test_an_append_of_an_object_with_a_late_field(
     _clear()
     rows = [{"id": 100 + n, "o": {"m": "x", "t": "2026-01-05T10:00:00+02:00"}} for n in range(39)]
     _files([*rows, {"id": 200, "o": {"m": 5, "t": "2026-01-05T10:00:00", "b": 7}}])
-    assert _ran(document, work) == 0 and _told(caplog) == []
+    assert _ran(document, work) == 0
+    if version == BEFORE and "b" not in there:  # neither the contract nor the table has it
+        assert "b" not in _held()[0]["o"].split() and len(_told(caplog)) == 1
+        assert len(_held()[1]) == 41
+        return
+    assert _told(caplog) == []
     asked = f"SELECT o.m, epoch(o.t), o.b FROM '{OUT}' ORDER BY id"
     held = duckdb.sql(asked).fetchall()
     assert held[0] == ("y", 1767513600.0, there.get("b"))

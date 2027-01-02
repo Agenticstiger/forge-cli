@@ -494,9 +494,15 @@ def test_an_append_whose_object_lacks_a_field_of_the_table(
     rows = [{"id": 10 + n, "o": value(a=n)} for n in range(count - 1)]
     rows.append({"id": 9 + count, "o": value(a=39, c=3)})
     _records("in/a.ndjson", rows) if files == 1 else _files(rows)
-    assert _ran(document, work) == 0 and _told(caplog) == []
+    assert _ran(document, work) == 0
     types, held = _held()
+    if version == BEFORE:  # it adds no field to an object that the contract does not declare
+        assert types["o"].removesuffix("[]") == "STRUCT(a BIGINT, b BIGINT)"
+        assert held[0][1] == value(a=1, b=2) and held[-1][1] == value(a=39, b=None)
+        assert "column 'o' (only later records or files have a part of it" in _told(caplog)[0]
+        return
     assert types["o"].removesuffix("[]") == "STRUCT(a BIGINT, b BIGINT, c BIGINT)"
+    assert _told(caplog) == []
     assert held[0][1] == value(a=1, b=2, c=None) and held[1][1] == value(a=0, b=None, c=None)
     assert held[-1][1] == value(a=39, b=None, c=3)
 
@@ -1276,7 +1282,7 @@ def test_the_type_of_a_field_that_has_no_value_yet(
         assert _ran(_document(version, "ndjson", mode="incremental_append"), work) == 0
     rows = duckdb.sql(f"SELECT to_json(c) FROM '{OUT}' WHERE c IS NOT NULL ORDER BY id").fetchall()
     held = [json.loads(row[0]) for row in rows]
-    # Before FLUID 0.8 DuckDB 2.0 leaves a new column out, and a warning names it.
+    # Before FLUID 0.8 a new column is left out, and a warning names it.
     assert held == values or (version == BEFORE and held == values[len(values) - len(held) :])
     assert held == values or "column 'c' (only later records or files have it" in _told(caplog)[0]
 
@@ -1285,7 +1291,7 @@ def test_the_type_of_a_field_that_has_no_value_yet(
 @pytest.mark.parametrize("comes", ["in each record", "late"])
 @pytest.mark.parametrize(("first", "later"), [(None, AT), ([], ["x"]), ("x", None)])
 def test_a_field_of_an_object_that_has_no_value_yet(
-    work: Path, first: Any, later: Any, comes: str, version: str
+    work: Path, caplog: pytest.LogCaptureFixture, first: Any, later: Any, comes: str, version: str
 ) -> None:
     if (comes, later) == ("late", None) and not DUCKDB_2:
         pytest.skip("DuckDB 1.5 ends at the field, as before")
@@ -1297,6 +1303,10 @@ def test_a_field_of_an_object_that_has_no_value_yet(
             rows[n]["o"]["b"] = value
         _files(rows)
         assert _ran(_document(version, "ndjson", mode="incremental_append"), work) == 0
+    if (comes, version) == ("late", BEFORE):
+        assert _held()[0]["o"] == "STRUCT(a BIGINT)"
+        assert "column 'o' (only later records or files have a part of it" in _told(caplog)[0]
+        return
     rows = duckdb.sql(f"SELECT to_json(o.b) FROM '{OUT}' WHERE id % 100 = 39 ORDER BY id")
     assert [row[0] and json.loads(row[0]) for row in rows.fetchall()] == [first, later]
 
@@ -1311,8 +1321,6 @@ def test_a_column_that_the_contract_declares_later(
 ) -> None:
     """In the second run of a contract before FLUID 0.8 only the last file has it. As another type
     than the one that the contract then declares it would stop the third run."""
-    if kind == "ndjson" and not DUCKDB_2:
-        pytest.skip("DuckDB 1.5 ends at the field, and the column lands")
     for run, columns in (
         (1, {"id": "bigint"}),
         (2, {"id": "bigint"}),
@@ -1374,3 +1382,80 @@ def test_a_late_declared_column_beside_one_that_only_its_declared_type_reads(
     assert _ran(_document(BEFORE, "csv", columns), work) == 0
     assert _held()[0].keys() == {"id", "t"} or _held()[1][-1][-1] is not None
     assert "c" in _held()[0] or "duckdb.csv.later_values_not_checked" in caplog.text
+
+
+#: What only the last record of a run has: then the record of the next run, and its type there.
+LATER = {
+    "a column, null before": ({"c": None}, {"c": 5}, {"c": "x"}, "VARCHAR"),
+    "a column, null before, then an object": ({"c": None}, {"c": 5}, {"c": {"a": 1}}, ""),
+    "a field of an object": (
+        {"o": {"a": 1}},
+        {"o": {"a": 1, "b": "2026-01-05"}},
+        {"o": {"a": 1, "b": 5}},
+        "STRUCT(a BIGINT, b BIGINT)",
+    ),
+    "a field in a list of objects": (
+        {"o": [{"a": 1}]},
+        {"o": [{"a": 1, "b": "2026-01-05"}]},
+        {"o": [{"a": 1, "b": 5}]},
+        "STRUCT(a BIGINT, b BIGINT)[]",
+    ),
+    "a column beside one of objects that is declared as string": (
+        {"s": {"z": 1}},
+        {"s": {"z": 1}, "c": "2026-01-05"},
+        {"s": {"z": 1}, "c": 5},
+        "BIGINT",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", LATER)
+def test_before_08_a_late_value_fixes_no_type_of_the_table(
+    work: Path, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """The contract does not declare it, so the next run can bring any other kind, and lands as if
+    the value had not been there."""
+    first, last, later, said = LATER[kind]
+    rows = [{"id": n, **first} for n in range(40)]
+    rows[-1].update(last)
+    columns = {"id": "bigint", **({"s": "string"} if "s" in first else {})}
+    name = list(last)[-1]
+    for run, records_of_it in enumerate((rows, [{"id": 100, **later}])):
+        _clear() if run else None
+        _files(records_of_it)
+        document = _document(BEFORE, "ndjson", columns, mode="incremental_append")
+        assert _ran(document, work) == 0, _said(work)
+    types, held = _held()
+    assert len(held) == 41
+    if name == "c" and "s" not in first and not DUCKDB_2:
+        # DuckDB 1.5 has the nulls of the first records as JSON, which holds every later value.
+        assert types["c"] == "JSON" and json.loads(held[-1][1]) == later["c"]
+        assert json.loads(held[39][1]) == 5 and _told(caplog) == []
+        return
+    assert not said or types[name] == said
+    got = held[-1][list(types).index(name)]
+    assert got == later[name]
+    (line,) = _told(caplog)
+    assert f"column '{name}' (only later records or files have" in line
+
+
+@pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 has the column as JSON")
+@pytest.mark.parametrize(("value", "declared"), [(5, "string"), ("2026-01-05", "string")])
+def test_a_column_without_a_value_in_the_first_records_that_is_declared_later(
+    work: Path, caplog: pytest.LogCaptureFixture, value: Any, declared: str
+) -> None:
+    _files([{"id": n, "c": value if n == 39 else None} for n in range(40)])
+    assert _ran(_document(BEFORE, "ndjson", mode="incremental_append"), work) == 0
+    _clear()
+    _files([{"id": 100, "c": value}])
+    columns = {"id": "bigint", "c": declared}
+    assert _ran(_document(BEFORE, "ndjson", columns, mode="incremental_append"), work) == 0
+    assert _held()[1][-1] == (100, str(value))
+    assert "column 'c' (only later records or files have it" in _told(caplog)[0]
+
+
+def test_a_full_refresh_before_08_lands_a_late_first_value(work: Path) -> None:
+    """As in 0.59.0: nothing is added to its table."""
+    _files([{"id": n, "c": 5 if n == 39 else None, "o": {"a": 1}} for n in range(40)])
+    assert _ran(_document(BEFORE, "ndjson"), work) == 0
+    assert str(_held()[1][-1][1]) == "5"
