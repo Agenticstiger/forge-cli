@@ -17,7 +17,7 @@ and puts every such text through :func:`said` where it goes out, once.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Tuple
 
 from fluid_build._schema_versions import from_08_on
 from fluid_build.util.named_items import position_of
@@ -147,19 +147,21 @@ def _said(value: Any, contract: Any) -> Any:
     return value
 
 
-def so_far(result: Any) -> Tuple[int, ...]:
-    """How many errors, warnings and notes ``result`` has: what comes after is translated."""
-    return tuple(len(getattr(result, name)) for name in _LISTS)
+def so_far(result: Any) -> Tuple[FrozenSet[str], ...]:
+    """The errors, warnings and notes ``result`` has: what comes after is translated."""
+    return tuple(frozenset(getattr(result, name)) for name in _LISTS)
 
 
-def as_the_author_wrote(result: Any, engines: Any, since: Sequence[int]) -> None:
-    """Give each finding of ``result`` after ``since``, made on ``engines``, the places of the
-    written contract, as :func:`text` does."""
+def as_the_author_wrote(result: Any, engines: Any, since: Sequence[FrozenSet[str]]) -> None:
+    """Give each finding of ``result`` that :func:`so_far` did not see in ``since``, made on
+    ``engines``, the places of the written contract, as :func:`text` does."""
     result.read_for_engines = engines  # for the advice that is added when a report is built
-    for name, start in zip(_LISTS, since, strict=True):
+    for name, before in zip(_LISTS, since, strict=True):
         messages: List[str] = getattr(result, name)
-        for position in range(start, len(messages)):
-            old = messages[position]
+        # Not by position: a check may take an earlier error out again, such as one of a schema.
+        for position, old in enumerate(messages):
+            if old in before:
+                continue
             new = messages[position] = text(old, engines)
             if old in result.issue_meta:
                 event, at, fix = result.issue_meta.pop(old)

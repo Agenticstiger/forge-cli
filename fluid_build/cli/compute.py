@@ -188,7 +188,10 @@ def run_resolve(args: argparse.Namespace, logger: logging.Logger) -> int:
         environment=environment,
     )
     if findings:
-        raise _error("compute_class_invalid", " ".join(findings))
+        from fluid_build import _written_places
+
+        said = _written_places.text(" ".join(findings), contract)
+        raise _error("compute_class_invalid", said)
     try:
         decisions = cp.build_decisions(contract, policy, environment)
     except cp.ComputePolicyError as exc:

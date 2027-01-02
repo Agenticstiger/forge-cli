@@ -1515,7 +1515,7 @@ def _run_contract_rules(
         )
 
         # Secret references against the grammar and the operator's policy.
-        _check_secret_refs(validation_result, contract)
+        _check_secret_refs(validation_result, _once(contract))
 
         # The DAGs' alert routes (alerts.routes): kinds, Airflow connections, no secret.
         _check_alerts(validation_result, contract)
@@ -1941,7 +1941,7 @@ def _run_contract_rules(
         try:
             from fluid_build.util.env_templates import missing_fields
 
-            for name, places in missing_fields(contract).items():
+            for name, places in missing_fields(_once(contract)).items():
                 _add_findings(
                     validation_result,
                     contract,
@@ -2140,10 +2140,23 @@ def _run_contract_rules(
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
         _reference_check(validation_result, contract, args, logger)
-        _authoring_lint_check(validation_result, contract, locate)
+        _authoring_lint_check(validation_result, _once(contract), locate)
 
     _add_specification_results(validation_result, contract)
     _written_places.as_the_author_wrote(validation_result, contract, since)
+
+
+def _once(contract: Any) -> Any:
+    """``contract`` for a rule that reads every value of it: where the engines read a part of an
+    extension of Forge, at its place of 0.7.7 alone, so that it is said once. ``contract``
+    itself when no extension was read, so that no value is passed over."""
+    from fluid_build._forge_extensions import ExtensionNotRead, at_old_places_only, refuse_read
+
+    try:
+        refuse_read(contract)
+    except ExtensionNotRead:  # it has the form for the engines
+        return at_old_places_only(contract)
+    return contract
 
 
 def _for_the_rules(contract: Any, validation_result: ValidationResult) -> Tuple[Any, Any]:
@@ -3396,6 +3409,7 @@ def _check_alerts(validation_result: ValidationResult, contract: Mapping[str, An
     quotes it, and a webhook URL pasted into ``connection`` is a secret. Fails closed.
     """
     from fluid_build._validation_issues import message_pointer
+    from fluid_build._written_places import pointer as written_pointer
     from fluid_build.alerts import contract_alert_findings
 
     try:
@@ -3409,7 +3423,8 @@ def _check_alerts(validation_result: ValidationResult, contract: Mapping[str, An
         )
         return
     for message in errors:
-        _drop_schema_errors_under(validation_result, message_pointer(message, contract))
+        at = written_pointer(message_pointer(message, contract), contract)
+        _drop_schema_errors_under(validation_result, at)
     _add_findings(validation_result, contract, "contract_alerts", errors, warnings, anchor="alerts")
 
 
@@ -3420,9 +3435,11 @@ def _check_alert_plugins(
     (``fluid_build.alert_notifiers``) and the org packs' default routes this contract takes
     (``fluid_build.alert_defaults``), as its DAGs will get them. Run with the plugin
     validators. Fails closed."""
+    from fluid_build import _written_places
     from fluid_build._validation_issues import message_pointer
     from fluid_build.alerts import plugin_alert_findings
 
+    contract, since = _for_the_rules(contract, validation_result)  # this takes the written one
     try:
         errors, warnings = plugin_alert_findings(contract)
     except Exception as exc:  # noqa: BLE001 — reported, never swallowed
@@ -3434,8 +3451,10 @@ def _check_alert_plugins(
         )
         return
     for message in errors:
-        _drop_schema_errors_under(validation_result, message_pointer(message, contract))
+        at = _written_places.pointer(message_pointer(message, contract), contract)
+        _drop_schema_errors_under(validation_result, at)
     _add_findings(validation_result, contract, "contract_alert_plugins", errors, warnings)
+    _written_places.as_the_author_wrote(validation_result, contract, since)
 
 
 def _has_schema_errors(validation_result: ValidationResult) -> bool:
@@ -3621,8 +3640,10 @@ def _check_maintenance_plugins(
     (``fluid_build.maintenance_actions``), its ``check`` run and the statements it returns
     checked, as ``fluid plan`` compiles them into the job config. Run with the plugin
     validators. Fails closed."""
+    from fluid_build import _written_places
     from fluid_build.maintenance.spec import declares_maintenance, read_maintenance
 
+    contract, since = _for_the_rules(contract, validation_result)  # this takes the written one
     if not declares_maintenance(contract):
         return
     problems: List[str] = []
@@ -3650,6 +3671,7 @@ def _check_maintenance_plugins(
     _add_findings(
         validation_result, contract, "contract_maintenance_actions", problems, anchor="exposes"
     )
+    _written_places.as_the_author_wrote(validation_result, contract, since)
 
 
 def _drop_schema_errors_at(validation_result: ValidationResult, pointer: str) -> None:

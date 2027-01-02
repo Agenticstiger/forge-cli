@@ -148,6 +148,14 @@ Examples:
 
 def run(args: Any, logger: logging.Logger) -> int:
     """Execute schedule artifact generation."""
+    contract: Optional[Dict[str, Any]] = None
+
+    def written(text: Any) -> str:
+        """``text`` with each place of the contract as its file has it."""
+        from fluid_build import _written_places
+
+        return _written_places.text(str(text), contract)
+
     try:
         # --- List mode ---
         if getattr(args, "list_schedulers", False):
@@ -339,12 +347,12 @@ def run(args: Any, logger: logging.Logger) -> int:
         errors = [i for i in issues if i.severity.value == "error"]
         if errors:
             for issue in errors:
-                error(logger, str(issue))
+                error(logger, written(issue))
             return 1
 
         for issue in issues:
             if issue.severity.value == "warning":
-                cprint(f"Warning: {issue}")
+                cprint(f"Warning: {written(issue)}")
 
         # --- Resolve provider ---
         provider = contract.get("provider", "")
@@ -368,10 +376,11 @@ def run(args: Any, logger: logging.Logger) -> int:
         return _write_files(args, files, scheduler_name)
 
     except CLIError as e:
-        error(logger, f"{e.event}: {e.context}")
+        context = {k: written(v) if isinstance(v, str) else v for k, v in e.context.items()}
+        error(logger, f"{e.event}: {context}")
         return e.exit_code
     except Exception as e:
-        error(logger, f"Error generating schedule artifacts: {e}")
+        error(logger, f"Error generating schedule artifacts: {written(e)}")
         if getattr(args, "verbose", False):
             from fluid_build._console import print_masked_traceback
 
@@ -564,7 +573,10 @@ def task_plan_or_exit(
             args, contract, engine=engine, env=env, emits_schedule=emits_schedule
         )
     except fluid_apply.ScheduleRenderError as exc:
-        raise CLIError(2, exc.code or event, {"error": str(exc)}) from exc
+        from fluid_build import _written_places
+
+        said = _written_places.text(str(exc), contract)
+        raise CLIError(2, exc.code or event, {"error": said}) from exc
 
 
 def _write_files(

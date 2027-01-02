@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tup
 
 from .._forge_extensions import (
     DATA_RULES,
+    OPERATIONS,
     SINCE,
     ExtensionNotRead,
     at_old_places_only,
@@ -64,6 +65,7 @@ def name_written_places(report: ChangelogReport, baseline: Side, new: Side) -> N
         for each, expose in ((baseline, old_expose), (new, new_expose)):
             places.update(_places(each, index, expose))
         places.update(_semantic_place(index, (baseline, old_expose), (new, new_expose)))
+        places.update(_upkeep_place(index, (baseline, old_expose), (new, new_expose)))
     for change in (*report.breaking, *report.non_breaking, *report.info):
         for old, place in places.items():
             if change.path == old or change.path.startswith(f"{old}."):
@@ -150,6 +152,32 @@ def _semantic_place(
             place = _dotted(("extensions", DATA_RULES, *one))
             return [(f"exposes[{index}].semantics", f"exposes[{index}].{place}")]
     return []
+
+
+def _upkeep_place(
+    index: int, old: Tuple[Side, Any], new: Tuple[Side, Any]
+) -> List[Tuple[str, str]]:
+    """The place of an ``iceberg`` change that is the upkeep of the table alone."""
+    before, after = (expose.get("iceberg") for _side, expose in (old, new))
+    rest, upkeep = zip(*map(_apart, (before, after)), strict=True)
+    if rest[0] != rest[1] or upkeep[0] == upkeep[1]:
+        return []
+    for side_, expose in (new, old):
+        if side_.engines is None:
+            continue
+        held = side_.engines["exposes"][_position(side_, expose)].get("extensions") or {}
+        if "icebergMaintenance" in (held.get(OPERATIONS) or {}):
+            place = _dotted(("extensions", OPERATIONS, "icebergMaintenance"))
+            return [(f"exposes[{index}].iceberg", f"exposes[{index}].{place}")]
+    return []
+
+
+def _apart(iceberg: Any) -> Tuple[Any, Any]:
+    """``iceberg`` without the upkeep, and the upkeep; no block is an empty one."""
+    if not isinstance(iceberg, Mapping):
+        return iceberg or {}, None
+    rest = {key: value for key, value in iceberg.items() if key != "maintenance"}
+    return rest, iceberg.get("maintenance")
 
 
 def _entries(semantics: Any, listed: str) -> List[Any]:

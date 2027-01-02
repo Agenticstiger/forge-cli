@@ -56,6 +56,7 @@ def _desired(
     ``<event>_refused`` (policy) / ``<event>_invalid``."""
     import copy
 
+    from fluid_build import _written_places
     from fluid_build._errors import FluidUserError
     from fluid_build.build_runners.spark._desired import desired_runs
     from fluid_build.build_runners.spark._maintenance import maintenance_runs
@@ -68,12 +69,17 @@ def _desired(
             return maintenance_runs(resolved, **kwargs)
         return desired_runs(resolved, **kwargs)
     except FluidUserError as exc:
+        said = f"{spell(exc.what)}. {spell(exc.why)}"
         raise _cli_error(
             f"{event}_refused",
-            {"error": f"{spell(exc.what)}. {spell(exc.why)}", "hint": spell(exc.fix)},
+            {
+                "error": _written_places.text(said, contract),
+                "hint": _written_places.text(spell(exc.fix), contract),
+            },
         ) from exc
     except (ValueError, KeyError, TypeError) as exc:
-        raise _cli_error(f"{event}_invalid", {"error": str(exc)}) from exc
+        said = _written_places.text(str(exc), contract)
+        raise _cli_error(f"{event}_invalid", {"error": said}) from exc
 
 
 def _stamps(
@@ -251,7 +257,9 @@ def _without_provenance(action: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**action, "payload": payload}
 
 
-def _check_maintenance_actions(planned: List[Mapping[str, Any]], compiled: List[Any]) -> None:
+def _check_maintenance_actions(
+    planned: List[Mapping[str, Any]], compiled: List[Any], contract: Any = None
+) -> None:
     """Refuse a bound plan whose maintenance actions' statements differ from the ones compiled
     now, naming each, and warn about a package that changed under the same statements.
 
@@ -259,9 +267,12 @@ def _check_maintenance_actions(planned: List[Mapping[str, Any]], compiled: List[
         CLIError: ``apply_plan_digest_maintenance_actions_changed`` (a
             :class:`~fluid_build.forge.core.plan_digest.PlanBindingError` kind).
     """
+    from fluid_build import _written_places
     from fluid_build.forge.core.plan_digest import MAINTENANCE_ACTIONS_CHANGED, PlanBindingError
 
     refusals, warnings = maintenance_action_changes(planned, compiled)
+    refusals = [_written_places.text(line, contract) for line in refusals]
+    warnings = [_written_places.text(line, contract) for line in warnings]
     if warnings:
         from rich.markup import escape
 
@@ -332,7 +343,7 @@ def prepare(
             if isinstance(a, Mapping) and a.get("op") in _SPARK_OPS
         ]
         compiled = [_comparable(r.plan_action(0)) for r in [*runs, *maintained]]
-        _check_maintenance_actions(planned, compiled)
+        _check_maintenance_actions(planned, compiled, contract)
         if [_without_provenance(a) for a in planned] != [_without_provenance(a) for a in compiled]:
             raise _cli_error(
                 "apply_spark_artifact_mismatch",
@@ -636,6 +647,7 @@ def maintain_only(
         KeyboardInterrupt: Ctrl-C, SIGTERM or SIGHUP while a run was waited on; the run was
             cancelled.
     """
+    from fluid_build import _written_places
     from fluid_build.build_runners.spark._local import LocalHost
     from fluid_build.build_runners.spark._reconcile import DEFAULT_RUN_WAIT_S, run_once
     from fluid_build.cli.console import cprint
@@ -645,15 +657,22 @@ def maintain_only(
         cprint(line, markup=False)
 
     tables, errors = read_maintenance(contract)
+
+    def written(line: str) -> str:
+        return _written_places.text(line, contract)
+
     if errors:
-        raise _cli_error("apply_maintain_invalid", {"error": f"{errors[0]}; nothing was started"})
+        said = written(errors[0])
+        raise _cli_error("apply_maintain_invalid", {"error": f"{said}; nothing was started"})
     chosen = [t for t in tables if expose_id is None or t.expose_id == expose_id]
     if expose_id is not None and not chosen:
         raise _cli_error(
             "apply_maintain_not_declared",
             {
                 "expose_id": expose_id,
-                "error": f"expose {expose_id} declares no iceberg.maintenance; nothing was started",
+                "error": written(
+                    f"expose {expose_id} declares no iceberg.maintenance; nothing was started"
+                ),
                 "hint": "Name an expose that declares it, or leave --expose-id out to run the "
                 "maintenance of every table that does.",
             },
@@ -666,7 +685,7 @@ def maintain_only(
             )
     if not any(t.backend == "spark" for t in chosen):
         if not chosen:
-            say("No exposes[].iceberg.maintenance in the contract: nothing to run.")
+            say(written("No exposes[].iceberg.maintenance in the contract: nothing to run."))
         return 0
     stamps = _stamps(contract, run_id, refuse_release=False)
     runs = _desired(contract, "apply_spark", maintenance=True, expose_id=expose_id, stamps=stamps)
