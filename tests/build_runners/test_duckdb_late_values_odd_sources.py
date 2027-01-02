@@ -455,26 +455,6 @@ def test_the_way_out_for_keys_that_are_data(work: Path) -> None:
 
 @pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 ends at the field, as before")
 @pytest.mark.parametrize("version", VERSIONS)
-def test_a_late_key_that_is_a_masked_one_in_another_case(
-    work: Path, caplog: pytest.LogCaptureFixture, version: str
-) -> None:
-    """Keys that differ only in case are one column: the later one is left out and named."""
-    _files([{"id": n, "mail": "r@example.org"} for n in range(39)])
-    _records("in/p39.ndjson", [{"id": 39, "Mail": "zebracorn@example.org"}])
-    columns = {"id": "bigint", "mail": "string"}
-    document = _document(version, "ndjson", columns, mask=["mail"], mode="incremental_append")
-    code = _ran(document, work)
-    if version == PREVIEW:
-        assert code == 1 and not OUT.exists() and "differs only in case" in _said(work)
-    else:
-        assert code == 0 and "differs only in case" in _told(caplog)[0]
-        assert list(_held()[0]) == ["id", "mail"]
-    written = [path for path in work.rglob("*") if path.is_file() and "in" not in path.parts]
-    assert not [path for path in written if b"zebracorn" in path.read_bytes()]
-
-
-@pytest.mark.skipif(not DUCKDB_2, reason="DuckDB 1.5 ends at the field, as before")
-@pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
 def test_a_new_column_is_named(
     work: Path, caplog: pytest.LogCaptureFixture, mode: str, version: str

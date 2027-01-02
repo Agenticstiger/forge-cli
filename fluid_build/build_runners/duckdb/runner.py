@@ -121,6 +121,7 @@ from . import (
     _late_read,
     _late_values,
     _rows_alone,
+    _spellings,
     _whole_numbers,
 )
 from ._late_csv import CSV_QUOTE
@@ -2092,7 +2093,71 @@ def _select_for_first_stream(con: Any, ctx: RunContext) -> str:
     return _select_for_stream(con, ctx, _first_stream(ctx))
 
 
+#: What a run keeps of the columns that it leaves out (:mod:`._spellings`).
+_LEFT_OUT = "other_spellings_left_out"
+
+
 def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
+    """:func:`_read_of_stream` without another spelling of a column that the contract masks or
+    restricts (:mod:`._spellings`), of which a run is given one warning."""
+    select_sql = _read_of_stream(con, ctx, stream)
+    of_source = _stream(con, ctx, stream, _declared_types.reader_of(ctx, stream) or ctx.source.kind)
+    if not of_source.hidden or _declared_types.has_no_row(select_sql):
+        return select_sql
+    rows = _declared_types.describe(con, ctx, select_sql)
+    sql = of_source.without_ruled_keys(select_sql, {str(row[0]): str(row[1]) for row in rows})
+    others = of_source.others([str(row[0]) for row in rows])
+    sql = _spellings.without(sql, others)
+    if sql != select_sql:
+        kept = [row for row in rows if str(row[0]) not in others]
+        _declared_types.described_as(ctx, sql, kept, {})
+    others += _late_read.other_spellings_later(ctx, stream)
+    said = ctx.extras.setdefault(_LEFT_OUT, {})
+    if others and (ctx.run_id, stream) not in said:
+        said[(ctx.run_id, stream)] = others
+        LOG.warning(
+            "duckdb.columns.another_spelling stream=%s column %s: %s",
+            stream,
+            _late_values.named(others),
+            _spellings.LEFT_OUT,
+        )
+    return sql
+
+
+def _name_earlier_columns(
+    con: Any, ctx: RunContext, stream: str, select_sql: str, path: str, fmt: str
+) -> None:
+    """Say which columns of the file ``path``, that ``select_sql`` does not have, can be another
+    spelling of one that the contract masks or restricts. An earlier run wrote them, and an append
+    keeps its rows as they are. Of a JSON file it keeps the declared columns."""
+    rules = _stream(con, ctx, stream, "").hidden
+    if not rules:
+        return
+    in_json = fmt in ("json", "ndjson")
+    try:
+        if in_json:
+            names = _declared_types.names_declared(_build_expose(ctx))
+        else:
+            rows = con.execute(f"DESCRIBE {_old_rows_sql(path, fmt, None)}").fetchall()
+            names = [str(row[0]) for row in rows]
+        new = {str(row[0]).lower() for row in _declared_types.describe(con, ctx, select_sql)}
+        there = _spellings.other_spellings(names, rules, lambda *_: {})
+        there = [name for name in there if name.lower() not in new]
+        if there and in_json:
+            there = [name for name in there if name in _spellings.keys_of(con, path)]
+    except Exception:  # noqa: BLE001 - the append itself says why the file cannot be read
+        return
+    if there:
+        LOG.warning(
+            "duckdb.columns.stay_in_the_file stream=%s column %s: the file has it from an earlier "
+            "run and keeps it. It can be another spelling of a column that the contract masks or "
+            "restricts. A run with mode full_refresh writes the file without it.",
+            stream,
+            _late_values.named(there),
+        )
+
+
+def _read_of_stream(con: Any, ctx: RunContext, stream: str) -> str:
     """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached,
     with the declared types where they apply (:mod:`._declared_types`)."""
     select_sql = _source_select(con, ctx, stream)
@@ -2117,6 +2182,9 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
 
 
 def _stream(con: Any, ctx: RunContext, stream: str, reader: str) -> _late_read.Stream:
+    from .._acquisition_common import landed_exposes
+    from .._masking import secret_columns
+
     return _late_read.Stream(
         con=con,
         ctx=ctx,
@@ -2126,6 +2194,8 @@ def _stream(con: Any, ctx: RunContext, stream: str, reader: str) -> _late_read.S
         map_type=_json_column_type,
         cursor=(ctx.source.cursor_field or "").lower(),
         watched=_watched_columns(ctx),
+        hidden=frozenset().union(*map(secret_columns, landed_exposes(ctx, "duckdb"))),
+        plain=functools.partial(_plain_select, ctx, stream),
         table=functools.partial(_table_of, ctx, stream),
     )
 
@@ -2170,9 +2240,8 @@ def _table_of(ctx: RunContext, stream: str) -> _late_values.Table:
     if _is_remote_uri(path):
         return _late_values.Table(None)
     if fmt in ("json", "ndjson"):
-        declared = ((_build_expose(ctx) or {}).get("contract") or {}).get("schema") or []
-        names = {str(c["name"]).lower() for c in declared if isinstance(c, dict) and c.get("name")}
-        return _late_values.Table({}, frozenset(names), "JSON")
+        names = _declared_types.names_declared(_build_expose(ctx))
+        return _late_values.Table({}, frozenset(name.lower() for name in names), "JSON")
     if fmt == "csv":
         return _late_values.Table({}, None, "VARCHAR")
     if not Path(path).is_file():
@@ -2181,15 +2250,16 @@ def _table_of(ctx: RunContext, stream: str) -> _late_values.Table:
     con = _connect_for_destination(ctx)
     try:
         types = _declared_types.types_of_values(con, read)
+        rows = con.execute(f"DESCRIBE {read}").fetchall()
     except Exception:  # noqa: BLE001 - the append itself says why the file cannot be read
         return _late_values.Table(None)
     finally:
         con.close()
-    return _late_values.Table(types)
+    return _late_values.Table(types, written={str(r[0]).lower(): str(r[1]) for r in rows})
 
 
-def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
-    """The ``SELECT`` of ``stream`` as the source says its columns."""
+def _plain_select(ctx: RunContext, stream: str) -> str:
+    """The ``SELECT`` of ``stream`` with the options of the contract and nothing else."""
     kind = ctx.source.kind
     conn = dict(ctx.source.connection.raw)
     if kind in ("filesystem", "http"):
@@ -2197,7 +2267,26 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
         fmt = stream_format(ctx.source, stream)
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
-        select_sql = build(uri, fmt, opts)
+        return build(uri, fmt, opts)
+    if kind == "postgres":
+        return _build_select_for_postgres(stream, alias=_postgres_alias_for_build(ctx.build_id))
+    if kind in ("mysql", "mariadb"):
+        # MariaDB uses the same duckdb mysql extension; the discoverer
+        # already accepts both schemes (cli/discover/mysql.py), keep
+        # the runner consistent.
+        alias = _mysql_alias_for_build(ctx.build_id)
+        return _build_select_for_mysql(conn, stream, alias=alias)
+    if kind == "sqlite":
+        alias = _sqlite_alias_for_build(ctx.build_id)
+        return _build_select_for_sqlite(conn, stream, alias=alias)
+    raise ValueError(f"DuckDB runner: unsupported source.kind '{kind}'")
+
+
+def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
+    """The ``SELECT`` of ``stream`` as the source says its columns."""
+    kind = ctx.source.kind
+    select_sql = _plain_select(ctx, stream)
+    if kind in ("filesystem", "http"):
         reader = _declared_types.reader_of(ctx, stream)
         if reader not in ("csv", "json"):
             return select_sql
@@ -2213,21 +2302,7 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
             con, ctx, select_sql, of_files.expose, _json_column_type
         )
         return empty or select_sql
-    if kind == "postgres":
-        select_sql = _build_select_for_postgres(
-            stream, alias=_postgres_alias_for_build(ctx.build_id)
-        )
-        return _postgres_enums_as_varchar(con, select_sql)
-    if kind in ("mysql", "mariadb"):
-        # MariaDB uses the same duckdb mysql extension; the discoverer
-        # already accepts both schemes (cli/discover/mysql.py), keep
-        # the runner consistent.
-        alias = _mysql_alias_for_build(ctx.build_id)
-        return _build_select_for_mysql(conn, stream, alias=alias)
-    if kind == "sqlite":
-        alias = _sqlite_alias_for_build(ctx.build_id)
-        return _build_select_for_sqlite(conn, stream, alias=alias)
-    raise ValueError(f"DuckDB runner: unsupported source.kind '{kind}'")
+    return _postgres_enums_as_varchar(con, select_sql) if kind == "postgres" else select_sql
 
 
 # Schema-policy enforcement is now shared across all 6 acquisition
@@ -3689,6 +3764,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 # wrote then failed verify against the larger number.
                 append_info: Dict[str, Any] = {}
                 if _appends_to_file(ctx, out_path, sink_format, partitioned):
+                    _name_earlier_columns(con, ctx, stream, base_sel, out_path, sink_format)
                     written = _append_to_file(
                         con,
                         out_path,

@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import glob
 import re
+import unicodedata
 from types import MappingProxyType
 from typing import (
     AbstractSet,
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -358,7 +360,8 @@ def with_option(select_sql: str, option: str) -> str:
 
 _TEXT = "'(?:[^']|'')*'"
 #: The options of a read, after the file or the list of files.
-_OPTIONS = re.compile(rf".*?read_\w+\((?:\[(?:{_TEXT}(?:, )?)*\]|{_TEXT})(.*)\)\Z", re.DOTALL)
+_FILES = rf"\[{_TEXT}(?:, {_TEXT})*\]|{_TEXT}"
+_OPTIONS = re.compile(rf".*?read_\w+\((?:{_FILES})(.*)\)\Z", re.DOTALL)
 
 
 def _call_and_options(select_sql: str) -> Tuple[str, str]:
@@ -374,7 +377,7 @@ def _option(select_sql: str, *names: str) -> List[str]:
     return re.findall(asked, call[1], re.IGNORECASE) if call else []
 
 
-_FLAG = r", {0}\s*:?=\s*'?(\w+)'?"
+_FLAG = r", {0}\s*:?=\s*'?(-?\w+)'?"
 
 
 def is_on(select_sql: str, name: str) -> bool:
@@ -398,6 +401,11 @@ _DIALECT = {
     "Escape": ("escape",),
     "HasHeader": ("header",),
 }
+#: The options without which a line of a file is read otherwise, or not at all.
+_OF_A_LINE = (
+    r", (compression|encoding|comment|new_line|null_padding|ignore_errors|strict_mode"
+    r"|max_line_size|maximum_line_size|buffer_size)\s*:?=\s*('(?:[^']|'')*'|\w+)"
+)
 #: The options for a table of rejected rows, which a read by name cannot have.
 _REJECTS = r", (?:store_rejects|rejects_\w+)\s*:?=\s*(?:'(?:[^']|'')*'|\w+)"
 
@@ -427,23 +435,51 @@ def as_a_file(name: str) -> str:
     return _quoted(glob.escape(name))
 
 
-def files_with_a_byte(con: Any, select_sql: str) -> Optional[str]:
+def files_with_a_byte(con: Any, select_sql: str, asked: str = " LIMIT 10") -> Optional[str]:
     """``select_sql``, the read of CSV files, without those that do not have a byte, or ``None``
     where none has one. Such a file has no column, and DuckDB, which asks the first ten files for a
-    column that it is given the type of, ends at it. It is a file without rows."""
+    column that it is given the type of, ends at it. It is a file without rows. ``asked`` says how
+    many files are looked at first: where each of them has a byte, the read stays as it is."""
     call, options = _call_and_options(select_sql)
     read, files = call.split("(", 1)
     if re.match(r"'https?:", files, re.IGNORECASE):
         return select_sql
-    first = con.execute(f"SELECT file FROM glob({files}) LIMIT 10").fetchall()  # nosec B608
-    if not first or all(sizes_of(con, [str(row[0]) for row in first]).values()):
+    first = _files(con, files, "" if is_on(select_sql, "files_to_sniff") else asked)
+    if not first or all(sizes_of(con, first).values()):
         return select_sql
-    every = con.execute(f"SELECT file FROM glob({files})").fetchall()  # nosec B608
-    sizes = sizes_of(con, [str(row[0]) for row in every])
+    sizes = sizes_of(con, _files(con, files))
     kept = [as_a_file(file) for file, size in sizes.items() if size]
     if not kept:
         return None
-    return f"{read}({kept[0] if len(kept) == 1 else '[' + ', '.join(kept) + ']'}{options})"
+    listed = kept[0] if len(kept) == 1 else f"[{', '.join(kept)}]"
+    every = _types_of_folders(con, files, options)
+    now = _types_of_folders(con, listed, options)
+    other = {name: every[name] for name, said in now.items() if every.get(name, said) != said}
+    return with_folder_types(f"{read}({listed}{options})", other)
+
+
+def _types_of_folders(con: Any, files: str, options: str) -> Dict[str, str]:
+    """The types that DuckDB gives the columns which the folders of ``files`` name. Each folder
+    counts, and no file is read: the one column has a name that no folder can have."""
+    said = "".join(re.findall(r", hive_\w+\s*:?=\s*'?\w+'?", options))
+    line = "columns={'/': 'VARCHAR'}, auto_detect=false, header=false"
+    found = con.execute(f"DESCRIBE SELECT * FROM read_csv({files}, {line}{said})")  # nosec B608
+    return {name: kind for name, kind in types_of(found.fetchall()).items() if name != "/"}
+
+
+_FOLDER_TYPES = re.compile(r", hive_types=\{(.*)\}\)\Z", re.DOTALL)
+
+
+def with_folder_types(select_sql: str, types: Mapping[str, str]) -> str:
+    """``select_sql``, a read of files, with ``types`` for columns that the folders name, as the
+    folders spell them, and with those that this function gave it before."""
+    given = _FOLDER_TYPES.search(select_sql)
+    every = dict(re.findall(r"('(?:[^']|'')*'): (\w+)", given[1])) if given else {}
+    every.update((_quoted(name), kind) for name, kind in types.items())
+    if not every:
+        return select_sql
+    listed = ", ".join(f"{name}: {kind}" for name, kind in every.items())
+    return f"{select_sql[: given.start() if given else -1]}, hive_types={{{listed}}})"
 
 
 def sizes_of(con: Any, files: Sequence[str]) -> Dict[str, int]:
@@ -468,13 +504,11 @@ def rows_of(con: Any, select_sql: str) -> int:
     return int(one_row(con.execute(f"SELECT count(*) FROM ({select_sql})"))[0])  # nosec B608
 
 
-def files_that_lose_rows(con: Any, select_sql: str, rows: int) -> List[str]:
-    """The later files without a line before their header, where the read has fewer rows, ``rows``,
-    than the one by name, in which each file is read with its own."""
+def files_without_such_lines(con: Any, select_sql: str) -> List[str]:
+    """The later files that have no line before their header."""
     call, options = _call_and_options(select_sql)
     later = _files(con, call.split("(", 1)[1])[1:]
-    bare = [file for file in later if not _lines_of(con, as_a_file(file), options)]
-    return bare if bare and rows < rows_of(con, by_name(con, select_sql)[0]) else []
+    return [file for file in later if not _lines_of(con, as_a_file(file), options)]
 
 
 def _lines_of(con: Any, file: str, options: str) -> int:
@@ -491,11 +525,51 @@ def _files(con: Any, files: str, most: str = "") -> List[str]:
     return [str(row[0]) for row in rows]
 
 
-def _first_file(con: Any, files: str) -> str:
-    """The first of ``files``, the argument of a read, in SQL. A URL is one file."""
+def _each_file(con: Any, files: str, most: str = "") -> List[str]:
+    """Each of ``files``, the argument of a read, in SQL. A URL is one file."""
     if re.match(r"'https?:", files, re.IGNORECASE):
-        return files
-    return as_a_file((_files(con, files, " LIMIT 1") or [""])[0])
+        return [files]
+    return [as_a_file(name) for name in _files(con, files, most)]
+
+
+def _first_file(con: Any, files: str) -> str:
+    return (_each_file(con, files, " LIMIT 1") or ["''"])[0]
+
+
+def headers(
+    con: Any, select_sql: str, names: AbstractSet[str]
+) -> Iterator[Tuple[List[str], List[str]]]:
+    """The columns of each CSV file of ``select_sql`` that has one of ``names``, lower-cased, and
+    the texts of its header. DuckDB takes the spaces around these away."""
+    call, options = _call_and_options(select_sql)
+    for file in _each_file(con, call.split("(", 1)[1]):
+        asked = (
+            f"SELECT Columns, SkipRows, Delimiter, Quote, Escape FROM sniff_csv({file}{options})"
+        )
+        found, skip, *marks = one_row(con.execute(asked))  # nosec B608
+        columns = [str(column["name"]) for column in found]
+        if not any(column.lower() in names for column in columns):
+            continue
+        said = dict(re.findall(_OF_A_LINE, options, re.IGNORECASE))
+        if is_on(select_sql, "store_rejects"):
+            said["ignore_errors"] = "true"
+        for name, mark in zip(("delim", "quote", "escape"), marks, strict=True):
+            said[name] = _quoted("" if mark == "(empty)" else str(mark))
+        said = {**said, "skip": str(skip), "header": "false", "all_varchar": "true"}
+        listed = ", ".join(f"{name}={value}" for name, value in said.items())
+        row = one_row(
+            con.execute(f"SELECT * FROM read_csv({file}, {listed}) LIMIT 1")
+        )  # nosec B608
+        texts = [str("" if text is None else text).strip() for text in row]
+        if is_on(select_sql, "normalize_names"):
+            texts = [_normalized(text) for text in texts]
+        yield columns, [*texts, *[""] * (len(columns) - len(texts))]
+
+
+def _normalized(text: str) -> str:
+    """``text`` as the option ``normalize_names`` makes a name of it."""
+    plain = re.sub(r"[^\w\s]", "", unicodedata.normalize("NFKD", text), flags=re.ASCII)
+    return re.sub(r"\s+", "_", plain.strip()).lower()
 
 
 def _of_the_first_file(con: Any, files: str, options: str) -> Dict[str, str]:

@@ -26,9 +26,11 @@ from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
 from fluid_build.providers._duckdb_compat import (
+    IN_FEW_RECORDS,
     MANY_FIELDS,
     has_no_value,
     names_several_files,
+    objects_of,
     reads_every_record,
     shapes,
     types_of_every_record,
@@ -48,7 +50,7 @@ from .._acquisition_common import gate_baseline
 from .._masking import masked_column_types
 from .._schema_evolution import _same_type_family, diff_columns, resolve
 from .._source_format import shown_address, stream_address, stream_format
-from ._late_csv import TIMES, holds_more_than, sizes_of, with_types
+from ._late_csv import TIMES, holds_more_than, sizes_of, with_folder_types, with_types
 
 LOG = logging.getLogger(__name__)
 
@@ -91,6 +93,13 @@ _DESCRIBED = "declared_type_describes"
 
 class DeclaredValueError(RuntimeError):
     """A value the declared type would change. The text holds no value."""
+
+
+#: How a file gets another type. With the position of the last run it would get the newer rows only.
+_ANEW = (
+    "Move the file aside, and with it the position of this stream, a file under .fluid/runs "
+    "beside the contract, and load it again"
+)
 
 
 class DeclaredAppendError(RuntimeError):
@@ -181,62 +190,10 @@ def without_a_row(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Opt
 _NO_ROW = " WHERE false"
 
 
-def is_one_map(con: Any, ctx: Any, select_sql: str) -> bool:
-    """Whether ``select_sql``, the read of a JSON source, gives one map of each record, in a column
-    ``json``. A field of that name can be a map too, and then DuckDB finds records."""
-    rows = [(str(row[0]), str(row[1])) for row in describe(con, ctx, select_sql)]
-    if len(rows) != 1 or rows[0][0] != "json" or not rows[0][1].startswith("MAP("):
-        return False
-    try:
-        describe(con, ctx, f"{select_sql[:-1]}, records=true)")
-    except Exception:  # noqa: BLE001 - it expects records, and there are none
-        return True
-    return False
-
-
-def columns_of_records(
-    con: Any, ctx: Any, stream: str, select_sql: str, expose: Optional[Mapping[str, Any]]
-) -> str:
-    """``select_sql``, the read of a JSON source, with a column for each key of its records where
-    the contract declares columns and DuckDB makes one map of a record, as it has more than 200
-    keys. A record stays a map where these are data, each of them in few records, or where the
-    contract declares no column. A warning says so then."""
-
-    declared = [name.lower() for name, _said in _columns(expose)]
-    if "json" in declared or not is_one_map(con, ctx, select_sql):
-        return select_sql
-    of_each_key = f"{select_sql[:-1]}{MANY_FIELDS})"
-    if is_one_map(con, ctx, of_each_key):
-        why = (
-            "DuckDB takes the keys for data, as each of them is in few records, or one is empty. No "
-            "declared column is read. Put these keys into one object of the record, and declare "
-            "that as json."
-        )
-    elif declared:
-        return of_each_key
-    else:
-        why = (
-            "DuckDB does that with more than 200 keys. Declare the columns in the expose's "
-            "contract.schema."
-        )
-    LOG.warning(
-        "duckdb.json.records_as_map stream=%s: a record lands in one column 'json', as a map of "
-        "its keys. %s",
-        stream,
-        why,
-    )
-    return select_sql
-
-
-def has_no_row(select_sql: str) -> bool:
-    """Whether ``select_sql`` is one of :func:`without_a_row`."""
-    return select_sql.endswith(_NO_ROW)
-
-
 def is_one_column(con: Any, ctx: Any, select_sql: str) -> bool:
-    """Whether ``select_sql``, a read of a JSON source, gives each record as a whole in a column
-    ``json``, beside those of the folders: as a map, or as it is where a record is no object. A
-    field can have that name too, and then DuckDB finds records."""
+    """Whether ``select_sql``, the plain read of a JSON source, gives each record as a whole in a
+    column ``json``: as a map, or as it is where a record is no object. A field can have that name
+    too, and then DuckDB finds records."""
     if "json" not in [str(row[0]) for row in describe(con, ctx, select_sql)]:
         return False
     found: Dict[Any, bool] = ctx.extras.setdefault("json_in_one_column", {})
@@ -248,6 +205,72 @@ def is_one_column(con: Any, ctx: Any, select_sql: str) -> bool:
         except Exception:  # noqa: BLE001 - it expects records, and there are none
             found[key] = True
     return found[key]
+
+
+def is_one_map(con: Any, ctx: Any, select_sql: str) -> bool:
+    """Whether that column is there, and is a map of each record."""
+    types = {str(row[0]): str(row[1]) for row in describe(con, ctx, select_sql)}
+    return types.get("json", "").startswith("MAP(") and is_one_column(con, ctx, select_sql)
+
+
+#: So many keys that the contract does not declare are data, and as columns they need gigabytes.
+MANY_KEYS = 200
+
+
+def columns_of_records(
+    con: Any, ctx: Any, stream: str, select_sql: str, expose: Optional[Mapping[str, Any]]
+) -> str:
+    """``select_sql``, the read of a JSON source, with a column for each key of its records where a
+    contract from FLUID 0.8 on declares columns, and DuckDB makes one map of a record, as it has
+    more than 200 keys, or as each of them is in few records. Raises where more than
+    :data:`MANY_KEYS` are not declared. In any other contract the map lands, and a warning says so,
+    but where a column ``json`` is declared."""
+    declared = {name.lower() for name, _said in _columns(expose)}
+    if "json" in declared or not is_one_map(con, ctx, select_sql):
+        return select_sql
+    if not declared or not from_08_on(ctx.contract.get("fluidVersion")):
+        LOG.warning(
+            "duckdb.json.records_as_map stream=%s: a record lands in one column 'json', as a map of "
+            "its keys. DuckDB does that with more than 200 keys, and where each of them is in few "
+            "records. Put the keys that are data into one object of the record, or, in a full "
+            "refresh, declare a column json with the type json. From FLUID 0.8 on, where the "
+            "contract declares columns, each key is a column, or the run stops.",
+            stream,
+        )
+        return select_sql
+    of_each_key = f"{select_sql[:-1]}{MANY_FIELDS})"
+    if is_one_map(con, ctx, of_each_key):  # as each of them is in few records
+        of_each_key = f"{select_sql[:-1]}{MANY_FIELDS}{IN_FEW_RECORDS})"
+        records = objects_of(select_sql)
+        names = f"SELECT unnest(json_keys(json)) AS name FROM ({records})"  # nosec B608
+        known = ", ".join(map(quote_ansi_string_literal, declared))
+        found = con.execute(
+            f"SELECT DISTINCT name FROM ({names}) WHERE lower(name) NOT IN ({known}) "  # nosec B608
+            f"LIMIT {MANY_KEYS + 1}"
+        )
+        others = len(found.fetchall())
+    else:
+        rows = describe(con, ctx, of_each_key)
+        others = sum(str(row[0]).lower() not in declared for row in rows)
+    if others <= MANY_KEYS:
+        if is_one_map(con, ctx, of_each_key):  # DuckDB 2.0 makes no column of such a key
+            raise DeclaredValueError(
+                f'a record has a key without a name, "", and more than {MANY_KEYS} others, or '
+                f"each of them is in few records. {_kept(stream)} DuckDB reads such records as one "
+                "map. Take the key out of the source, or give it a name."
+            )
+        return of_each_key
+    raise DeclaredValueError(
+        f"more than {MANY_KEYS} keys of the records are not declared. {_kept(stream)} As columns "
+        "they need gigabytes. Put the keys that are data into one object of the record, which the "
+        "contract declares as json, and declare the others. Or, in a full refresh, declare one "
+        "column json with the type json: each record then lands in it as a map."
+    )
+
+
+def has_no_row(select_sql: str) -> bool:
+    """Whether ``select_sql`` is one of :func:`without_a_row`."""
+    return select_sql.endswith(_NO_ROW)
 
 
 def lands_as_read(expose: Optional[Mapping[str, Any]]) -> bool:
@@ -339,6 +362,10 @@ def _columns(expose: Optional[Mapping[str, Any]]) -> List[Tuple[str, str]]:
         for c in schema
         if isinstance(c, Mapping) and c.get("name")
     ]
+
+
+def names_declared(expose: Optional[Mapping[str, Any]]) -> List[str]:
+    return [name for name, _said in _columns(expose)]
 
 
 def _declared(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Declared:
@@ -642,10 +669,7 @@ def _folders_as_text(
     }
     if not folders:
         return select_sql, {}
-    listed = ", ".join(
-        f"{quote_ansi_string_literal(keys[name.lower()])}: VARCHAR" for name in folders
-    )
-    base = f"{select_sql[:-1]}, hive_types={{{listed}}})"
+    base = with_folder_types(select_sql, {keys[name.lower()]: "VARCHAR" for name in folders})
     # What a DESCRIBE of it would say: it is not asked, as that reads the file once more.
     ctx.extras[_DESCRIBED][(ctx.run_id, base)] = [
         (r[0], "VARCHAR", *r[2:]) if str(r[0]) in folders else r for r in rows
@@ -1407,14 +1431,13 @@ def refuse_changing_append(
             raise DeclaredAppendError(
                 f"column '{declared[name.lower()]}' is read as {now}, as declared, but the file "
                 f"holds it as {was} from an earlier run: appending would change the earlier rows. "
-                "Nothing was written and the position did not move. Move the file aside and load "
-                f"it again, or declare the column as {was}."
+                f"Nothing was written and the position did not move. {_ANEW}, or declare the "
+                f"column as {was}."
             )
         if stored and _in_parquet(now) != stored and not _keeps(now, stored):
             added.append((name, now, joined))
     other_type = (
-        "Declare the column as decimal(38,9), or as string where it is no cursor, move the file "
-        "aside and load it again."
+        f"Declare the column as decimal(38,9), or as string where it is no cursor. {_ANEW}."
     )
     changed = [
         (
@@ -1429,7 +1452,7 @@ def refuse_changing_append(
         (
             f"column '{name}' of the new rows is {now}, and in the file it is "
             f"{_in_parquet(joined)}, which changes {count} of its new values.",
-            "Move the file aside and load it again." if name.lower() in declared else other_type,
+            f"{_ANEW}." if name.lower() in declared else other_type,
             stops and (newer or name.lower() not in declared),
         )
         for name, now, joined, count in _changed_values(con, new_sql, added, new=True)

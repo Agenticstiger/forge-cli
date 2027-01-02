@@ -1435,6 +1435,7 @@ jobs:
             tests/build_runners/test_duckdb_late_values_random.py \
             tests/build_runners/test_duckdb_late_values_odd_sources.py \
             tests/build_runners/test_duckdb_whole_numbers.py \
+            tests/build_runners/test_duckdb_keys_in_another_case.py \
             tests/build_runners/test_duckdb_csv_files_without_a_byte.py \
             tests/build_runners/test_duckdb_csv_lines_before_the_header.py \
             tests/build_runners/test_duckdb_json_records_with_many_keys.py \

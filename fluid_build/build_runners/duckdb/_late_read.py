@@ -12,7 +12,20 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import AbstractSet, Any, Callable, Dict, List, Mapping, Optional, Tuple, TypeVar, Union
+from typing import (
+    AbstractSet,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.source import AcquisitionMode
@@ -40,11 +53,13 @@ from ._late_values import (
     named,
     told,
 )
+from ._spellings import names_of, other_spellings, told_by, without_keys
 
 LOG = logging.getLogger(__name__)
 
 _FIRST, _WHOLE, _LEFT = "late_first_reads", "late_whole_reads", "late_values_left"
 _FAILED, _TOLD = "late_looks_failed", "late_values_told"
+_OTHERS, _NAMES = "late_other_spellings", "names_in_the_source"
 _T = TypeVar("_T")
 
 
@@ -60,6 +75,8 @@ class Stream:
     map_type: MapType
     cursor: str  # lower-cased
     watched: AbstractSet[str]  # lower-cased: a cursor, a mask, a partition or a check is on it
+    hidden: AbstractSet[str]  # lower-cased: the contract masks or restricts it
+    plain: Callable[[], str]  # its select with the options of the contract and nothing else
     table: Callable[[], Table]  # the one that an incremental load adds rows to
 
     @property
@@ -106,6 +123,64 @@ class Stream:
             raise DeclaredValueError(str(found))
         return found
 
+    def others(self, names: Sequence[str]) -> List[str]:
+        """Those of ``names``, the columns of a read of it, that are another spelling of a column
+        that the contract masks or restricts (:mod:`._spellings`). The source is asked once."""
+
+        def told(names: Sequence[str], asked: Sequence[str]) -> Mapping[str, AbstractSet[str]]:
+            kept = self.kept(_NAMES)
+            key = (self.ctx.run_id, self.name, *names)
+            if key not in kept:
+                select_sql = self.plain()
+                if self.reader == "csv":
+                    select_sql = files_with_a_byte(self, select_sql) or select_sql
+                said = told_by(self.con, self.reader, select_sql)(names, asked)
+                folders = self.folders() if self.reader == "json" else frozenset()
+                # DuckDB 1.5 gives a number to the name of a folder that a key has already.
+                kept[key] = {
+                    name: keys or folders.intersection(text.lower() for text in names_of(name))
+                    for name, keys in said.items()
+                }
+            found: Mapping[str, AbstractSet[str]] = kept[key]
+            return found
+
+        return other_spellings(names, self.hidden, told)
+
+    def folders(self) -> FrozenSet[str]:
+        """The columns, lower-cased, that the folders of its files name."""
+        return frozenset(_declared_types.folder_keys(self.con, self.ctx, self.name, self.reader))
+
+    def without_ruled_keys(self, select_sql: str, types: Mapping[str, str]) -> str:
+        """``select_sql``, a read of it with the columns ``types``, without the keys that the
+        contract masks or restricts where each record lands as a whole in a column ``json`` that
+        has no rule."""
+        if (
+            self.reader != "json"
+            or "json" not in types
+            or "json" in self.hidden
+            or not _declared_types.is_one_column(self.con, self.ctx, self.plain())
+        ):
+            return select_sql
+
+        def look() -> str:
+            sql = twice(lambda: without_keys(self.con, select_sql, types["json"], self.hidden))
+            if sql is None:
+                raise DeclaredValueError(
+                    "a record that is no object, such as a list, holds a key that the contract "
+                    "masks or restricts, and lands in a column 'json' without a rule. Nothing of "
+                    f"stream '{self.name}' was written and its position did not move. Write each "
+                    "record as an object."
+                )
+            if sql != select_sql:
+                LOG.warning(
+                    "duckdb.json.keys_left_out stream=%s: a record lands in one column 'json', "
+                    "without the keys that the contract masks or restricts.",
+                    self.name,
+                )
+            return sql
+
+        return self.once("ruled_keys", (select_sql,), look)
+
 
 def twice(look: Callable[[], _T]) -> _T:
     """What ``look`` gives, which is asked once more where it fails: an address can fail once. The
@@ -120,12 +195,16 @@ def twice(look: Callable[[], _T]) -> _T:
 
 
 def files_with_a_byte(stream: Stream, select_sql: str) -> Optional[str]:
-    """:func:`._late_csv.files_with_a_byte`, which a run asks once."""
+    """:func:`._late_csv.files_with_a_byte`, which a run asks once. Where the contract declares no
+    column, DuckDB ends at such a file only if it is the first one, and each folder counts for the
+    type of its column."""
     kept = stream.kept("csv_files_with_a_byte")
     key = (stream.ctx.run_id, select_sql)
     if key not in kept:
+        declared = _declared_types.declared_ducks(stream.expose, stream.map_type)
+        asked = " LIMIT 10" if declared else " LIMIT 1"
         try:
-            kept[key] = _late_csv.files_with_a_byte(stream.con, select_sql)
+            kept[key] = _late_csv.files_with_a_byte(stream.con, select_sql, asked)
         except Exception:  # noqa: BLE001 - the read itself says why
             return select_sql
     found: Optional[str] = kept[key]
@@ -168,7 +247,9 @@ def _json_as_a_whole(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Wh
     if sql != select_sql:
         had = types_of(stream.describe(select_sql))
         now = types_of(stream.describe(sql))
-        _say_taken(stream, [name for name, said in now.items() if had.get(name) != said])
+        others = stream.others(list(now))
+        more = [name for name, said in now.items() if had.get(name) != said]
+        _say_taken(stream, [name for name in more if name not in others])
     return sql, {}
 
 
@@ -216,7 +297,11 @@ def _with_every_row(stream: Stream, select_sql: str) -> str:
         rows = twice(lambda: _late_csv.rows_of(con, select_sql))
     except Exception:  # noqa: BLE001 - the run's own read says why
         return select_sql
-    files = _late_csv.files_that_lose_rows(con, select_sql, rows)
+    with_a_byte = _late_csv.files_with_a_byte(con, select_sql, "") or select_sql
+    by_name = _late_csv.by_name(con, with_a_byte)[0]
+    if rows >= _late_csv.rows_of(con, by_name):
+        return select_sql
+    files = _late_csv.files_without_such_lines(con, with_a_byte)
     if not files:
         return select_sql
     what = (
@@ -233,15 +318,14 @@ def _with_every_row(stream: Stream, select_sql: str) -> str:
             way_out,
         )
         return select_sql
-    sql = _late_csv.by_name(con, select_sql)[0]
-    first, every = types_of(stream.describe(select_sql)), types_of(stream.describe(sql))
+    first, every = types_of(stream.describe(select_sql)), types_of(stream.describe(by_name))
     # A date that the later file writes otherwise is a text by name.
     dates = [name for name, said in first.items() if said.startswith(("DATE", "TIME"))]
     if all(every.get(name) == first[name] for name in dates):
-        return sql
+        return by_name
     raise DeclaredValueError(
         f"{what} Nothing of stream '{stream.name}' was written and its position did not move. "
-        f"{way_out}"
+        "Write as many lines in each file, as the later ones write their dates otherwise."
     )
 
 
@@ -283,6 +367,7 @@ def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     of_csv = stream.kept(_LEFT).get(stream.of_its_table(select_sql), {})
     left = {n: why for n, why in of_csv.items() if stream.newer or n not in as_declared}
     left.update(found[2].left)
+    stream.kept(_OTHERS)[(stream.ctx.run_id, stream.name)] = list(found[2].others)
     _say_taken(stream, list(found[2].taken))
     stream.kept(_TOLD)[(stream.ctx.run_id, stream.name)] = frozenset(left)
     if left:
@@ -293,6 +378,12 @@ def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
 def has_other_values(stream: Stream, name: str) -> bool:
     """Whether later values of the column ``name`` are of another kind than those that land."""
     return name in stream.kept(_TOLD).get((stream.ctx.run_id, stream.name), ())
+
+
+def other_spellings_later(ctx: Any, stream: str) -> List[str]:
+    """The ``other_spellings`` of a masked or a restricted column that only a later record or file
+    of ``stream`` has, which :func:`whole_read` left out."""
+    return list(ctx.extras.get(_OTHERS, {}).get((ctx.run_id, stream), ()))
 
 
 def _say_taken(stream: Stream, names: List[str]) -> None:
@@ -350,7 +441,8 @@ def _around(stream: Stream) -> Around:
     table = stream.table() if stream.adds else None
     declared = frozenset(says if stream.newer else ())
     closed = stream.adds and not stream.newer
-    return Around(stream.cursor, stream.watched, refused, says, declared, closed, table)
+    others = stream.others
+    return Around(stream.cursor, stream.watched, others, refused, says, declared, closed, table)
 
 
 def _tell(stream: Stream, left: Mapping[str, Why]) -> None:

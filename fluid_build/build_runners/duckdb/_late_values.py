@@ -30,11 +30,13 @@ from __future__ import annotations
 
 import logging
 import re
+from types import MappingProxyType
 from typing import (
     AbstractSet,
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -60,7 +62,7 @@ from fluid_build.providers._duckdb_types import (
 from fluid_build.providers._sql_safety import quote_ansi_string_literal
 from fluid_build.util.excerpt import excerpt
 
-from ._declared_types import holds_every_value, is_a_twin
+from ._declared_types import holds_every_value
 from ._late_csv import (
     Describe,
     LateNumbers,
@@ -96,6 +98,7 @@ class Table(NamedTuple):
     types: Optional[Mapping[str, str]]  # by lower-cased name, ``None`` where they are not known
     columns: Optional[AbstractSet[str]] = None  # lower-cased: the only ones that it can have
     of_each: Optional[str] = None  # what holds each value as it is, in a file without types
+    written: Mapping[str, str] = MappingProxyType({})  # ``types`` as a Parquet file says them
 
 
 class Why(NamedTuple):
@@ -110,6 +113,7 @@ class Late(NamedTuple):
 
     taken: Dict[str, str]  # column: the type it lands with
     left: Dict[str, Why]  # column: why its late values are not taken
+    others: Sequence[str] = ()  # a masked or a restricted column in another spelling
 
 
 #: Another read of the same files, its types, and what comes late in it.
@@ -152,11 +156,6 @@ TOO_MANY_KEYS = Why(
     "the later records have so many other keys that these are data",
     "declare each of them, or put them into one object of the record and declare that as json",
 )
-A_TWIN = Why(
-    "its key differs only in case from that of a column with a cursor, a mask, a partition or a "
-    "check",
-    "write this key in one way in the source",
-)
 APART = Why(
     "DuckDB reads a later file otherwise than the first one, such as its dates or its quotes",
     "name dateformat, timestampformat, quote or delim in source.reader.options",
@@ -181,6 +180,7 @@ class Around(NamedTuple):
 
     cursor: str  # lower-cased
     watched: AbstractSet[str]  # lower-cased: a cursor, a mask, a partition or a check is on it
+    others: Callable[[Sequence[str]], List[str]]  # other spellings of a masked or restricted one
     refused: Callable[[str, str], bool]  # whether the contract has it in another type than this
     says: Mapping[str, str]  # by lower-cased name: the DuckDB type that the contract declares
     declared: AbstractSet[str]  # lower-cased: it lands as declared, so the table can take it
@@ -211,9 +211,12 @@ def late_in_json(
     had = {name: said for name, said in first.items() if name.lower() not in declared}
     asked = _with_another_type(had, every, JSON_ENDS)
     new = [name for name, said in every.items() if name not in first and tree_of(said) != NO_VALUE]
-    asked, new = _without_data(late, (first, every), asked, new, around)
+    others = around.others(list(every))
+    asked, new = _without_data(
+        late, (first, every), asked, [n for n in new if n not in others], around
+    )
     _sort(con, late, select_sql, whole, (first, every), asked, new, around, JSON_ENDS)
-    return whole, every, late
+    return whole, every, late._replace(others=[name for name in others if name not in first])
 
 
 def more_in_json(con: Any, select_sql: str, describe: Describe, around: Around) -> str:
@@ -229,7 +232,8 @@ def more_in_json(con: Any, select_sql: str, describe: Describe, around: Around) 
     if not _only_more(("STRUCT", trees), ("STRUCT", {n: tree_of(t) for n, t in every.items()})):
         return select_sql
     late = Late({}, {})
-    more = [name for name, said in every.items() if first.get(name) != said]
+    others = around.others(list(every))  # the caller leaves them out
+    more = [n for n, said in every.items() if first.get(n) != said and n not in others]
     _without_data(late, (first, every), [], more, around)
     if late.left or late.taken or _with_a_value(con, whole, more) is None:
         return select_sql  # DuckDB cannot read one of them to its end
@@ -282,13 +286,8 @@ def _without_data(
     """``asked`` and ``new``, the columns of two reads with these ``types``, without those that are
     not looked at, as the look alone can need gigabytes: later records have too many other keys,
     which are data. They are left, but for a new one that the contract declares, which is read as
-    that and has a value in a record. A key that is a watched one in another case is left too."""
+    that and has a value in a record."""
     first, every = types
-    late.left.update(
-        (name, A_TWIN)
-        for name in new
-        if is_a_twin(name, every) and name.rpartition("_")[0].lower() in around.watched
-    )
     undeclared = [name for name in new if name.lower() not in around.declared]
     if len(undeclared) > MANY_FIELDS:
         late.left.update(dict.fromkeys(undeclared, TOO_MANY_KEYS))
@@ -766,8 +765,13 @@ def _by_name(
 ) -> Found:
     of_csv = "read_csv" in select_sql.split("(", 1)[0].lower()
     every = types_of(describe(second_sql))
+    others = [name for name in around.others(list(every)) if name not in first]
     # Without the column of the cursor the run ends, as it always did.
-    new = [name for name in every if name not in first and name.lower() != around.cursor]
+    new = [
+        name
+        for name in every
+        if name not in first and name.lower() != around.cursor and name not in others
+    ]
     late = Late({}, {})
     asked = [] if of_csv else _with_another_type(first, every)
     if of_csv and new:
@@ -780,7 +784,7 @@ def _by_name(
         new = [name for name in new if name not in mixed]
     _sort(con, late, select_sql, second_sql, (first, every), asked, new, around)
     left = {name: OTHER_FILES if why == OTHER_TYPE else why for name, why in late.left.items()}
-    return second_sql, every, Late(late.taken, left)
+    return second_sql, every, Late(late.taken, left, others)
 
 
 def _types_that_hold(
@@ -863,29 +867,36 @@ _Kind = Tuple[Tuple[str, int, Optional[str]], ...]  # a column and its parts, as
 
 def _kinds_by_file(con: Any, select_sql: str) -> Dict[str, Dict[_Kind, str]]:
     """``{column, lower-cased: {how a file has it: one of these files}}`` of the Parquet files of
-    ``select_sql``. The schema of a file is a list: an object, and then its fields, which can be
-    named like a column."""
+    ``select_sql``."""
+    found: Dict[str, Dict[_Kind, str]] = {}
+    for file, name, kind in parquet_columns(con, select_sql):
+        found.setdefault(name.lower(), {}).setdefault(kind, file)
+    return found
+
+
+def parquet_columns(con: Any, select_sql: str) -> Iterator[Tuple[str, str, _Kind]]:
+    """Each column of the Parquet files of ``select_sql`` in order: its file, its name and how the
+    file has it. The schema of a file is a list: an object, and then its fields, which can be named
+    like a column."""
     files = select_sql.split("(", 1)[1]
     rows = con.execute(
         "SELECT file_name, column_id, name, coalesce(num_children, 0), duckdb_type "  # nosec B608
         f"FROM parquet_schema({files}"
     ).fetchall()
     rows.sort(key=lambda row: (row[0], row[1]))
-    found: Dict[str, Dict[_Kind, str]] = {}
     at = 0
     while at < len(rows):
         columns = int(rows[at][3])  # of the file
         at += 1
         for _ in range(columns):
-            file, name, open_parts = str(rows[at][0]), str(rows[at][2]).lower(), 1
+            file, name, open_parts = str(rows[at][0]), str(rows[at][2]), 1
             parts: List[Tuple[str, int, Optional[str]]] = []
             while open_parts:
                 _, _, part, below, said = rows[at]
                 parts.append((str(part) if parts else "", int(below), said))
                 open_parts += int(below) - 1
                 at += 1
-            found.setdefault(name, {}).setdefault(tuple(parts), file)
-    return found
+            yield file, name, tuple(parts)
 
 
 _DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)")
