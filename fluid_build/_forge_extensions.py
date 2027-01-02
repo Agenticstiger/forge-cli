@@ -52,6 +52,10 @@ STREAMS = "io.github.agenticstiger.forge.streams"
 SPARK = "io.github.agenticstiger.forge.spark"
 #: The extension of Kafka topics, schema registries and Protobuf field numbers.
 KAFKA = "io.github.agenticstiger.forge.kafka"
+#: The extension of alerts, Airflow settings and the upkeep of Iceberg tables.
+OPERATIONS = "io.github.agenticstiger.forge.operations"
+#: The extension of the compute class of a Snowflake build.
+SNOWFLAKE = "io.github.agenticstiger.forge.snowflake"
 
 #: How the name of each extension of Forge begins.
 _FAMILY = "io.github.agenticstiger.forge"
@@ -71,6 +75,10 @@ Steps = Tuple[Any, ...]
 
 _TWICE = "the contract has one at the old place too, {}."
 NO_PLACE = "this extension has no meaning at this place."
+_NEEDS = (
+    "this needs {}, which names the orchestrator that reads it: FLUID 0.7.7 asked for it "
+    "here too. Write it in the contract."
+)
 _NOT_IN_AN_ENVIRONMENT = (
     "an environment does not change this extension here. Change it in the contract, or in the "
     "overlay file of the environment."
@@ -227,15 +235,24 @@ class _Member:
     """A member of the object that takes the extension, or of an object in it."""
 
     old: Tuple[str, ...]
-    new: str
+    #: Where it goes below the extension: its member, and one below it when the extension keeps
+    #: several parts in one.
+    new: Tuple[str, ...]
     #: What the object has to say for the old place to be this part; elsewhere the member
     #: there is something else.
     of: Mapping[str, Tuple[str, ...]]
+    #: What FLUID 0.7.7 asked the object to say beside the part, so that it means something:
+    #: the place of the engine of an ``orchestration``.
+    needs: Tuple[str, ...] = ()
 
     @property
     def members(self) -> Tuple[str, ...]:
         """What the extension may hold of it."""
-        return (self.new,)
+        return self.new[:1]
+
+    def present(self, content: Mapping[str, Any]) -> bool:
+        """Whether ``content``, of the extension, holds the part."""
+        return _get(content, self.new, _NOTHING) is not _NOTHING
 
     def is_one(self, node: Any) -> bool:
         """Whether ``node`` is an object whose old place means this part. The values are read in
@@ -250,10 +267,12 @@ class _Member:
 
     def put(self, node: Any, content: Mapping[str, Any], here: Steps, read: "_Read") -> Any:
         """``node`` with the part at its old place. ``read`` is told what was done."""
-        node = _room(node, self.old[:-1], Mapping, (*here, self.new), read.made)
+        if self.needs and _get(node, self.needs, _NOTHING) is _NOTHING:
+            raise ExtensionNotRead((*here, *self.new), _NEEDS.format(".".join(self.needs)))
+        node = _room(node, self.old[:-1], Mapping, (*here, *self.new), read.made)
         if _get(node, self.old, _NOTHING) is not _NOTHING:
-            raise ExtensionNotRead((*here, self.new), _TWICE.format(".".join(self.old)))
-        return _with(node, self.old, content[self.new])
+            raise ExtensionNotRead((*here, *self.new), _TWICE.format(".".join(self.old)))
+        return _with(node, self.old, _get(content, self.new))
 
     def take(self, node: Any, read: "_Read") -> Any:
         """``node`` without the part at its old place."""
@@ -261,22 +280,22 @@ class _Member:
 
     def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
         """Where ``path`` stands in the extension; ``None`` when it is not in this part."""
-        if self.new not in read.content or path[: len(self.old)] != self.old:
+        if not self.present(read.content) or path[: len(self.old)] != self.old:
             return None
-        return (self.new, *path[len(self.old) :])
+        return (*self.new, *path[len(self.old) :])
 
     def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
         """``(from, to)`` of each thing that :meth:`out` moves: where it stands below ``node``,
         and where it goes in the extension."""
         if self._here(node):
-            yield self.old, (self.new,)
+            yield self.old, self.new
 
     def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
         """``node``, an object of 0.7.7, with the part in the extension ``name``."""
         if not self._here(node):
             return node
         value = _get(node, self.old)
-        return _with(_without(node, self.old), ("extensions", name, self.new), value)
+        return _with(_without(node, self.old), ("extensions", name, *self.new), value)
 
 
 @dataclass(frozen=True)
@@ -292,6 +311,9 @@ class _Entries:
     @property
     def members(self) -> Tuple[str, ...]:
         return (self.new, self.positions)
+
+    def present(self, content: Mapping[str, Any]) -> bool:
+        return any(member in content for member in self.members)
 
     def is_one(self, entry: Any) -> bool:
         return isinstance(entry, Mapping) and all(
@@ -387,6 +409,9 @@ class _Named:
     def members(self) -> Tuple[str, ...]:
         return (self.new,)
 
+    def present(self, content: Mapping[str, Any]) -> bool:
+        return self.new in content
+
     def _entries(self, node: Any) -> List[Any]:
         entries = _get(node, self.holder)
         return list(entries) if isinstance(entries, list) else []
@@ -478,20 +503,22 @@ def _room(node: Any, place: Tuple[str, ...], kind: type, where: Steps, made: Lis
         made.append("/".join(place))
         return _with(node, place, [] if kind is list else {})
     if not isinstance(found, kind):
-        holder = "output" if where[:1] == ("exposes",) else "build"
+        holder = {"exposes": "output", "extensions": "contract"}.get(str(where[0]), "build")
         raise ExtensionNotRead(where, f"{'.'.join(place)} of this {holder} cannot take it.")
     return node
 
 
 def _part(row: Mapping[str, Any]) -> _Part:
     """One row of the table."""
-    old, new = tuple(row["old"].split("/")), row["new"].split("/")[0]
+    old, new = tuple(row["old"].split("/")), tuple(row["new"].split("/"))
     if "where" in row:
         where = {key: tuple(values) for key, values in row["where"].items()}
-        return _Entries(old[:-1], new, where, row["positions"])
+        return _Entries(old[:-1], new[0], where, row["positions"])
     if "*" in old:
-        return _Named(old[: old.index("*")], old[-1], new)
-    return _Member(old, new, {key: tuple(values) for key, values in row.get("of", {}).items()})
+        return _Named(old[: old.index("*")], old[-1], new[0])
+    of = {key: tuple(values) for key, values in row.get("of", {}).items()}
+    needs = tuple(row["needs"].split("/")) if "needs" in row else ()
+    return _Member(old, new, of, needs)
 
 
 @lru_cache(maxsize=1)
@@ -544,9 +571,16 @@ class ForgeExtension:
 def forge_extensions() -> Tuple[ForgeExtension, ...]:
     """The extensions that this version of Forge reads, in the order of its table."""
     return tuple(
-        ForgeExtension(name, row["since"], row["protects"], row["required"], row["description"])
+        ForgeExtension(name, row["since"], row["protects"], _required(row), row["description"])
         for name, row in _entries().items()
     )
+
+
+def _required(entry: Mapping[str, Any]) -> str:
+    """The ``required`` of one extension: a row that asks for an entry makes it say so."""
+    if entry["required"] == "no" and any(row.get("requires") for row in entry["moves"]):
+        return "when it says so"
+    return str(entry["required"])
 
 
 # ── what a contract lists in requiredExtensions ───────────────────────────────
@@ -559,8 +593,6 @@ def _asks(name: str, kind: str, content: Mapping[str, Any]) -> Optional[str]:
     entry = _entries()[name]
     if entry["required"] == "always":
         return ""
-    if entry["required"] != "when it says so":
-        return None
     for row in entry["moves"]:
         wanted, member = row.get("requires"), str(row["new"]).split("/")[0]
         if row["at"] == kind and wanted and member in content:
@@ -681,7 +713,7 @@ def _topics_of_no_topic(contract: Any) -> List[Tuple[Steps, str]]:
     (part,) = (
         p
         for p in _table()[KAFKA]["exposes/*/binding"]
-        if isinstance(p, _Member) and p.new == "topic"
+        if isinstance(p, _Member) and p.new == ("topic",)
     )
 
     def note(kind: str, node: Any, path: Steps) -> Any:
@@ -781,18 +813,37 @@ def _read(kind: str, node: Any, path: Steps) -> Any:
             raise ExtensionNotRead(here, "an extension is an object.")
         if _marked(content):
             continue
-        known = sorted(member for part in parts for member in part.members)
-        for member in content:
-            if member not in known:
-                why = f"this extension has no such member here. It has {', '.join(known)}."
-                raise ExtensionNotRead((*here, member), why)
+        _refuse_unknown_members(content, parts, here)
         done = _Read(content, parts, made=[], put={})
         for part in parts:
-            if any(member in content for member in part.members):
+            if part.present(content):
                 node = part.put(node, content, here, done)
         mark = {"at": kind, "made": done.made, "put": done.put, "by": _BY_FORGE}
         node = _with(node, ("extensions", name), {**content, READ_MARK: mark})
     return node
+
+
+def _refuse_unknown_members(content: Mapping[str, Any], parts: List[_Part], here: Steps) -> None:
+    """Refuse a member of ``content`` that no part of ``parts`` keeps there, at either level."""
+    known = sorted({member for part in parts for member in part.members})
+    below: Dict[str, List[str]] = {}
+    for part in parts:
+        if isinstance(part, _Member) and len(part.new) > 1:
+            below.setdefault(part.new[0], []).append(part.new[1])
+    for member, held in content.items():
+        if member not in known:
+            why = f"this extension has no such member here. It has {', '.join(known)}."
+            raise ExtensionNotRead((*here, member), why)
+        if member not in below:
+            continue
+        inside = sorted(below[member])
+        if not isinstance(held, Mapping):
+            why = f"this is an object, with {' or '.join(inside)}."
+            raise ExtensionNotRead((*here, member), why)
+        for name in held:
+            if name not in inside:
+                why = f"this extension has no such member here. It has {', '.join(inside)}."
+                raise ExtensionNotRead((*here, member, name), why)
 
 
 @dataclass(frozen=True)
@@ -849,7 +900,7 @@ def _written(value: Any, done: Dict[int, Any]) -> Any:
     for _name, read in reads:
         changed = True
         for part in read.parts:
-            if part.new in read.content:
+            if part.present(read.content):
                 out = part.take(out, read)
     # Only now: one extension may have made the object that another one put a part into.
     made = {place for _name, read in reads for place in read.made}
@@ -896,8 +947,8 @@ def held_below(node: Any) -> List[Tuple[Steps, Steps]]:
         if read is None:
             continue
         for part in read.parts:
-            if isinstance(part, _Member) and part.new in read.content:
-                found.append((part.old, ("extensions", name, part.new)))
+            if isinstance(part, _Member) and part.present(read.content):
+                found.append((part.old, ("extensions", name, *part.new)))
     return found
 
 
@@ -928,6 +979,8 @@ def used(contract: Any) -> FrozenSet[str]:
 
 def _kind(path: Steps) -> Optional[str]:
     """Which kind of object takes an extension at ``path``; ``None`` for no such object."""
+    if not path:
+        return "contract"
     if path[:1] == ("build",) and len(path) == 1:  # a legacy ``build:``
         return "builds/*"
     if path[:1] == ("builds",) and len(path) == 2:
@@ -945,7 +998,7 @@ def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]
     """``(the extension, the place in it)`` of what stands at ``path`` of ``contract``, a
     place of 0.7.7, when this version of Forge reads it from that extension; else ``None``."""
     path = tuple(path)
-    for end in range(len(path) - 1, 0, -1):  # the object that takes the extension
+    for end in range(len(path) - 1, -1, -1):  # the object that takes the extension
         kind = _kind(path[:end])
         if kind is None:
             continue

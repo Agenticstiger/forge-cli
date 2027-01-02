@@ -52,18 +52,6 @@ _MEMBERS = {
     "exposes/*/semantics/entities/*/lifecycle": "the life cycle of an entity",
     "exposes/*/semantics/relationships/*/minChildren": "the fewest children of a relationship",
 }
-#: The containers 0.7.7 added under ``packaging``: in 0.8.0 the object takes any name.
-_CONTAINERS = (
-    "athenaWorkgroup",
-    "emrApplication",
-    "kmsKey",
-    "lfTagVocabulary",
-    "mwaaEnvironment",
-    "schemaRegistry",
-)
-for _name in _CONTAINERS:
-    _MEMBERS[f"packaging/containers/{_name}"] = f"the {_name} container"
-    _MEMBERS[f"exposes/*/binding/packaging/containers/{_name}"] = f"the {_name} container"
 # A legacy ``build:`` holds what an item of ``builds`` holds.
 _MEMBERS.update(
     {
@@ -73,8 +61,8 @@ _MEMBERS.update(
     }
 )
 
-#: The old places that stand in an object the 0.8.0 schema lets take any member (``packaging.
-#: containers`` takes any name). The specification gives such a part no meaning, only advice, so
+#: The old places that stand in an object the 0.8.0 schema lets take any member. The
+#: specification gives such a part no meaning, only advice, so
 #: the check of a contract (``FluidSchemaManager.validate_contract``) accepts it and judges the
 #: rest without it. ``fluid validate`` and every command that acts refuse it like the others.
 _ADVISED_PLACES = (
@@ -88,8 +76,6 @@ _ADVISED_PLACES = (
     "exposes/*/iceberg/maintenance",
     "exposes/*/binding/properties/registry",
     "exposes/*/binding/properties/topic",
-    *(f"packaging/containers/{name}" for name in _CONTAINERS),
-    *(f"exposes/*/binding/packaging/containers/{name}" for name in _CONTAINERS),
 )
 _ADVISED = frozenset(_ADVISED_PLACES) | {
     place.replace("builds/*/", "build/", 1) for place in _ADVISED_PLACES

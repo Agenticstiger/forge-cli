@@ -4,8 +4,8 @@
 """Forge's own extensions of a 0.8.0 contract: each part comes to the place where the engines
 read it, and the written form comes back exactly.
 
-Most of it runs on some hundred made-up contracts with the parts of all four extensions in every
-place.
+Most of it runs on some hundred made-up contracts with the parts of every extension in each of
+its places.
 """
 
 from __future__ import annotations
@@ -132,16 +132,57 @@ def _build(rng: random.Random, number: int) -> Dict[str, Any]:
     return build
 
 
+def _orchestration(rng: random.Random) -> Dict[str, Any]:
+    """An ``orchestration`` of 0.7.7, with the Airflow settings of the operations extension."""
+    airflow: Dict[str, Any] = {}
+    if rng.random() < 0.5:
+        airflow["poolPerOutputTable"] = rng.choice([True, False])
+    if rng.random() < 0.5:
+        airflow["taskRunner"] = {"kind": rng.choice(["bash", "container"])}
+    if rng.random() < 0.3:
+        airflow["dagId"] = "loans"
+    held: Dict[str, Any] = {"engine": "airflow"}
+    if airflow or rng.random() < 0.2:
+        held["airflow"] = airflow
+    return held
+
+
+def _operate(contract: Dict[str, Any], rng: random.Random) -> Dict[str, Any]:
+    """``contract`` with the parts of the operations and Snowflake extensions in places."""
+    if rng.random() < 0.5:
+        routes = [{"name": f"r{i}", "kind": "slack"} for i in _some(rng, 3)]
+        contract["alerts"] = {"sla": "PT4H", "routes": routes}
+    if rng.random() < 0.6:
+        contract["orchestration"] = _orchestration(rng)
+    for build in contract["builds"]:
+        execution: Dict[str, Any] = {}
+        if rng.random() < 0.4:
+            execution["orchestration"] = _orchestration(rng)
+        if rng.random() < 0.4:
+            execution["runtime"] = {"resources": {"computeClass": rng.choice(["s", "l"])}}
+            if rng.random() < 0.5:
+                execution["runtime"]["platform"] = "snowflake"
+        if execution or rng.random() < 0.1:
+            build["execution"] = execution
+    for expose in contract["exposes"]:
+        if rng.random() < 0.4:
+            expose["iceberg"] = {"maintenance": {"backend": "glue", "runEveryHours": 12}}
+            if rng.random() < 0.5:
+                expose["iceberg"]["writeFormat"] = "parquet"
+    return contract
+
+
 def _old(seed: int) -> Dict[str, Any]:
     """A contract of 0.7.7 with the parts of every extension wherever it takes them."""
     rng = random.Random(seed)
-    return {
+    contract = {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",
         "id": "library.loans",
         "builds": [_build(rng, i) for i in _some(rng, 3)],
         "exposes": [_expose(rng, f"out_{i}") for i in range(rng.randint(1, 3))],
     }
+    return _operate(contract, random.Random(f"operations {seed}"))
 
 
 def _new(seed: int) -> Dict[str, Any]:

@@ -27,7 +27,10 @@ _LISTS = ("errors", "warnings", "notes")
 #: ``exposes[orders].contract.dq.rules[late]``, ``builds[load].properties.stream``, and
 #: ``/exposes/0/contract/dq/rules/1``.
 _DOTTED = re.compile(r"(?:exposes|builds)\[[^\]\s]+\](?:\.[A-Za-z_][\w-]*|\[[^\]\s]*\])*")
-_POINTER = re.compile(r"/(?:exposes|builds)/\d+(?:/[\w~.-]*[\w~-])*")
+#: The parts of the contract itself; a URL that holds one of these words is no pointer.
+_POINTER = re.compile(
+    r"(?:/(?:exposes|builds)/\d+|(?<![\w.~%/-])/(?:alerts|orchestration))(?:/[\w~.-]*[\w~-])*"
+)
 _SEGMENT = re.compile(r"\[([^\]]*)\]|\.?([A-Za-z_][\w-]*)")
 #: A place of 0.7.7 that a message names without saying which expose or build: its extension,
 #: and its place in the extension.
@@ -45,9 +48,34 @@ _BARE = {
     "properties.sink.changes": ("STREAMS", "changes"),
     "sink.changes": ("STREAMS", "changes"),
 }
-_HINT = re.compile(
-    rf"(?<![\w.\]/])(?:{'|'.join(map(re.escape, sorted(_BARE, key=len, reverse=True)))})(?![\w-])"
-)
+#: Those of the operations and Snowflake extensions, which a message may name for a contract
+#: that has none of them: "set alerts.defaults: false".
+_TOOLS = {
+    "alerts.routes": ("OPERATIONS", "alerts.routes"),
+    "alerts.sla": ("OPERATIONS", "alerts.sla"),
+    "alerts.defaults": ("OPERATIONS", "alerts.defaults"),
+    "execution.orchestration.airflow.poolPerOutputTable": (
+        "OPERATIONS",
+        "airflow.poolPerOutputTable",
+    ),
+    "execution.orchestration.airflow.taskRunner": ("OPERATIONS", "airflow.taskRunner"),
+    "orchestration.airflow.poolPerOutputTable": ("OPERATIONS", "airflow.poolPerOutputTable"),
+    "orchestration.airflow.taskRunner": ("OPERATIONS", "airflow.taskRunner"),
+    "iceberg.maintenance": ("OPERATIONS", "icebergMaintenance"),
+    "execution.runtime.resources.computeClass": ("SNOWFLAKE", "computeClass"),
+    "resources.computeClass": ("SNOWFLAKE", "computeClass"),
+}
+_BARE.update(_TOOLS)
+
+
+def _hints(places: Mapping[str, Tuple[str, str]]) -> "re.Pattern[str]":
+    """Each of ``places`` on its own, or behind the ``builds[].`` of a hint."""
+    names = "|".join(map(re.escape, sorted(places, key=len, reverse=True)))
+    return re.compile(rf"(?<![\w.\]/])((?:builds|exposes)\[\]\.)?({names})(?![\w-])")
+
+
+_HINT = _hints(_BARE)
+_TOOL_HINT = _hints(_TOOLS)
 
 
 def place(holder: Any, *path: Any) -> str:
@@ -63,10 +91,24 @@ def place(holder: Any, *path: Any) -> str:
 
 def text(message: str, contract: Any) -> str:
     """``message`` with each place of ``contract``, which has the form for the engines, as its
-    author wrote it. ``message`` itself for a contract without an extension of Forge."""
+    author wrote it. For a contract without an extension of Forge, only a 0.8 one is told where
+    an alert, an Airflow setting, an upkeep or a compute class stands, and nothing else is
+    changed."""
     from fluid_build._forge_extensions import used
 
-    return _text(message, contract) if used(contract) else message
+    if used(contract):
+        return _text(message, contract)
+    if isinstance(contract, Mapping) and from_08_on(contract.get("fluidVersion")):
+        return _TOOL_HINT.sub(_bare, message)
+    return message
+
+
+def pointer(found: str, contract: Any) -> str:
+    """The JSON Pointer ``found`` into ``contract``, in the form for the engines, as one into
+    the written contract."""
+    from fluid_build._forge_extensions import used
+
+    return _pointer(found, contract) if used(contract) else found
 
 
 #: Under ``"contract"``, the 0.8 contract that the running command read last, in the form for
@@ -112,21 +154,16 @@ def so_far(result: Any) -> Tuple[int, ...]:
 
 def as_the_author_wrote(result: Any, engines: Any, since: Sequence[int]) -> None:
     """Give each finding of ``result`` after ``since``, made on ``engines``, the places of the
-    written contract. Nothing changes for a contract without an extension of Forge."""
-    from fluid_build._forge_extensions import used
-
-    if not used(engines):
-        return
+    written contract, as :func:`text` does."""
     result.read_for_engines = engines  # for the advice that is added when a report is built
     for name, start in zip(_LISTS, since, strict=True):
         messages: List[str] = getattr(result, name)
         for position in range(start, len(messages)):
             old = messages[position]
-            new = messages[position] = _text(old, engines)
+            new = messages[position] = text(old, engines)
             if old in result.issue_meta:
-                event, pointer, fix = result.issue_meta.pop(old)
-                moved = _pointer(pointer, engines)
-                result.issue_meta[new] = (event, moved, _text(fix, engines))
+                event, at, fix = result.issue_meta.pop(old)
+                result.issue_meta[new] = (event, pointer(at, engines), text(fix, engines))
             for tagged in (result.note_parts, result.spec_ids):
                 if old in tagged:
                     tagged[new] = tagged.pop(old)
@@ -155,15 +192,15 @@ def _pointer(pointer: str, document: Any) -> str:
 def _text(message: str, document: Any) -> str:
     message = _DOTTED.sub(lambda found: _dotted(found.group(0), document), message)
     message = _POINTER.sub(lambda found: _pointer(found.group(0), document), message)
-    return _HINT.sub(lambda found: _bare(found.group(0)), message)
+    return _HINT.sub(_bare, message)
 
 
-def _bare(place: str) -> str:
-    """``place`` of :data:`_BARE` as the extension has it."""
+def _bare(found: "re.Match[str]") -> str:
+    """A place of :data:`_BARE` as the extension has it."""
     from fluid_build import _forge_extensions
 
-    extension, member = _BARE[place]
-    return f"extensions.{getattr(_forge_extensions, extension)}.{member}"
+    extension, member = _BARE[found.group(2)]
+    return f"{found.group(1) or ''}extensions.{getattr(_forge_extensions, extension)}.{member}"
 
 
 def _dotted(place: str, document: Any) -> str:

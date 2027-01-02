@@ -16,13 +16,21 @@ import pytest
 
 from fluid_build import _schema_versions, _tool_parts
 from fluid_build._contract_loader import refuse_unknown_contract
-from fluid_build._forge_extensions import DATA_RULES, KAFKA, SPARK, STREAMS
+from fluid_build._forge_extensions import (
+    DATA_RULES,
+    KAFKA,
+    OPERATIONS,
+    SNOWFLAKE,
+    SPARK,
+    STREAMS,
+)
 from fluid_build.api.contract import load_contract_from_dict
 from fluid_build.build_runners._sink_changes import change_errors
 from fluid_build.cli import main
 from fluid_build.cli._common import CLIError
 from fluid_build.forge.core.plan_digest import compute_contract_digest
 from fluid_build.iac.kafka_topics import is_kafka_topic
+from fluid_build.iac.packaging import PREVIEW_CONTAINER_KINDS
 from fluid_build.iac.providers.kafka import contract_refusals
 from fluid_build.schema_authoring import authoring_schema_path
 from fluid_build.schema_manager import (
@@ -217,6 +225,13 @@ _HELD = {
     "builds/*/properties/parameters/spark": SPARK,
     "exposes/*/binding/properties/registry": KAFKA,
     "exposes/*/contract/schema/*/protobuf": KAFKA,
+    "alerts": OPERATIONS,
+    "orchestration/airflow/poolPerOutputTable": OPERATIONS,
+    "orchestration/airflow/taskRunner": OPERATIONS,
+    "builds/*/execution/orchestration/airflow/poolPerOutputTable": OPERATIONS,
+    "builds/*/execution/orchestration/airflow/taskRunner": OPERATIONS,
+    "exposes/*/iceberg/maintenance": OPERATIONS,
+    "builds/*/execution/runtime/resources/computeClass": SNOWFLAKE,
 }
 
 
@@ -238,7 +253,8 @@ def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
     assert len(errors) == 1, errors
     assert errors[0].startswith(f"{at}: ")
     if place in _HELD:  # a part Forge reads: where it stands now
-        owner = "/builds/0/" if place.startswith("builds/") else "/exposes/0/"
+        owners = {"builds": "/builds/0/", "exposes": "/exposes/0/"}
+        owner = owners.get(place.split("/")[0], "/")
         assert f"stands in the extension {_HELD[place]}, at {owner}" in errors[0]
     else:
         assert "comes back as an extension of Forge" in errors[0]
@@ -367,7 +383,7 @@ def test_every_member_that_left_the_contract_has_a_place_here() -> None:
         ),
         "exposePolicy/privacy/perturbation",
         "exposePolicy/privacy/sensitiveSums",
-        *(f"packaging/containers/{name}" for name in _tool_parts._CONTAINERS),
+        *(f"packaging/containers/{name}" for name in PREVIEW_CONTAINER_KINDS),
         "runtime/resources/computeClass",
         "semanticModel/entities/lifecycle",
         "semanticRelationship/minChildren",

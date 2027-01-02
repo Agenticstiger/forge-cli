@@ -1,5 +1,5 @@
 {
-  "description": "Where each part of FLUID 0.7.7 that belongs to Forge stands in a contract of FLUID 0.8.0: in an extension of Forge. 'at' is the object that takes the extension, 'old' the place below it in 0.7.7, and 'new' the member of the extension. An old place that ends in '*' names the entries of a list that 'where' describes; 'positions' holds their places in that list, and without it they stand at its end. A '{name}' in the new place is the name of the entry that held the member. This version of Forge reads the extensions that are listed here. Of each, 'since' is the first fluidVersion that has it, 'protects' whether it can limit access or hide values, and 'required' whether a contract lists it in requiredExtensions: 'no', 'always' or 'when it says so'. With 'when it says so', a row says what makes it: 'requires' is true for a member that is there at all, or the values of it that do. A row with 'of' names what the object has to say for the old place to be this part; elsewhere the old place is something else and stays.",
+  "description": "Where each part of FLUID 0.7.7 that belongs to Forge stands in a contract of FLUID 0.8.0: in an extension of Forge. 'at' is the object that takes the extension, 'old' the place below it in 0.7.7, and 'new' the member of the extension. An old place that ends in '*' names the entries of a list that 'where' describes; 'positions' holds their places in that list, and without it they stand at its end. A '{name}' in the new place is the name of the entry that held the member, and a '/' in it is an object of the extension. 'needs' is what the object has to say beside the part, as 0.7.7 asked. This version of Forge reads the extensions that are listed here. Of each, 'since' is the first fluidVersion that has it, 'protects' whether it can limit access or hide values, and 'required' whether a contract lists it in requiredExtensions: 'no', 'always' or 'when it says so'. With 'when it says so', a row says what makes it: 'requires' is true for a member that is there at all, or the values of it that do. A row with 'of' names what the object has to say for the old place to be this part; elsewhere the old place is something else and stays.",
   "from": "0.7.7",
   "extensions": {
     "io.github.agenticstiger.forge.data-rules": {
@@ -67,6 +67,49 @@
         },
         {"at": "exposes/*/binding", "old": "properties/registry", "new": "registry"},
         {"at": "column", "old": "protobuf", "new": "protobuf"}
+      ]
+    },
+    "io.github.agenticstiger.forge.operations": {
+      "description": "Alerts, Airflow settings and the upkeep of Iceberg tables.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "no",
+      "moves": [
+        {"at": "contract", "old": "alerts", "new": "alerts"},
+        {
+          "at": "contract",
+          "old": "orchestration/airflow/poolPerOutputTable",
+          "new": "airflow/poolPerOutputTable",
+          "needs": "orchestration/engine"
+        },
+        {
+          "at": "contract",
+          "old": "orchestration/airflow/taskRunner",
+          "new": "airflow/taskRunner",
+          "needs": "orchestration/engine"
+        },
+        {
+          "at": "builds/*",
+          "old": "execution/orchestration/airflow/poolPerOutputTable",
+          "new": "airflow/poolPerOutputTable",
+          "needs": "execution/orchestration/engine"
+        },
+        {
+          "at": "builds/*",
+          "old": "execution/orchestration/airflow/taskRunner",
+          "new": "airflow/taskRunner",
+          "needs": "execution/orchestration/engine"
+        },
+        {"at": "exposes/*", "old": "iceberg/maintenance", "new": "icebergMaintenance", "requires": false}
+      ]
+    },
+    "io.github.agenticstiger.forge.snowflake": {
+      "description": "Compute classes of a Snowflake build.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "no",
+      "moves": [
+        {"at": "builds/*", "old": "execution/runtime/resources/computeClass", "new": "computeClass"}
       ]
     }
   }

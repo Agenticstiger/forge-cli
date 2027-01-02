@@ -35,8 +35,11 @@ Design rules (all load-bearing, see the RFC):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 from enum import Enum
-from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
+
+from .._schema_versions import from_08_on
 
 __all__ = [
     "CONTAINER_KINDS",
@@ -51,6 +54,7 @@ __all__ = [
     "binds_cluster",
     "container_kinds_for_platforms",
     "resolve_packaging",
+    "shared_only_refusal",
     "validate_packaging_block",
     "validate_overlay_packaging",
 ]
@@ -348,10 +352,12 @@ class _Block:
     containers: Mapping[str, str]
 
 
-def _check_container(kind: Any, value: Any, *, where: str) -> None:
+def _check_container(kind: Any, value: Any, *, where: str, open_kinds: bool = False) -> None:
     """Refuse one ``containers`` entry: an unknown kind, a mode other than
-    ``isolated`` / ``shared``, or ``isolated`` on a shared-only kind."""
-    if kind not in _DECLARABLE_KINDS:
+    ``isolated`` / ``shared``, or ``isolated`` on a shared-only kind. With
+    ``open_kinds`` (FLUID 0.8.0: a kind can have a name of its own) an unknown
+    kind is no error."""
+    if kind not in _DECLARABLE_KINDS and not open_kinds:
         raise PackagingError(
             "invalid-container-kind",
             f"{where}.containers has unknown container kind {kind!r} — "
@@ -371,7 +377,7 @@ def _check_container(kind: Any, value: Any, *, where: str) -> None:
         )
 
 
-def _parse_block(raw: Any, *, where: str) -> _Block:
+def _parse_block(raw: Any, *, where: str, open_kinds: bool = False) -> _Block:
     """Validate one raw ``packaging`` mapping → :class:`_Block` or raise."""
     if not isinstance(raw, Mapping):
         raise PackagingError(
@@ -415,8 +421,9 @@ def _parse_block(raw: Any, *, where: str) -> _Block:
                 f"{where}.containers must be a mapping, got {type(containers_raw).__name__}",
             )
         for kind, value in containers_raw.items():
-            _check_container(kind, value, where=where)
-            containers[str(kind)] = str(value)
+            _check_container(kind, value, where=where, open_kinds=open_kinds)
+            if kind in _DECLARABLE_KINDS:  # forge does nothing with another one
+                containers[str(kind)] = str(value)
 
     return _Block(mode=mode, pool=pool, pool_manifest=manifest, containers=containers)
 
@@ -574,7 +581,12 @@ def resolve_packaging(contract: Mapping[str, Any]) -> PackagingResolution:
     # purpose and the difference is pinned by a test.
     contract_binds_cluster = binds_cluster(platforms)
 
-    top = _parse_block(top_raw, where="packaging") if top_raw is not None else None
+    open_kinds = from_08_on(contract.get("fluidVersion"))
+    top = (
+        _parse_block(top_raw, where="packaging", open_kinds=open_kinds)
+        if top_raw is not None
+        else None
+    )
     if top is not None:
         contract_decisions, contract_preview, pool, manifest = _effective(
             top, base=None, where="packaging", cluster_applicable=contract_binds_cluster
@@ -614,7 +626,7 @@ def resolve_packaging(contract: Mapping[str, Any]) -> PackagingResolution:
                 )
             continue
         where = f"exposes[{index}].binding.packaging"
-        block = _parse_block(raw, where=where)
+        block = _parse_block(raw, where=where, open_kinds=open_kinds)
         decisions, epreview, epool, emanifest = _effective(
             block, base=top, where=where, cluster_applicable=expose_cluster
         )
@@ -651,6 +663,55 @@ def resolve_packaging(contract: Mapping[str, Any]) -> PackagingResolution:
 # ---------------------------------------------------------------------
 
 
+def _declared_containers(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Any, Any]]:
+    """``(where, kind, value)`` of every entry of every ``packaging.containers``, the
+    contract's and each binding's."""
+    exposes = contract.get("exposes")
+    blocks = [("packaging", contract.get("packaging"))]
+    for index, expose in enumerate(exposes if isinstance(exposes, (list, tuple)) else []):
+        binding = expose.get("binding") if isinstance(expose, Mapping) else None
+        if isinstance(binding, Mapping):
+            blocks.append((f"exposes[{index}].binding.packaging", binding.get("packaging")))
+    for where, block in blocks:
+        containers = block.get("containers") if isinstance(block, Mapping) else None
+        if isinstance(containers, Mapping):
+            for kind, value in containers.items():
+                yield where, kind, value
+
+
+def _unknown_kinds(contract: Mapping[str, Any]) -> List[str]:
+    """A warning for each container of a 0.8.0 contract whose kind forge does not know."""
+    if not from_08_on(contract.get("fluidVersion")):
+        return []
+    known = {kind.casefold(): kind for kind in _DECLARABLE_KINDS}
+    warnings = []
+    for where, kind, _value in _declared_containers(contract):
+        if kind in _DECLARABLE_KINDS:
+            continue
+        near = get_close_matches(str(kind).casefold(), known, 1)
+        meant = f" Did you mean {known[near[0]]}?" if near else ""
+        warnings.append(
+            f"{where}.containers.{str(kind)[:64]}: forge knows no container of this kind, "
+            f"so it does nothing with it.{meant}"
+        )
+    return warnings
+
+
+def shared_only_refusal(contract: Mapping[str, Any]) -> Optional[str]:
+    """Why no command acts on a 0.8.0 ``contract`` that gives this product a container it
+    can only refer to, or ``None``. The 0.8.0 schema takes any kind with either value, so
+    forge itself refuses what the schema of 0.7.7 refused."""
+    if not isinstance(contract, Mapping) or not from_08_on(contract.get("fluidVersion")):
+        return None
+    for where, kind, value in _declared_containers(contract):
+        if kind in SHARED_ONLY_CONTAINER_KINDS and value != "shared":
+            try:
+                _check_container(kind, value, where=where)
+            except PackagingError as exc:
+                return f"packaging ({exc.kind}): {exc}."
+    return None
+
+
 def validate_packaging_block(contract: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
     """Validate-time gate for the ``packaging`` block. Returns
     ``(errors, warnings)``.
@@ -671,6 +732,8 @@ def validate_packaging_block(contract: Mapping[str, Any]) -> Tuple[List[str], Li
         # ``(kind)`` not ``[kind]`` — the rich text renderer reads square
         # brackets as markup and swallows the tag.
         errors.append(f"packaging ({exc.kind}): {exc}")
+    if isinstance(contract, Mapping):
+        warnings.extend(_unknown_kinds(contract))
     return errors, warnings
 
 

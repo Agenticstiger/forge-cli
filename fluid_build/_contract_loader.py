@@ -390,7 +390,8 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
     Raises:
         CLIError: ``contract_version_unknown``, ``contract_preview_replaced``,
             ``contract_required_extension_unknown``, ``contract_tool_part_not_read``,
-            ``contract_column_type_not_read`` or ``contract_name_unknown``.
+            ``contract_column_type_not_read``, ``contract_name_unknown`` or
+            ``contract_packaging``.
     """
     from fluid_build import _open_names, _schema_versions
 
@@ -407,6 +408,14 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
             "contract_name_unknown",
             {"message": f"{unread} Nothing was built."},
         )
+    if names:
+        from fluid_build.iac.packaging import shared_only_refusal
+
+        refused = shared_only_refusal(contract)
+        if refused is not None:
+            raise _UnknownContract(
+                1, "contract_packaging", {"message": f"{refused} Nothing was built."}
+            )
     from fluid_build._spec_results import warn_of_unreferenced_secrets
 
     # Every command that acts comes this way; ``fluid validate`` shows all the advice itself,

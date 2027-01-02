@@ -40,12 +40,25 @@ def test_the_extensions_this_version_reads() -> None:
         "no",
     )
     assert rules.description == "Rules about valid data."
-    assert set(records) == ext.names() == {RULES, ext.STREAMS, ext.SPARK, ext.KAFKA}
+    assert (
+        set(records)
+        == ext.names()
+        == {
+            RULES,
+            ext.STREAMS,
+            ext.SPARK,
+            ext.KAFKA,
+            ext.OPERATIONS,
+            ext.SNOWFLAKE,
+        }
+    )
     assert {name: record.required for name, record in records.items()} == {
         RULES: "no",
         ext.STREAMS: "when it says so",
         ext.SPARK: "no",
         ext.KAFKA: "no",
+        ext.OPERATIONS: "no",
+        ext.SNOWFLAKE: "no",
     }
     with pytest.raises(AttributeError):
         rules.name = "other"  # type: ignore[misc]
