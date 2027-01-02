@@ -114,6 +114,7 @@ def test_nothing_is_said_of_options_that_are_read(
     assert _validated(_document(version, streams, options, fmt), capsys) == []
 
 
+@pytest.mark.own_version  # it says what a contract before FLUID 0.8 does
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("given", [{"id": "BIGINT"}, ["BIGINT"], None])
 def test_a_list_a_mapping_or_null_for_a_csv_source(
