@@ -310,7 +310,7 @@ def _written_to_the_engines() -> Dict[str, Callable[[Dict[str, Any]], Any]]:
 
     return {
         "masks": lambda c: masking_rules(c["exposes"][0]),
-        "columns": lambda c: restricted_columns(c["exposes"][0]),
+        "columns": lambda c: set(restricted_columns(c["exposes"][0])),
         "gate": lambda c: declared_masking_columns(c["exposes"][0]),
         "profile": lambda c: is_profile(c["exposes"][1]),
         "producer": lambda c: declares_external_producer(c["exposes"][2]),
@@ -403,6 +403,18 @@ def test_a_wrong_mask_is_named_where_it_stands() -> None:
         masking_rules(ext.for_engines(product)["exposes"][0])
 
     assert str(caught.value).startswith(f"exposes[trips].extensions.{ext.PRIVACY}.masking: ")
+
+
+def test_a_column_that_a_port_leaves_out_names_its_mask() -> None:
+    from fluid_build.policy.column_selection import restricted_columns
+
+    found = restricted_columns(ext.for_engines(new_product())["exposes"][0])
+
+    assert found == {
+        "fee": f"extensions.{ext.PRIVACY}.masking[0]",
+        "trip_id": "policy.privacy.masking[0]",
+        "day": f"extensions.{ext.PRIVACY}.masking[1]",
+    }
 
 
 def test_validate_names_the_list_in_which_the_mask_stands(work: Path) -> None:

@@ -352,5 +352,15 @@ def restricted_columns(exposure: Any) -> Dict[str, str]:
                 "policy.privacy.masking is not a list of rules that each name a column",
                 "Write masking as a list, each rule with column and strategy.",
             )
-        add(column, f"policy.privacy.masking[{index}]")
+        add(column, _mask_place(exposure, index))
     return found
+
+
+def _mask_place(exposure: Mapping[str, Any], index: int) -> str:
+    """Where the author wrote the mask at ``index``: one that distorts stands in an extension of
+    Forge from FLUID 0.8 on."""
+    if not exposure.get("extensions"):
+        return f"policy.privacy.masking[{index}]"
+    from fluid_build._written_places import place
+
+    return place(exposure, "policy", "privacy", "masking", index)

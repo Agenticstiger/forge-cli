@@ -86,7 +86,7 @@ def test_every_consumer_gets_the_same_answer(classification: str, masks: str) ->
             answers.append(given[0].allowed)
     assert {True, False} == set(answers), "a matrix with one answer shows nothing"
     for before, after in zip(old["exposes"], read["exposes"], strict=True):
-        assert restricted_columns(after) == restricted_columns(before)
+        assert restricted_columns(after).keys() == restricted_columns(before).keys()
 
 
 def test_a_consumer_of_0_7_7_still_takes_no_extensions() -> None:
