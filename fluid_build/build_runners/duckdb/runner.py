@@ -1266,11 +1266,10 @@ def _union_select(
         # the typed read below: refuse before the file is rewritten (names only; the types
         # always come from the declaration).
         try:
-            old_names = [
-                r[0]
-                for r in con.execute(f"DESCRIBE SELECT * FROM read_json_auto({path})").fetchall()
-            ]
-        except Exception:  # noqa: BLE001 - an empty or unreadable old file: the read below decides
+            old_file = f"read_json_auto({path})"
+            described = con.execute(f"DESCRIBE SELECT * FROM {old_file}").fetchall()
+            old_names = [] if _holds_no_row(con, old_file) else [row[0] for row in described]
+        except Exception:  # noqa: BLE001 - an unreadable old file: the read below decides
             old_names = []
         dropped = [n for n in old_names if n not in declared]
         if dropped:
@@ -1569,6 +1568,12 @@ def _partition_glob(out_path: str, keys: Sequence[str], ext: str) -> str:
     ``_SUCCESS``, a file left at the root, or another layout's directories are not in it."""
     segments = "/".join(f"{validate_ident(key)}=*" for key in keys)
     return f"{out_path.rstrip('/')}/{segments}/*.{ext}"
+
+
+def _holds_no_row(con: Any, relation: str) -> bool:
+    """Whether a landed file has no row. A JSON file is then empty, and has no columns either:
+    DuckDB reads one from it, named ``json``."""
+    return not con.execute(f"SELECT 1 FROM {relation} LIMIT 1").fetchall()
 
 
 def _landed_relation(out_path: str, reader: str, partition_by: Sequence[str]) -> str:
@@ -2074,6 +2079,10 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
     if reader is None:
         return select_sql  # a source with its own types: the contract is not asked
     expose = _build_expose(ctx)
+    if reader == "json":
+        empty = _declared_types.without_a_record(con, ctx, select_sql, expose, _json_column_type)
+        if empty is not None:
+            return empty
     read_sql = _declared_types.select_as_declared(
         con,
         ctx,
@@ -2362,6 +2371,8 @@ def _rows_to_split(con: Any, path: str, fmt: str, event_time_column: str) -> str
         return f"SELECT * FROM read_parquet({path})"
     names = [str(row[0]) for row in con.execute(f"DESCRIBE {guessed}").fetchall()]
     found = [name for name in names if name.lower() == event_time_column.lower()]
+    if not found and _holds_no_row(con, f"({guessed})"):
+        return f"SELECT CAST(NULL AS TIMESTAMP) AS {_as_a_name(event_time_column)} WHERE false"
     if not found:
         return guessed  # the splitter says so, and nothing is written again
     column = quoted(found[0])
@@ -3132,6 +3143,8 @@ def _cursor_after_run(
             # Not MAX: DuckDB 1.5.0 answers it for a text column of a Parquet file from the
             # file's statistics, which hold eight characters of it.
             top = f"arg_max({cursor_field_safe}, {cursor_field_safe})"
+            if reader == "read_json_auto" and _holds_no_row(con, relation):
+                return None
             row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
             new_value = row[0] if row is not None else None
             if new_value is None and files:  # named in another way: the whole table, as ever

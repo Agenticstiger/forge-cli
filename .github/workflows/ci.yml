@@ -1439,6 +1439,7 @@ jobs:
             tests/build_runners/test_duckdb_csv_late_quotes.py \
             tests/build_runners/test_duckdb_declared_in_every_stream.py \
             tests/build_runners/test_duckdb_words_of_sql_as_names.py \
+            tests/build_runners/test_duckdb_json_output_without_rows.py \
             tests/build_runners/test_position_belongs_to_its_place.py \
             tests/build_runners/test_rows_without_a_position.py \
             tests/build_runners/test_schema_evolution_type_family.py \

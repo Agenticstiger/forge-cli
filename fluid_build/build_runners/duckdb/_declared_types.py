@@ -171,6 +171,26 @@ def gate_refuses(expose: Optional[Mapping[str, Any]], name: str, said: str) -> b
     return any(one.action is EvolutionAction.FAIL for one in plan.decisions)
 
 
+def without_a_record(
+    con: Any,
+    ctx: Any,
+    select_sql: str,
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> Optional[str]:
+    """The declared columns without a row, where ``select_sql``, the read of a JSON source, finds no
+    record: DuckDB then has a column ``json``, which is none of the table. ``None`` where it finds
+    one, or where the contract declares no column."""
+    if "json" not in [str(row[0]) for row in describe(con, ctx, select_sql)]:
+        return None
+    ducks = declared_ducks(expose, map_type)
+    columns = [name for name, _said in _columns(expose) if name.lower() in ducks]
+    if not columns or con.execute(f"SELECT 1 FROM ({select_sql}) LIMIT 1").fetchall():  # nosec B608
+        return None
+    listed = (f"CAST(NULL AS {ducks[name.lower()]}) AS {quoted(name)}" for name in columns)
+    return f"SELECT {', '.join(listed)} WHERE false"  # nosec B608
+
+
 def is_one_column(con: Any, ctx: Any, select_sql: str) -> bool:
     """Whether ``select_sql``, a read of a JSON source, gives each record as a whole in a column
     ``json``, beside those of the folders: as a map, or as it is where a record is no object. A

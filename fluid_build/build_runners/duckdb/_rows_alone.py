@@ -156,6 +156,8 @@ def _greatest_in_files(ctx: Any, stream: str, field: str) -> Optional[Greatest]:
         columns = con.execute(f"DESCRIBE SELECT * FROM {rows}").fetchall()
         types = {str(column[0]).lower(): str(column[1]).upper() for column in columns}
         if field.lower() not in types:
+            if runner._holds_no_row(con, rows):
+                return None
             raise NoOrder(f"the rows there have no column '{field}'")
         named, numbers = runner._as_a_name(field), "0"
         if types[field.lower()] == "VARCHAR":
