@@ -1408,7 +1408,9 @@ jobs:
           # (tests/_infrastructure/live_needs.py).
           FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
         run: |
-          python -m pytest -q \
+          # On every core, as the test parts run these files: one after the other they take longer
+          # than the job may.
+          python -m pytest -q -n auto --dist loadscope \
             tests/providers/test_duckdb_compat.py \
             tests/providers/test_duckdb_types.py \
             tests/providers/test_duckdb_sandbox.py \
