@@ -92,7 +92,8 @@ def test_an_append_that_would_change_an_earlier_value_stops(
     assert load(document, work) == 1
     assert landed() == before
     said = " ".join((capsys.readouterr().out + records(work)).split())
-    assert "column 'v' of the file is " in said and "changes 1 of its earlier values" in said
+    if "a whole number that does not fit a BIGINT" not in said:  # of 20 digits, in DuckDB 2.0
+        assert "column 'v' of the file is " in said and "changes 1 of its earlier values" in said
     month(3, fmt, first)  # the position did not move, and the next right file lands
     assert load(document, work) == 0
     assert [row[0] for row in landed()[1]] == ["1", "3"]
@@ -302,13 +303,13 @@ def test_a_column_without_a_value_keeps_the_digits_of_a_later_number(
     assert LARGE in str(landed()[1][1][1])
 
 
-@pytest.mark.parametrize("version", VERSIONS)
 def test_an_append_of_numbers_with_20_digits_lands_like_the_first_load(
-    work: Path, caplog: Any, version: str
+    work: Path, caplog: Any
 ) -> None:
-    """Parquet has no type for them, and DuckDB writes a double in every load."""
+    """Parquet has no type for them, and DuckDB writes a double in every load. From FLUID 0.8 on
+    the first one stops (test_duckdb_whole_numbers.py)."""
     number = '{"id": %d, "v": 12345678901234567890}'
-    assert _appended(work, version, number % 1, number % 2) == 0
+    assert _appended(work, BEFORE, number % 1, number % 2) == 0
     assert _told(caplog) == []
     assert len({row[1] for row in landed()[1]}) == 1
 
@@ -349,6 +350,31 @@ def test_a_wider_type_that_holds_the_earlier_values_lands_as_before(
     types, rows = landed()
     assert types["v"] == kind
     assert [row[1] for row in rows] == [want or "2026-02-01 10:00:00" for want in lands]
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("declared", ["decimal(38,0)", "decimal(38,9)", "bigint"])
+def test_a_declared_value_that_the_file_would_change(
+    work: Path, caplog: pytest.LogCaptureFixture, declared: str, version: str
+) -> None:
+    """The file is one of an earlier run. Before FLUID 0.8 such a run ended with success."""
+    Path("out").mkdir()
+    duckdb.connect().execute("COPY (SELECT 1::BIGINT AS id, 5::DOUBLE AS v) TO 'out/loans.parquet'")
+    put("in/a.ndjson", f'{{"id": 2, "v": {LARGE}}}\n')
+    columns = {"id": "bigint", "v": declared}
+    document = contract(
+        version, columns=columns, streams=["./in/a.ndjson"], mode="incremental_append"
+    )
+    code = load(document, work)
+    said = [m for m in caplog.messages if "duckdb.append.changes_values" in m]
+    if version == PREVIEW:
+        assert code == 1 and len(landed()[1]) == 1
+        assert "which changes 1 of its new values" in records(work)
+        assert "Move the file aside, and with it the position of this stream" in records(work)
+        Path("out/loans.parquet").unlink()
+        assert load(document, work) == 0 and str(landed()[1][0][1]).startswith(LARGE)
+    else:
+        assert code == 0 and len(landed()[1]) == 2 and len(said) == 1
 
 
 def test_a_huge_whole_number_counts_as_the_double_it_is_stored_as() -> None:

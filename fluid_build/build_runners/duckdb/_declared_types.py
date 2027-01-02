@@ -449,7 +449,7 @@ def refuse_another_type(
             continue
         raise DeclaredValueError(
             f"a value that does not fit its declared type: "
-            f"{_where(con, ctx, stream, select_sql, name, _unlike(name, duck, guess))}, column "
+            f"{where(con, ctx, stream, select_sql, name, _unlike(name, duck, guess))}, column "
             f"'{name}', declared {said}. {_kept(stream)} {_way_out(duck, guess)}"
         )
 
@@ -790,7 +790,7 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
                 bad = _loses_digits(column, duck)
                 what = "a whole number with more digits than its declared type holds"
             raise DeclaredValueError(
-                f"{what}: {_where(con, ctx, stream, read, name, bad)}, column '{name}', declared "
+                f"{what}: {where(con, ctx, stream, read, name, bad)}, column '{name}', declared "
                 f"{said}. {_kept(stream)} Correct the value in the file, or declare a type that "
                 "holds it."
             )
@@ -1107,7 +1107,7 @@ def _judge_casts(
                 )
             raise DeclaredValueError(
                 f"a value that does not fit its declared type: "
-                f"{_where(con, ctx, stream, read, name, asked[name][0])}, column '{name}', "
+                f"{where(con, ctx, stream, read, name, asked[name][0])}, column '{name}', "
                 f"declared {said}. {_kept(stream)} {fix}"
             )
         cast.append((name, duck))
@@ -1118,7 +1118,7 @@ def _judge_casts(
     return cast
 
 
-def _where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) -> str:
+def where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) -> str:
     """The file or table and the row of the first value of ``name`` that is ``unfit``. Files
     behind a pattern are counted as one, so no row is named for them."""
     sqlite = ctx.source.kind == "sqlite"
@@ -1303,13 +1303,18 @@ def stops_at_a_changed_value(ctx: Any) -> bool:
 
 
 def refuse_changing_append(
-    con: Any, old_sql: str, new_sql: str, columns: Sequence[str], stops: bool = True
+    con: Any,
+    old_sql: str,
+    new_sql: str,
+    columns: Sequence[str],
+    stops: bool = True,
+    newer: bool = True,
 ) -> None:
     """Refuse an append of ``new_sql`` to the rows of ``old_sql``, a Parquet file, that would give
-    one of ``columns``, as an earlier run wrote it, another type, or change a value of any other
-    column, in these rows or in the new ones: one fraction makes a ``DOUBLE`` of whole numbers,
-    which holds not every one above 2**53. Without ``stops``, for a contract before FLUID 0.8, a
-    changed value is only told: such a run ended with success."""
+    one of ``columns``, as an earlier run wrote it, another type, or change a value of any column,
+    in these rows or in the new ones: one fraction makes a ``DOUBLE`` of whole numbers, which holds
+    not every one above 2**53. Without ``stops``, for a contract before FLUID 0.8, a changed value
+    is only told, and without ``newer`` a new one of ``columns``: such a run ended with success."""
     old = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
     new = {str(r[0]).lower(): str(r[1]) for r in con.execute(f"DESCRIBE {new_sql}").fetchall()}
     declared = {name.lower(): name for name in columns}
@@ -1329,12 +1334,10 @@ def refuse_changing_append(
             )
         except Exception:  # noqa: BLE001 - two types DuckDB cannot join
             joined = ""
+        stored = _in_parquet(joined)
         if name.lower() not in declared:
-            stored = _in_parquet(joined)
             if stored and not _keeps(was, stored):
                 others.append((name, was, joined))
-            if stored and _in_parquet(now) != stored and not _keeps(now, stored):
-                added.append((name, now, joined))
         elif not _keeps(was, joined):
             raise DeclaredAppendError(
                 f"column '{declared[name.lower()]}' is read as {now}, as declared, but the file "
@@ -1342,21 +1345,32 @@ def refuse_changing_append(
                 "Nothing was written and the position did not move. Move the file aside and load "
                 f"it again, or declare the column as {was}."
             )
-    advice = (
-        "Declare the column as decimal(38,9) or as string, move the file aside and load it again."
+        if stored and _in_parquet(now) != stored and not _keeps(now, stored):
+            added.append((name, now, joined))
+    other_type = (
+        "Declare the column as decimal(38,9), or as string where it is no cursor, move the file "
+        "aside and load it again."
     )
     changed = [
-        f"column '{name}' of the file is {was}, and with the new rows it is {_in_parquet(joined)}, "
-        f"which changes {count} of its earlier values."
+        (
+            f"column '{name}' of the file is {was}, and with the new rows it is "
+            f"{_in_parquet(joined)}, which changes {count} of its earlier values.",
+            other_type,
+            stops,
+        )
         for name, was, joined, count in _changed_values(con, old_sql, others)
     ]
     changed += [
-        f"column '{name}' of the new rows is {now}, and in the file it is {_in_parquet(joined)}, "
-        f"which changes {count} of its new values."
+        (
+            f"column '{name}' of the new rows is {now}, and in the file it is "
+            f"{_in_parquet(joined)}, which changes {count} of its new values.",
+            "Move the file aside and load it again." if name.lower() in declared else other_type,
+            stops and (newer or name.lower() not in declared),
+        )
         for name, now, joined, count in _changed_values(con, new_sql, added, new=True)
     ]
-    for what in changed:
-        if stops:
+    for what, advice, refused in changed:
+        if refused:
             raise DeclaredAppendError(
                 f"{what} Nothing was written and the position did not move. {advice}"
             )

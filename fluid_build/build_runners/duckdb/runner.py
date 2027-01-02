@@ -115,7 +115,14 @@ from .._source_format import (
     stream_format,
     warn_options_not_read,
 )
-from . import _declared_types, _glue_partitions, _late_read, _late_values, _rows_alone
+from . import (
+    _declared_types,
+    _glue_partitions,
+    _late_read,
+    _late_values,
+    _rows_alone,
+    _whole_numbers,
+)
 from ._late_csv import CSV_QUOTE
 
 if TYPE_CHECKING:
@@ -1234,11 +1241,13 @@ def _union_select(
     json_columns: Optional[Dict[str, str]] = None,
     declared_columns: Sequence[str] = (),
     stops: bool = True,
+    newer: bool = True,
 ) -> str:
     """The SELECT of ``out_path``'s rows plus those of ``new_relation``. Every typed
     refusal a rewrite can raise (undeclared json columns, a parquet column of
     ``declared_columns`` that an earlier run wrote with another type, and with ``stops`` any
-    earlier value that the new rows would change) is raised here, before anything is written."""
+    value that would change, of ``declared_columns`` a new one only with ``newer``) is raised here,
+    before anything is written."""
     fmt = (fmt or "parquet").lower()
     path = quote_ansi_string_literal(out_path)
     if fmt == "csv":
@@ -1299,7 +1308,7 @@ def _union_select(
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
         old, new = _declared_types.beside_json(con, old, new, declared_columns)
-        _declared_types.refuse_changing_append(con, old, new, declared_columns, stops)
+        _declared_types.refuse_changing_append(con, old, new, declared_columns, stops, newer)
     return f"{old} UNION ALL BY NAME {new}"
 
 
@@ -1486,6 +1495,7 @@ def _append_to_file(
     before_publish: Optional[Callable[[], None]] = None,
     declared_columns: Sequence[str] = (),
     stops: bool = True,
+    newer: bool = True,
 ) -> Tuple[int]:
     """Append the rows of ``landed_sel`` to the existing file; returns ``(rows appended,)``.
 
@@ -1502,7 +1512,7 @@ def _append_to_file(
     split's counts and the newest cursor value of this run's rows, on time or late.
     ``before_publish`` is called once this run's rows have been read from the source and before
     either file is written: what it raises leaves both as they were.
-    ``declared_columns`` and ``stops`` are those of :func:`_union_select`.
+    ``declared_columns``, ``stops`` and ``newer`` are those of :func:`_union_select`.
     """
     con.execute(f"CREATE OR REPLACE TEMP TABLE __fl_append_new AS {landed_sel}")
     try:
@@ -1533,18 +1543,28 @@ def _append_to_file(
                             json_columns,
                             declared_columns,
                             stops,
+                            newer,
                         )
                     side = late_path
                     main_rows = "__fl_append_ontime"
             main_select = _union_select(
-                con, out_path, fmt, main_rows, json_columns, declared_columns, stops
+                con, out_path, fmt, main_rows, json_columns, declared_columns, stops, newer
             )
             if before_publish is not None:
                 before_publish()
             if side is not None:
                 with _target_lock(side, lock_dir):
                     select = (
-                        _union_select(con, side, fmt, "__fl_append_late", json_columns, stops=stops)
+                        _union_select(
+                            con,
+                            side,
+                            fmt,
+                            "__fl_append_late",
+                            json_columns,
+                            declared_columns,
+                            stops,
+                            newer,
+                        )
                         if Path(side).is_file()
                         else "SELECT * FROM __fl_append_late"
                     )
@@ -2095,7 +2115,9 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
     )
     if reader == "sqlite":
         return read_sql  # a table has one type for a column
-    return _late_read.whole_read(_stream(con, ctx, stream, reader), select_sql, read_sql)
+    of_files = _stream(con, ctx, stream, reader)
+    read_sql = _late_read.whole_read(of_files, select_sql, read_sql)
+    return _whole_numbers.as_parquet_has_them(of_files, read_sql, _partition_columns(ctx))
 
 
 def _stream(con: Any, ctx: RunContext, stream: str, reader: str) -> _late_read.Stream:
@@ -3674,6 +3696,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         before_publish=found.look,
                         declared_columns=_declared_types.newly_declared(ctx, stream),
                         stops=_declared_types.stops_at_a_changed_value(ctx),
+                        newer=from_08_on(ctx.contract.get("fluidVersion")),
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]

@@ -45,7 +45,7 @@ from ._late_values import (
 LOG = logging.getLogger(__name__)
 
 _FIRST, _WHOLE, _LEFT = "late_first_reads", "late_whole_reads", "late_values_left"
-_FAILED = "late_looks_failed"
+_FAILED, _TOLD = "late_looks_failed", "late_values_told"
 _T = TypeVar("_T")
 
 
@@ -92,8 +92,23 @@ class Stream:
         found: Dict[Any, Any] = self.ctx.extras.setdefault(what, {})
         return found
 
+    def once(self, what: str, of: Tuple[str, ...], make: Callable[[], str]) -> str:
+        """The select that ``make`` gives, or what it raises, which holds for the run: the schema
+        gate, the masking check and the load ask for the same one."""
+        kept: Dict[Any, Union[str, DeclaredValueError]] = self.kept(what)
+        key = (self.ctx.run_id, self.name, *of)
+        if key not in kept:
+            try:
+                kept[key] = make()
+            except DeclaredValueError as exc:
+                kept[key] = exc
+        found = kept[key]
+        if isinstance(found, DeclaredValueError):
+            raise DeclaredValueError(str(found))
+        return found
 
-def _twice(look: Callable[[], _T]) -> _T:
+
+def twice(look: Callable[[], _T]) -> _T:
     """What ``look`` gives, which is asked once more where it fails: an address can fail once. The
     second answer holds for the run. With a third one, the load could land what the schema gate,
     which goes on without a look that fails, has not seen."""
@@ -119,7 +134,7 @@ def first_read(stream: Stream, select_sql: str) -> str:
             return as_it_is(stream, select_sql)
 
         try:
-            sql, left = _twice(look)
+            sql, left = twice(look)
         except Exception as exc:  # noqa: BLE001 - whole_read says so, or the source cannot be read
             sql, left = select_sql, {}
             stream.kept(_FAILED)[key] = exc
@@ -187,17 +202,9 @@ def whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     """``read_sql``, the read of ``stream`` with its declared types, and beside it what comes late.
     ``select_sql`` is the read without them. Raises from FLUID 0.8 on where something that comes
     late is not taken, or cannot be looked at, and warns before that."""
-    kept: Dict[Any, Union[str, DeclaredValueError]] = stream.kept(_WHOLE)
-    key = (stream.ctx.run_id, stream.name, select_sql, read_sql)
-    if key not in kept:
-        try:
-            kept[key] = _whole_read(stream, select_sql, read_sql)
-        except DeclaredValueError as exc:
-            kept[key] = exc
-    found = kept[key]
-    if isinstance(found, DeclaredValueError):
-        raise DeclaredValueError(str(found))
-    return found
+    return stream.once(
+        _WHOLE, (select_sql, read_sql), lambda: _whole_read(stream, select_sql, read_sql)
+    )
 
 
 def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
@@ -211,7 +218,7 @@ def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     try:
         if failed is not None:
             raise failed
-        found, sql = _twice(look)
+        found, sql = twice(look)
     except DeclaredValueError:
         raise
     except Exception as exc:  # noqa: BLE001 - its text can hold a value
@@ -223,9 +230,15 @@ def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     left = {n: why for n, why in of_csv.items() if stream.newer or n not in as_declared}
     left.update(found[2].left)
     _say_taken(stream, list(found[2].taken))
+    stream.kept(_TOLD)[(stream.ctx.run_id, stream.name)] = frozenset(left)
     if left:
         _tell(stream, left)
     return sql
+
+
+def has_other_values(stream: Stream, name: str) -> bool:
+    """Whether later values of the column ``name`` are of another kind than those that land."""
+    return name in stream.kept(_TOLD).get((stream.ctx.run_id, stream.name), ())
 
 
 def _say_taken(stream: Stream, names: List[str]) -> None:

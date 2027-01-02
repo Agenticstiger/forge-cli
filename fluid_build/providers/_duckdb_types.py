@@ -16,6 +16,11 @@ NO_VALUE = '"NULL"'
 _PART = re.compile(r'"(?:[^"]|"")*"|\[\d*\]|[(),]|[^\s(),"\[\]]+')
 
 
+#: What follows a type, where DuckDB 1.5 writes ``STRUCT(BIGINT)`` for an object with the key
+#: ``""``. A field that is called like a type is in quotes.
+_NO_NAME = re.compile(r"[,()\[]|WITH\Z")
+
+
 def quoted(name: str) -> str:
     """``name``, a column of a source, in the SQL of DuckDB, whatever is in it: the header of a
     spreadsheet can hold a line end. (``quote_identifier_for`` refuses such a name.)"""
@@ -23,8 +28,10 @@ def quoted(name: str) -> str:
 
 
 def tree_of(said: str) -> Tree:
-    """The type ``said`` as a tree. The names of fields stay as DuckDB quotes them."""
-    parts = _PART.findall(said)
+    """The type ``said`` as a tree. The names of fields stay as DuckDB quotes them. An object with
+    the key ``""`` is a plain type here, :func:`without_a_name`."""
+    found = list(_PART.finditer(said))
+    parts = [part[0] for part in found]
     at = 0
 
     def plain(word: str) -> str:
@@ -37,21 +44,25 @@ def tree_of(said: str) -> Tree:
 
     def one() -> Tree:
         nonlocal at
-        word = parts[at]
+        word, start = parts[at], found[at].start()
         at += 1
         tree: Tree
         if word in ("STRUCT", "MAP") and parts[at : at + 1] == ["("]:
             fields: Dict[str, Tree] = {}
+            nameless = False
             while parts[at] != ")":
                 at += 1
-                if word == "STRUCT":
+                if word == "STRUCT" and not _NO_NAME.match(parts[at + 1]):
                     name = parts[at]
                     at += 1
                     fields[name] = one()
                 else:
+                    nameless |= word == "STRUCT"
                     fields[str(len(fields))] = one()
             at += 1
             tree = ("STRUCT", fields) if word == "STRUCT" else ("MAP", *fields.values())
+            if nameless:
+                tree = said[start : found[at - 1].end()]
         else:
             tree = plain(word)
         while at < len(parts) and parts[at][0] == "[":
@@ -73,6 +84,14 @@ def text_of(tree: Tree, no_value: str = NO_VALUE) -> str:
         return f"MAP({', '.join(text_of(part, no_value) for part in parts)})"
     fields = (f"{name} {text_of(part, no_value)}" for name, part in parts[0].items())
     return f"STRUCT({', '.join(fields)})"
+
+
+def without_a_name(tree: Tree) -> bool:
+    """Whether an object in ``tree`` has the key ``""`` and is a ``STRUCT`` for DuckDB, before 2.0:
+    no SQL names such a type, and so there is no cast to it."""
+    if isinstance(tree, str):
+        return tree.startswith("STRUCT(")
+    return any(without_a_name(part) for _, part in parts_of(tree))
 
 
 def parts_of(tree: Tree) -> List[Tuple[str, Tree]]:
