@@ -441,6 +441,13 @@ _GUIDANCE: Dict[str, Tuple[List[str], Optional[str]]] = {
         ],
         "validate",
     ),
+    "contract_reader_option_not_read": (
+        [
+            "Remove the option the message names from source.reader.options: nothing reads it, so "
+            + "the file is read without it",
+        ],
+        "validate",
+    ),
     "contract_tool_part_not_read": (
         [
             "Keep the contract on fluidVersion 0.7.7 until this part is an extension Forge reads",
@@ -2831,6 +2838,7 @@ _EXAMPLES: Dict[str, str] = {
     "contract_inconsistent": "fluid validate contract.fluid.yaml --spec-only",
     "contract_advice": _VERBOSE,
     "contract_location_field_not_read": "fluid validate contract.fluid.yaml --offline",
+    "contract_reader_option_not_read": "fluid validate contract.fluid.yaml --offline",
     "validation_error": _VERBOSE,
     "optional_dependency_missing": "fluid doctor",
     "contract_file_not_found": "fluid validate contract.fluid.yaml --offline",

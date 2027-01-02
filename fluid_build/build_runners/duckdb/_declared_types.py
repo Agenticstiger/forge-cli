@@ -118,26 +118,6 @@ def reader_of(ctx: Any, stream: str) -> Optional[str]:
     return {"csv": "csv", "json": "json", "ndjson": "json", "parquet": "parquet"}.get(said)
 
 
-def warn_options_not_read(ctx: Any, log: logging.Logger) -> None:
-    """One warning naming the reader options that are a list or a mapping, which reach no read."""
-    streams = ctx.source.streams or [""]
-    if ctx.source.reader is None or not from_08_on(ctx.contract.get("fluidVersion")):
-        return
-    if not any(reader_of(ctx, s) == "csv" for s in streams):
-        return
-    names = [
-        str(name)
-        for name, value in dict(ctx.source.reader.options).items()
-        if not isinstance(value, (bool, int, float, str))
-    ]
-    if names:
-        log.warning(
-            "duckdb.reader.option_not_read option=%s: the CSV reader is handed no list or "
-            "mapping. Declare the column types in the expose's contract.schema.",
-            ",".join(names),
-        )
-
-
 def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
     """``DESCRIBE`` of ``select_sql``, asked once a run: each one reads the file, or fetches the
     URL, again."""

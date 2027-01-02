@@ -113,6 +113,7 @@ from .._source_format import (
     no_row_landed,
     stream_address,
     stream_format,
+    warn_options_not_read,
 )
 from . import _declared_types, _glue_partitions, _late_read, _late_values, _rows_alone
 from ._late_csv import CSV_QUOTE
@@ -3325,7 +3326,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     from .._masking import MaskingPolicyError
 
     streams_to_run = list(ctx.source.streams) or runner._infer_streams(ctx)
-    _declared_types.warn_options_not_read(ctx, LOG)
+    warn_options_not_read(ctx, "duckdb", LOG)
     # Two builds that run under one id cannot be told apart: neither may take the other's
     # expose or quality gates.
     try:

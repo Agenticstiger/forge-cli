@@ -81,6 +81,7 @@ from .._source_format import (
     is_json_document,
     no_row_landed,
     source_file_format,
+    warn_options_not_read,
 )
 
 LOG = logging.getLogger("fluid.acquire.dlt")
@@ -581,6 +582,7 @@ def _execute(ctx: RunContext, runner: DltRunner) -> RunResult:
         if custom_module:
             source_obj = _make_custom_source(custom_module, contract_dir)
         else:
+            warn_options_not_read(ctx, "dlt", LOG)
             kind = ctx.source.kind
             # Resolve secretRef → password (or other credential field) before
             # the connection dict reaches dlt's source factories. Inline literal

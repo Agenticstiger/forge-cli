@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
+from fluid_build._schema_versions import from_08_on
 from fluid_build.observability.secret_redactor import redact_secret_text
 from fluid_build.util.location_scheme import url_scheme
 
@@ -58,6 +60,44 @@ def stream_format(source: Any, stream: str) -> str:
     """:func:`source_file_format` of the file ``stream`` reads."""
     declared = source.reader.format if source.reader else None
     return source_file_format(declared, stream_address(source, stream))
+
+
+def options_not_read(source: Any, engine: str, newer: bool) -> Tuple[List[str], str]:
+    """The names of ``source.reader.options`` that reach no read of ``engine``, ``duckdb`` or
+    ``dlt``, and why. Of those of a CSV source DuckDB is given no list, mapping or null, which is
+    said for a contract from FLUID 0.8 on, ``newer``: it can declare the types of the columns."""
+    options = dict(source.reader.options) if source.reader else {}
+    if engine != "duckdb":
+        return [str(name) for name in options], f"{engine} is given none of them."
+    of_csv = source.kind in ("filesystem", "http") and any(
+        stream_format(source, stream).lower() == "csv" for stream in source.streams or [""]
+    )
+    if not of_csv:
+        return [str(name) for name in options], "DuckDB is given the options of a CSV source only."
+    names = [
+        str(n) for n, value in options.items() if not isinstance(value, (bool, int, float, str))
+    ]
+    return names if newer else [], "The CSV reader is given no list, mapping or null."
+
+
+#: What to do about them.
+OPTIONS_WAY_OUT = (
+    "Take them away. Declare the types of the columns in the expose's contract.schema."
+)
+
+
+def warn_options_not_read(ctx: Any, engine: str, log: logging.Logger) -> None:
+    """One warning of a run with :func:`options_not_read`. It holds no value."""
+    newer = from_08_on(ctx.contract.get("fluidVersion"))
+    names, why = options_not_read(ctx.source, engine, newer)
+    if names:
+        log.warning(
+            "%s.reader.option_not_read option=%s: %s %s",
+            engine,
+            ",".join(names),
+            why,
+            OPTIONS_WAY_OUT,
+        )
 
 
 def shown_address(address: str) -> str:
