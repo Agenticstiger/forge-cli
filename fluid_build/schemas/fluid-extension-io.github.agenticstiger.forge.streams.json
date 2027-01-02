@@ -357,6 +357,60 @@
           }
         },
         {
+          "$comment": "properties.sink is a part of an acquisition build, as in FLUID 0.7.7.",
+          "if": {
+            "allOf": [
+              {
+                "required": [
+                  "extensions"
+                ],
+                "properties": {
+                  "extensions": {
+                    "required": [
+                      "io.github.agenticstiger.forge.streams"
+                    ],
+                    "properties": {
+                      "io.github.agenticstiger.forge.streams": {
+                        "required": [
+                          "changes"
+                        ]
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "pattern"
+                  ],
+                  "properties": {
+                    "pattern": {
+                      "const": "acquisition"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.streams": {
+                    "not": {
+                      "required": [
+                        "changes"
+                      ]
+                    },
+                    "description": "changes belongs to the sink of an acquisition build (pattern: acquisition), as in FLUID 0.7.7: this build has no sink."
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
           "if": {
             "required": [
               "extensions"

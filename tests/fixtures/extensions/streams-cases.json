@@ -108,10 +108,19 @@
         "builds": [
           {
             "id": "load",
-            "pattern": "embedded-logic",
-            "engine": "sql",
+            "pattern": "acquisition",
+            "engine": "debezium",
             "properties": {
-              "sql": "SELECT 1"
+              "source": {
+                "kind": "postgres",
+                "mode": "cdc",
+                "streams": [
+                  "public.trips"
+                ]
+              },
+              "sink": {
+                "format": "iceberg"
+              }
             },
             "extensions": {
               "io.github.agenticstiger.forge.streams": {
@@ -167,10 +176,19 @@
         "builds": [
           {
             "id": "load",
-            "pattern": "embedded-logic",
-            "engine": "sql",
+            "pattern": "acquisition",
+            "engine": "debezium",
             "properties": {
-              "sql": "SELECT 1"
+              "source": {
+                "kind": "postgres",
+                "mode": "cdc",
+                "streams": [
+                  "public.trips"
+                ]
+              },
+              "sink": {
+                "format": "iceberg"
+              }
             },
             "extensions": {
               "io.github.agenticstiger.forge.streams": {
@@ -434,10 +452,19 @@
         "builds": [
           {
             "id": "load",
-            "pattern": "embedded-logic",
-            "engine": "sql",
+            "pattern": "acquisition",
+            "engine": "debezium",
             "properties": {
-              "sql": "SELECT 1"
+              "source": {
+                "kind": "postgres",
+                "mode": "cdc",
+                "streams": [
+                  "public.trips"
+                ]
+              },
+              "sink": {
+                "format": "iceberg"
+              }
             },
             "extensions": {
               "io.github.agenticstiger.forge.streams": {
@@ -691,10 +718,19 @@
         "builds": [
           {
             "id": "load",
-            "pattern": "embedded-logic",
-            "engine": "sql",
+            "pattern": "acquisition",
+            "engine": "debezium",
             "properties": {
-              "sql": "SELECT 1"
+              "source": {
+                "kind": "postgres",
+                "mode": "cdc",
+                "streams": [
+                  "public.trips"
+                ]
+              },
+              "sink": {
+                "format": "iceberg"
+              }
             },
             "extensions": {
               "io.github.agenticstiger.forge.streams": {
@@ -846,6 +882,124 @@
           "pointer": "",
           "keyword": "required",
           "detail": "requiredExtensions"
+        }
+      ]
+    },
+    {
+      "description": "changes of a build that has no sink",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.streams": {
+                "changes": "append"
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.streams",
+          "keyword": "not",
+          "detail": "changes belongs to the sink of an acquisition build"
+        }
+      ]
+    },
+    {
+      "description": "changes of a build that names no pattern",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.streams": {
+                "changes": "apply"
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.streams"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.streams",
+          "keyword": "not",
+          "detail": "changes belongs to the sink of an acquisition build"
         }
       ]
     },
