@@ -521,6 +521,9 @@ class ComposeTrace:
         self._pointer_sites: Dict[int, Tuple[Any, Optional[Path], Pointer]] = {}
         # id(node) -> (node, the $ref of the pointer it replaced).
         self._replaced: Dict[int, Tuple[Any, str]] = {}
+        #: The FLUID version that an entry of the contract's ``environments`` block was applied
+        #: for, ``None`` when none was.
+        self.environment: Optional[str] = None
 
     def add_file(self, path: Path) -> None:
         if path not in self._seen_files:  # a set: a list scan per ref was quadratic
@@ -1514,10 +1517,12 @@ class Origin(NamedTuple):
 
 
 class _Alias(NamedTuple):
-    """A ``#/`` pointer: what sits here is a copy of ``target``, but its siblings."""
+    """A ``#/`` pointer: what sits here is a copy of ``target``, but its siblings. With
+    ``patch`` it was merged over what was there, and wrote only the keys ``target`` holds."""
 
     target: Pointer
     siblings: FrozenSet[Any]
+    patch: bool = False
 
 
 class ContractOrigins:
@@ -1550,8 +1555,12 @@ class ContractOrigins:
         at: Sequence[Union[str, int]],
         target: Sequence[Union[str, int]],
         siblings: Iterable[Any],
+        *,
+        patch: bool = False,
     ) -> None:
-        self._entries.setdefault(tuple(at), []).append(_Alias(tuple(target), frozenset(siblings)))
+        self._entries.setdefault(tuple(at), []).append(
+            _Alias(tuple(target), frozenset(siblings), patch)
+        )
 
     def extend(
         self, other: "ContractOrigins", move: Callable[[Pointer], Pointer], *, patch: bool = False
@@ -1647,7 +1656,10 @@ class ContractOrigins:
         if isinstance(entry, _Alias):
             if rest and rest[0] in entry.siblings:
                 return _EARLIER
-            return self._locate((*entry.target, *rest), hops + 1, definition)
+            if entry.patch and (definition or not rest):
+                return _EARLIER
+            there = self._locate((*entry.target, *rest), hops + 1, definition)
+            return _EARLIER if there is None and entry.patch else there
         if rest and rest[0] in entry.hide:
             return _EARLIER
         if entry.patch and (definition or not rest):

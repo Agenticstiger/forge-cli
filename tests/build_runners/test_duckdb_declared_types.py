@@ -251,6 +251,22 @@ class TestAValueTheTypeWouldChangeStops:
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("kind", KINDS)
+    def test_a_column_called_n(self, work: Path, capsys, caplog, kind: str, version: str) -> None:
+        """The row was counted under that name, and the message was DuckDB's own."""
+        document = parcels(
+            kind,
+            version,
+            {"id": "integer", "n": "integer"},
+            [{"id": 1, "n": 1}, {"id": 2, "n": 31.4159}],
+            ddl="id INTEGER, n REAL",
+            policy="strict",
+        )
+        assert load(document, work) == 1
+        text = said(capsys, caplog, work)
+        assert "row 2, column 'n', declared integer" in text and "31.4159" not in text
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", KINDS)
     def test_a_number_too_big(self, work: Path, capsys, caplog, kind: str, version: str) -> None:
         document = parcels(
             kind,
@@ -762,7 +778,7 @@ class TestJsonFiles:
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("year", ["bigint", "integer"])
     @pytest.mark.parametrize("read", ["year=2026/a.ndjson", "*/a.ndjson"], ids=["one", "pattern"])
-    def test_a_column_named_by_a_folder_keeps_its_type(
+    def test_a_column_named_by_a_folder_that_the_gate_passes(
         self, work: Path, read: str, year: str, version: str
     ) -> None:
         for folder in ("year=2025", "year=2026") if "*" in read else ("year=2026",):
@@ -773,7 +789,8 @@ class TestJsonFiles:
 
         assert load(document, work) == 0
         types, rows = landed()
-        assert (types["paid"], types["year"]) == ("DECIMAL(12,2)", "BIGINT")
+        duck = "INTEGER" if year == "integer" and version not in BEFORE else "BIGINT"
+        assert (types["paid"], types["year"]) == ("DECIMAL(12,2)", duck)
         assert {row[list(types).index("year")] for row in rows} >= {"2026"}
 
     @pytest.mark.parametrize("version", VERSIONS)
@@ -1235,3 +1252,240 @@ def test_no_value_is_logged(work: Path, capsys, caplog) -> None:
     with caplog.at_level(logging.DEBUG):
         assert load(document, work) == 0
     assert "Ada Lovelace" not in said(capsys, caplog, work)
+
+
+# ── Columns that folders name ────────────────────────────────────────────
+
+FOLDER_KINDS = ["csv", "json", "parquet"]
+
+
+def filed(kind: str, folder: str, *, own: str = "1 AS id") -> None:
+    """One record, ``own``, in a file of ``kind`` under ``in/<folder>``."""
+    Path("in", folder).mkdir(parents=True, exist_ok=True)
+    con = duckdb.connect()
+    try:
+        options = {"csv": "(FORMAT csv, HEADER)", "json": "(FORMAT json)", "parquet": ""}[kind]
+        con.execute(f"COPY (SELECT {own}) TO 'in/{folder}/a.{kind}' {options}")
+    finally:
+        con.close()
+
+
+def filed_contract(
+    kind: str, version: str, columns: Dict[str, str], stream: str, **kwargs: Any
+) -> Dict[str, Any]:
+    return contract(version, columns=columns, streams=[f"./in/{stream}/a.{kind}"], **kwargs)
+
+
+def row_of(types: Dict[str, str], rows: List[Tuple[Any, ...]], *names: str) -> List[Any]:
+    return [rows[0][list(types).index(name)] for name in names]
+
+
+FOLDERS = "year=2026/month=01/day=2026-01-02/depot=north"
+#: declared -> (column, its type, its value), of a folder whose guess the gate refuses.
+REFUSED_FOLDERS = {
+    "year_as_text": ("year", "string", "VARCHAR", "2026"),
+    "month_as_number": ("month", "integer", "INTEGER", "1"),
+    "month_as_bigint": ("month", "bigint", "BIGINT", "1"),
+    "day_as_text": ("day", "string", "VARCHAR", "2026-01-02"),
+}
+
+
+class TestAColumnAFolderNamesIsReadAsDeclared:
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("read", [FOLDERS, "year=*/month=*/day=*/depot=*", "*/*/*/*"])
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    @pytest.mark.parametrize("case", sorted(REFUSED_FOLDERS))
+    def test_what_stopped_lands(
+        self, work: Path, case: str, kind: str, read: str, version: str
+    ) -> None:
+        column, declared, duck, value = REFUSED_FOLDERS[case]
+        filed(kind, FOLDERS)
+        columns = {"id": "bigint" if kind != "parquet" else "integer", column: declared}
+        assert load(filed_contract(kind, version, columns, read), work) == 0
+        types, rows = landed()
+        assert (types[column], row_of(types, rows, column)) == (duck, [value])
+
+    @pytest.mark.parametrize("version", BEFORE)
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_before_0_8_the_other_folders_keep_their_type(
+        self, work: Path, kind: str, version: str
+    ) -> None:
+        filed(kind, FOLDERS)
+        columns = {"id": "integer", "month": "integer", "year": "integer", "day": "date"}
+        assert load(filed_contract(kind, version, columns, FOLDERS), work) == 0
+        types, rows = landed()
+        assert (types["year"], types["month"], types["day"]) == ("BIGINT", "INTEGER", "DATE")
+        assert types["depot"] == "VARCHAR"
+
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_from_0_8_every_declared_one_is(self, work: Path, kind: str) -> None:
+        filed(kind, FOLDERS)
+        columns = {
+            "id": "integer",
+            "year": "integer",
+            "month": "string",
+            "day": "date",
+            "depot": "string",
+        }
+        document = filed_contract(kind, "0.8.0-preview.1", columns, FOLDERS)
+        assert load(document, work) == 0
+        types, rows = landed()
+        assert [types[n] for n in columns] == ["INTEGER", "INTEGER", "VARCHAR", "DATE", "VARCHAR"]
+        assert row_of(types, rows, *columns) == ["1", "2026", "01", "2026-01-02", "north"]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("declared", ["integer", "bigint", "decimal(8,2)"])
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_a_word_stops_a_number_column(
+        self, work: Path, capsys, caplog, kind: str, declared: str, version: str
+    ) -> None:
+        filed(kind, "depot=zebracorn")
+        columns = {"id": "integer", "depot": declared}
+        document = filed_contract(kind, version, columns, "depot=zebracorn")
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+        shown = said(capsys, caplog, work)
+        assert "a value that does not fit its declared type:" in shown
+        assert f"data row 1, column 'depot', declared {declared}." in shown
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_a_fraction_stops_a_whole_number_column(
+        self, work: Path, capsys, caplog, kind: str, version: str
+    ) -> None:
+        filed(kind, "share=1.5")
+        columns = {"id": "integer", "share": "integer"}
+        assert load(filed_contract(kind, version, columns, "share=1.5"), work) == 1
+        assert nothing_landed(work)
+        assert "column 'share', declared integer." in said(capsys, caplog, work)
+
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_a_key_in_capitals(self, work: Path, kind: str) -> None:
+        filed(kind, "Year=2026")
+        columns = {"id": "integer", "year": "string"}
+        document = filed_contract(kind, "0.8.0-preview.1", columns, "Year=2026")
+        assert load(document, work) == 0
+        types, rows = landed()
+        assert (types["Year"], row_of(types, rows, "Year")) == ("VARCHAR", ["2026"])
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_the_folder_wins_over_a_column_of_the_file(
+        self, work: Path, kind: str, version: str
+    ) -> None:
+        filed(kind, "year=2026", own="1 AS id, 1999 AS year")
+        columns = {"id": "integer", "year": "string"}
+        assert load(filed_contract(kind, version, columns, "year=2026"), work) == 0
+        types, rows = landed()
+        assert (types["year"], row_of(types, rows, "year")) == ("VARCHAR", ["2026"])
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_types_for_the_columns_of_a_csv_file_beside_them(
+        self, work: Path, version: str
+    ) -> None:
+        filed("csv", "year=2026", own="1 AS id, 10.5 AS paid")
+        columns = {"id": "integer", "paid": "decimal(12,2)", "year": "string"}
+        assert load(filed_contract("csv", version, columns, "year=2026"), work) == 0
+        types, rows = landed()
+        assert (types["paid"], types["year"]) == ("DECIMAL(12,2)", "VARCHAR")
+        assert row_of(types, rows, "paid", "year") == ["10.50", "2026"]
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    def test_the_other_columns_of_a_parquet_file_are_not_touched(
+        self, work: Path, version: str
+    ) -> None:
+        filed("parquet", "year=2026", own="1 AS id, 10.5::DOUBLE AS paid")
+        columns = {"id": "integer", "paid": "double", "year": "string"}
+        assert load(filed_contract("parquet", version, columns, "year=2026"), work) == 0
+        types = landed()[0]
+        assert (types["id"], types["paid"], types["year"]) == ("INTEGER", "DOUBLE", "VARCHAR")
+
+    def test_the_csv_options_that_turn_the_folders_off_win(self, work: Path) -> None:
+        filed("csv", "year=2026")
+        columns = {"id": "integer", "year": "string"}
+        document = filed_contract(
+            "csv", "0.8.0-preview.1", columns, "year=2026", options={"hive_partitioning": False}
+        )
+        assert load(document, work) == 0
+        assert list(_file("out/loans.parquet")[0]) == ["id"]
+
+    @pytest.mark.parametrize("version", BEFORE)
+    def test_a_column_hive_types_names_is_left_alone(self, work: Path, version: str) -> None:
+        filed("csv", "year=2026")
+        columns = {"id": "integer", "year": "string"}
+        options = {"hive_types": {"year": "BIGINT"}}
+        document = filed_contract("csv", version, columns, "year=2026", options=options)
+        with pytest.raises(SchemaDriftError):
+            load(document, work)
+
+    @pytest.mark.parametrize("version", VERSIONS)
+    @pytest.mark.parametrize("kind", FOLDER_KINDS)
+    def test_an_incremental_load_over_folders(self, work: Path, kind: str, version: str) -> None:
+        columns = {"id": "integer", "month": "bigint"}
+        for month, number in (("09", 1), ("10", 2)):
+            filed(kind, f"month={month}", own=f"{number} AS id")
+            document = filed_contract(kind, version, columns, "month=*", mode="incremental_append")
+            document["builds"][0]["properties"]["source"]["cursor_field"] = "month"
+            assert load(document, work) == 0, month
+        types, rows = landed()
+        assert types["month"] == "BIGINT"
+        assert [row_of(types, [row], "month") for row in rows] == [["9"], ["10"]]
+
+
+class TestAWholeNumberTheGuessAlreadyHolds:
+    def _column(self, last: str, *, many: int = 30_000) -> str:
+        return "".join(f'{{"id": {n}}}\n' for n in range(many)) + f'{{"id": {last}}}\n'
+
+    def _reads(self, monkeypatch: pytest.MonkeyPatch) -> List[str]:
+        reads: List[str] = []
+        real = _declared_types._typed_json
+
+        def seen(*args: Any) -> Any:
+            sql, taken = real(*args)
+            reads.append(sql)
+            return sql, taken
+
+        monkeypatch.setattr(_declared_types, "_typed_json", seen)
+        return reads
+
+    @pytest.mark.parametrize("declared", ["bigint", "int64"])
+    def test_is_not_read_as_text(
+        self, work: Path, monkeypatch: pytest.MonkeyPatch, declared: str
+    ) -> None:
+        reads = self._reads(monkeypatch)
+        put("parcels.ndjson", self._column("7"))
+        document = contract(columns={"id": declared}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        assert _file("out/loans.parquet")[0] == {"id": "BIGINT"}
+        assert reads and not any("columns=" in sql for sql in reads)
+
+    @pytest.mark.parametrize("declared", ["bigint", "int64"])
+    def test_a_late_fraction_still_stops(self, work: Path, capsys, caplog, declared: str) -> None:
+        put("parcels.ndjson", self._column("3.7"))
+        document = contract(columns={"id": declared}, streams=["parcels.ndjson"])
+        assert load(document, work) == 1
+        assert nothing_landed(work)
+        assert "data row 30001, column 'id'" in said(capsys, caplog, work)
+
+    def test_a_late_three_point_nought_lands_as_three(self, work: Path) -> None:
+        put("parcels.ndjson", self._column("3.0"))
+        document = contract(columns={"id": "bigint"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert types == {"id": "BIGINT"}
+        assert rows.count((3,)) == 2
+
+    def test_a_narrower_type_is_still_judged(self, work: Path, capsys, caplog) -> None:
+        put("parcels.ndjson", self._column("3000000000"))
+        document = contract(columns={"id": "integer"}, streams=["parcels.ndjson"])
+        assert load(document, work) == 1
+        assert "column 'id', declared integer" in said(capsys, caplog, work)
+
+    def test_a_pattern_is_still_judged(self, work: Path, capsys, caplog) -> None:
+        """DuckDB takes the types of a pattern from its first 32 files."""
+        for number in range(40):
+            last = "3.7" if number == 39 else "3"
+            put(f"in/p{number:02}.ndjson", f'{{"id": 1}}\n{{"id": {last}}}\n')
+        document = contract(columns={"id": "bigint"}, streams=["./in/*.ndjson"])
+        assert load(document, work) == 1
+        assert nothing_landed(work)

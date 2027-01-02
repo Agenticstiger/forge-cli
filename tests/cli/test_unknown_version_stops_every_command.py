@@ -373,6 +373,7 @@ def _assert_refused(code: Any, said: str, kind: str) -> None:
     assert code == 1, f"exit {code}: {said[-2000:]}"  # what plan answers for such a contract
     assert "does not know" in said, said[-2000:]
     assert UNKNOWN[kind][3] in said, said[-2000:]
+    assert "syntax is valid" not in said, "the advice for a file that cannot be read"
 
 
 @pytest.mark.parametrize("kind", sorted(UNKNOWN))
@@ -398,6 +399,33 @@ def test_a_command_that_acts_refuses(
 
     _assert_refused(code, said, kind)
     assert _files(work) == before, "something was written before the refusal"
+
+
+@pytest.mark.parametrize(
+    "extra, code",
+    [
+        ({"fluidVersion": "9.9.9"}, "ERR_CONTRACT_VERSION_UNKNOWN"),
+        ({"requiredExtensions": ["com.example.costs"]}, "ERR_CONTRACT_REQUIRED_EXTENSION_UNKNOWN"),
+        (
+            {"fluidVersion": "0.8.0-preview.1", "alerts": [{"name": "late"}]},
+            "ERR_CONTRACT_TOOL_PART_NOT_READ",
+        ),
+    ],
+    ids=["version", "extension", "tool-part"],
+)
+def test_fluid_test_gives_the_code_of_the_refusal(
+    extra: Dict[str, Any],
+    code: str,
+    work: Path,
+    capfd: pytest.CaptureFixture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _write({**copy.deepcopy(_BASE), **extra})
+
+    exit_code, said = _run(["test", CONTRACT], capfd, caplog)
+
+    assert exit_code == 1 and code in said, said[-2000:]
+    assert "ERR_CONTRACT_LOAD_FAILED" not in said, said[-2000:]
 
 
 #: ``--emit`` takes each of these through a reader of its own; ``odps`` is the old name of ``opds``.

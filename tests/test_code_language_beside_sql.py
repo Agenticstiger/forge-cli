@@ -184,6 +184,16 @@ class TestThePythonTemplates:
         text = said()
         assert "Script not found" in text and "src/main.py" in text.replace(" ", "")
 
+    @pytest.mark.parametrize("model", ["main", "fetch.py"])
+    def test_and_the_two_paths_that_were_tried(self, project: Path, said, model: str) -> None:
+        document = yaml.safe_load(project.read_text(encoding="utf-8"))
+        document["builds"][0]["properties"]["model"] = model
+        project.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+        argv = ["apply", project.name, "--env", "dev", "--yes", "--mode", "amend-and-build"]
+        assert main(argv) == 1
+        text = said().replace(" ", "").replace("\n", "")
+        assert f"src/{model}.pyor" in text and f"src/{model}Hint" in text
+
     def test_the_default_mode_names_the_mode_that_runs_it(self, project: Path, said) -> None:
         assert main(["apply", project.name, "--env", "dev", "--yes"]) == 1
         assert "--mode amend-and-build" in said()

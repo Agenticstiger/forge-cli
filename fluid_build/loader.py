@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import logging
 import os
 import threading
@@ -23,9 +24,10 @@ from typing import (
     Set,
     Tuple,
     Union,
+    cast,
 )
 
-from fluid_build._schema_versions import at_least
+from fluid_build._schema_versions import at_least, from_08_on, is_known
 from fluid_build.contract_refs import (
     MAX_REF_DEPTH,
     ComposeTrace,
@@ -255,10 +257,15 @@ _OVERLAY_IDENTITY_KEYS: Dict[str, Tuple[str, ...]] = {
     "consumes": ("productId", "exposeId"),
 }
 _KEYED_OVERLAY_MERGE_SINCE = "0.7.6"
+_BY_ID = _OVERLAY_IDENTITY_KEYS["exposes"]
 
 
 class OverlayMergeError(ValueError):
     """An overlay entry cannot be matched to the base entry it patches."""
+
+
+class EnvironmentMergeError(OverlayMergeError):
+    """An entry of the contract's ``environments`` block cannot be applied."""
 
 
 #: A place in a contract: object keys and list indexes, root first.
@@ -272,6 +279,7 @@ def _deep_merge(
     _root: bool = True,
     _at: _Place = (),
     _trace: Optional[ComposeTrace] = None,
+    _whole_lists: bool = False,
 ) -> Dict[str, Any]:
     """
     Recursively merge overlay into base.
@@ -295,7 +303,9 @@ def _deep_merge(
 
     ``_at`` is where ``base`` sits in the contract. ``_trace``, the trace of
     the composition the merge is part of, names a refused pointer where it was
-    written and keeps the pointers a pointer replaced.
+    written and keeps the pointers a pointer replaced. With ``_whole_lists`` a
+    list replaces a list, one of dicts too: the rule of the contract's own
+    ``environments`` block (:func:`_apply_environment`).
     """
     if is_pointer_node(overlay):
         # Only the overlay's root gets here: below it, _merge_object decides.
@@ -303,6 +313,9 @@ def _deep_merge(
     keyed = _root and _keyed_overlay_merge(base, overlay)
     contract_id = str(base.get("id") or "the contract") if _root else ""
     for k, v in overlay.items():
+        if _whole_lists and not (isinstance(base.get(k), dict) and isinstance(v, dict)):
+            base[k] = v
+            continue
         if k in base and is_pointer_node(base[k]) and _object_list(v):
             # Matched by id, or merged by position, into what the pointer names:
             # that exists only after the merge. A list of plain values replaces
@@ -313,7 +326,7 @@ def _deep_merge(
             # by position; resolved after the merge, it could only replace it.
             raise _pointer_merged(v, (*_at, k), _trace, "the list of objects")
         if k in base and isinstance(base[k], dict) and isinstance(v, dict):
-            base[k] = _merge_object(base[k], v, (*_at, k), _trace)
+            base[k] = _merge_object(base[k], v, (*_at, k), _trace, _whole_lists)
         elif (
             k in base
             and isinstance(base[k], list)
@@ -338,7 +351,11 @@ def _deep_merge(
 
 
 def _merge_object(
-    base: Dict[str, Any], overlay: Dict[str, Any], at: _Place, trace: Optional[ComposeTrace]
+    base: Dict[str, Any],
+    overlay: Dict[str, Any],
+    at: _Place,
+    trace: Optional[ComposeTrace],
+    whole_lists: bool = False,
 ) -> Dict[str, Any]:
     """``overlay`` merged into ``base``, an object of the base contract at ``at``.
 
@@ -355,7 +372,194 @@ def _merge_object(
         # The keys would go beside the pointer and be merged over what it names
         # as a merge patch, replacing its lists where the overlay merges them.
         raise _merge_over_pointer(base, at, "patches an object")
-    return _deep_merge(base, overlay, _root=False, _at=at, _trace=trace)
+    return _deep_merge(base, overlay, _root=False, _at=at, _trace=trace, _whole_lists=whole_lists)
+
+
+def _environments_of(contract: Mapping[str, Any], version: Any = None) -> Dict[str, Any]:
+    """The entries of the ``environments`` block of a contract that forge-cli applies it of, by the
+    name ``--env`` gives: from FLUID 0.8 on, whose text says how an entry changes the contract, for
+    a version this package knows. ``version``: the contract's own, unless an overlay changes it.
+
+    YAML reads a name such as ``1`` as a number, and the schema sees it as text."""
+    block = contract.get("environments")
+    version = contract.get("fluidVersion") if version is None else version
+    if not isinstance(block, dict) or not from_08_on(version) or not is_known(version):
+        return {}
+    return {str(name): entry for name, entry in block.items()}
+
+
+#: The names that YAML, as it is read here, takes for true and for false. To the schema, and to
+#: YAML 1.2, they are text, and ``no`` is Norway.
+_READ_AS = {True: ("on", "yes", "true"), False: ("no", "off", "false")}
+
+
+def _unquoted_names(contract: Mapping[str, Any], version: Any = None) -> Dict[bool, str]:
+    """The names in the ``environments`` block that were read as true or false, each with what to
+    do. What was written is not known any more, so ``--env`` cannot find it."""
+    if not _environments_of(contract, version):
+        return {}
+    return {
+        name: f"YAML reads a name in the block 'environments' as {str(name).lower()}. Write it in "
+        f'quotes, such as "{_READ_AS[name][0]}", so that every tool reads the same name.'
+        for name in contract["environments"]
+        if isinstance(name, bool)
+    }
+
+
+def has_environment(contract: Mapping[str, Any], env: str) -> bool:
+    """Whether a composed contract still has the entry ``env`` in its ``environments`` block: then
+    it was not composed for ``env``, and is not what ``--env`` with that name gives."""
+    return env in _environments_of(contract)
+
+
+def _note_unmatched_entries(contract: Mapping[str, Any]) -> None:
+    """Give the :func:`collect_overlay_warnings` block each output that an environment of
+    ``contract`` changes and the contract does not have."""
+    sink = _OVERLAY_WARNING_SINK.get()
+    if sink is None or ENVIRONMENT_ENTRY_UNMATCHED not in sink[0]:
+        return
+    outputs = contract.get("exposes")
+    known = [
+        ident[0]
+        for output in (outputs if isinstance(outputs, list) else [])
+        if (ident := _item_identity(output, _BY_ID))
+    ]
+    for said in _unquoted_names(contract).values():
+        sink[1].append(OverlayWarning(ENVIRONMENT_ENTRY_UNMATCHED, said))
+    for name, entry in _environments_of(contract).items():
+        changes = entry.get("exposes") if isinstance(entry, dict) else None
+        for i, change in enumerate(changes if isinstance(changes, list) else []):
+            ident = _item_identity(change, _BY_ID)
+            if ident is not None and ident[0] in known:
+                continue
+            said = f"the output {ident[0]!r}, which the contract does not have" if ident else "none"
+            warning = OverlayWarning(
+                ENVIRONMENT_ENTRY_UNMATCHED,
+                f"environments.{name}.exposes[{i}] has to name an output by its exposeId, and "
+                f"names {said} (it has {', '.join(known) or 'none'}). --env {name} stops on it.",
+            )
+            if warning not in sink[1]:
+                sink[1].append(warning)
+
+
+def _apply_environment(
+    contract: Dict[str, Any],
+    env: str,
+    trace: Optional[ComposeTrace] = None,
+    version: Any = None,
+) -> Optional[str]:
+    """Make the changes of ``environments.<env>`` in ``contract``. Returns the FLUID version they
+    were made for, ``None`` when the contract has no such entry.
+
+    By the rule of FLUID 0.8.0: an object changes member by member, an output is found by its
+    ``exposeId``, and anything else, such as a list, is replaced by what is given there. The
+    overlay file of ``env`` is merged after it, so the file wins. Called before the contract's
+    ``#/`` pointers are resolved, as the merge of an overlay is, with the same refusals. What the
+    schema says of the entry is asked once they are (:func:`_leave_out_environments`).
+
+    Raises :class:`EnvironmentMergeError` for an entry that is no object, and for one of its
+    ``exposes`` that names no output of the contract: an environment has no ``kind`` and no
+    ``contract`` for one, so it cannot add it.
+    """
+    entries = _environments_of(contract, version)
+    if is_pointer_node(contract.get("environments")) and entries:
+        raise RefResolutionError(
+            f"'/environments' is the '#/' pointer '{contract['environments']['$ref']}', which is "
+            f"resolved only after the environment {env!r} is applied. Write the block out, or name "
+            f"a file ('./environments.yaml')."
+        )
+    if env not in entries:
+        for name, said in _unquoted_names(contract, version).items():
+            if env.lower() in _READ_AS[name]:
+                raise EnvironmentMergeError(said)
+        return None
+    applied_for = str(contract.get("fluidVersion") if version is None else version).strip()
+    entry = entries[env]
+    here = ("environments", env)
+    if not isinstance(entry, dict):
+        raise EnvironmentMergeError(f"'{shown_pointer(here)}' is not an object, so it says nothing")
+    # The merge puts parts of the entry into the contract, and an overlay changes them there. The
+    # block keeps the entry as it was written, for the schema.
+    block = contract["environments"]
+    block[next(name for name in block if str(name) == env)] = copy.deepcopy(entry)
+    try:
+        if is_pointer_node(entry):
+            raise _pointer_merged(entry, here, trace)
+        _deep_merge(
+            contract,
+            {k: v for k, v in entry.items() if k != "exposes"},
+            _root=False,
+            _trace=trace,
+            _whole_lists=True,
+        )
+        landed = _change_outputs(contract, entry.get("exposes"), here, trace)
+    except RefResolutionError as exc:
+        # The refusals of an overlay's merge, in the words for this one.
+        said = str(exc).replace("the overlay", "the environment")
+        raise RefResolutionError(f"applying '{shown_pointer(here)}': {said}") from exc
+    if trace is not None and trace.origins is not None:
+        # The block itself is hidden: looking up where it was written would end here again.
+        trace.origins.alias((), here, ("exposes", "environments"), patch=True)
+        for i, j in landed.items():
+            trace.origins.alias(("exposes", j), (*here, "exposes", i), (), patch=True)
+    return applied_for
+
+
+def _leave_out_environments(contract: Any, env: str, applied_for: Optional[str]) -> None:
+    """Take the ``environments`` block out of a contract that is composed for ``env``, its pointers
+    resolved. Where its entry was ``applied_for`` a version, the schema of that version is asked
+    about the entry first, whatever version the entry has made of the contract.
+
+    Databricks bundles do the same once a target is selected
+    (``bundle/config/mutator/select_target.go`` of databricks/cli). A contract before 0.8
+    keeps it: nothing is applied from its block."""
+    if not isinstance(contract, dict):
+        return
+    if applied_for is not None:
+        from fluid_build._environment_schema import entry_problems
+
+        entry = _environments_of(contract, applied_for).get(env)
+        problems = entry_problems(applied_for, env, entry)
+        if problems:
+            raise EnvironmentMergeError(
+                "; ".join(problems) + ". An environment changes only what the schema of FLUID "
+                f"{applied_for} names there. Nothing was applied."
+            )
+    elif not from_08_on(contract.get("fluidVersion")):
+        return
+    contract.pop("environments", None)
+
+
+def _change_outputs(
+    contract: Dict[str, Any], changes: Any, here: _Place, trace: Optional[ComposeTrace]
+) -> Dict[int, int]:
+    """Make ``changes``, the ``exposes`` of the environment at ``here``, each in the output it
+    names. Returns the index of that output for the index of each change."""
+    outputs = contract.get("exposes")
+    if not isinstance(changes, list) or not isinstance(outputs, list):
+        return {}  # the schema's to report, of the entry or of the contract
+    _refuse_pointer_entries("exposes", outputs, ("exposeId",), ("exposes",))
+    known = {ident[0]: j for j, o in enumerate(outputs) if (ident := _item_identity(o, _BY_ID))}
+    landed: Dict[int, int] = {}
+    for i, change in enumerate(changes):
+        where = f"'{shown_pointer((*here, 'exposes', i))}'"
+        if is_pointer_node(change):
+            raise _pointer_merged(change, (*here, "exposes", i), trace)
+        ident = _item_identity(change, _BY_ID)
+        if ident is None:
+            raise EnvironmentMergeError(f"{where} names no exposeId, so it changes no output.")
+        j = known.get(ident[0])
+        if j is None:
+            raise EnvironmentMergeError(
+                f"{where} names the output {ident[0]!r}, and the contract has none of that name "
+                f"(it has {', '.join(known) or 'none'}). An environment changes an output that "
+                "is there; it cannot add one."
+            )
+        if j in landed.values():
+            raise EnvironmentMergeError(f"{where} names the output {ident[0]!r} a second time.")
+        landed[i] = j
+        outputs[j] = _merge_object(dict(outputs[j]), change, ("exposes", j), trace, True)
+    return landed
 
 
 def _refuse_pointer_entries(
@@ -608,13 +812,20 @@ class OverlayWarning(NamedTuple):
 #: The warning that ``--env`` matched no overlay (:func:`note_missing_overlay`).
 OVERLAY_NOT_FOUND = "overlay_not_found"
 
+#: The warning that an entry of ``environments`` changes an output that is not there. ``--env``
+#: with its name stops on it; a run without one only says so.
+ENVIRONMENT_ENTRY_UNMATCHED = "environment_entry_unmatched"
+
 #: Overlay warnings ``fluid validate`` and ``fluid contract-validation`` report
 #: as their own warnings, and ``fluid bundle`` records, so that ``--strict``
-#: fails on them: a positional patch that landed on another entry, and an
-#: ``--env`` that is none of the contract's environments.
+#: fails on them: a positional patch that landed on another entry, an
+#: ``--env`` that is none of the contract's environments, and an entry of its
+#: ``environments`` that no ``--env`` could apply.
 #: ``overlay_entry_added`` is often intended (a build only prod runs) and
 #: ``--strict`` could not be silenced on it, so it stays a log line.
-STRICT_OVERLAY_WARNINGS = frozenset({"overlay_patch_retargeted", OVERLAY_NOT_FOUND})
+STRICT_OVERLAY_WARNINGS = frozenset(
+    {"overlay_patch_retargeted", OVERLAY_NOT_FOUND, ENVIRONMENT_ENTRY_UNMATCHED}
+)
 
 #: The events and the list of the :func:`collect_overlay_warnings` block that
 #: is running, ``None`` outside one. A context variable, as
@@ -1272,6 +1483,8 @@ class ComposedContract(NamedTuple):
     files: Tuple[Path, ...]
     #: Which file, and line, each part of ``document`` came from.
     origins: ContractOrigins
+    #: Whether the entry of ``env`` in the contract's ``environments`` block was applied.
+    environment: bool = False
 
 
 def compose_contract(
@@ -1288,15 +1501,19 @@ def compose_contract(
     documents:
 
     1. The contract's file refs resolve (:mod:`fluid_build.contract_refs`).
-    2. The ``env`` overlay (:func:`load_overlay_document`) has its own file
+    2. From FLUID 0.8 on, the contract's own ``environments.<env>`` is applied
+       (:func:`_apply_environment`).
+    3. The ``env`` overlay (:func:`load_overlay_document`) has its own file
        refs resolved, relative to the overlay file and confined to the same
        ref root, so an environment is composed from fragments like the base.
        Then it is merged (:func:`_deep_merge`), so its ``builds``, ``exposes``
        and ``consumes`` entries match by the ids their fragments name.
-    3. Same-document pointers resolve against the result.
+    4. Same-document pointers resolve against the result. From FLUID 0.8 on,
+       a contract composed for an environment has no ``environments`` block
+       left: a reader that applied another entry would mix the two.
 
     The overlay is never dropped: one that cannot be applied is an error. An
-    ``env`` with no overlay gets the base, with the notice of
+    ``env`` with no overlay and no entry gets the base, with the notice of
     :func:`note_missing_overlay`. The overlay is looked up beside the contract
     file a symlink leads to, where its refs resolve, and is read as a ref
     target is: a regular file inside the ref root (:func:`load_overlay_document`).
@@ -1307,7 +1524,8 @@ def compose_contract(
             pointer the overlay would merge into an object of the base, and
             an overlay outside the ref root (:class:`RefConfinementError`).
         OverlayMergeError: an overlay entry cannot be matched; the message
-            starts with the overlay file.
+            starts with the overlay file, and with the contract file for an
+            entry of its ``environments`` block.
         ValueError: the contract or the overlay root is not an object.
         FileNotFoundError, RuntimeError: the contract cannot be read or parsed.
         CLIError: ``contract_env_invalid``, ``env`` is not an environment name.
@@ -1336,17 +1554,26 @@ def compose_contract(
             overlay=found[1] if found else None,
             overlay_dir=overlay_path.resolve().parent if overlay_path else None,
             overlay_source=overlay_path.resolve() if overlay_path else None,
+            env=env,
         )
+    except EnvironmentMergeError as exc:
+        raise EnvironmentMergeError(f"{path}: {exc}") from exc
     except OverlayMergeError as exc:
         raise OverlayMergeError(f"{overlay_path}: {exc}") from exc
+    if trace.environment:
+        log.info("environment_applied", extra={"env": env})
+    elif not env:
+        _note_unmatched_entries(document)
     if overlay_path is not None:
         log.info("overlay_applied", extra={"overlay": str(overlay_path)})
-    elif env:
+    elif env and not trace.environment:
         # No overlay found. This used to be a DEBUG line, so ``--env prod``
         # with a typo'd or missing overlay silently deployed the BASE
         # contract at the default log level. Say so, once per contract/env.
         note_missing_overlay(path, env, log, contract=document)
-    composed = ComposedContract(document, overlay_path, tuple(trace.files), trace.origins)
+    composed = ComposedContract(
+        document, overlay_path, tuple(trace.files), trace.origins, trace.environment is not None
+    )
     sink = _ORIGINS_SINK.get()
     if sink is not None:
         sink.append(composed.origins)
@@ -1359,13 +1586,14 @@ def compose_document(
     *,
     overlay: Optional[Mapping[str, Any]] = None,
     overlay_dir: Optional[Path] = None,
+    env: Optional[str] = None,
 ) -> ComposedContract:
     """``document`` composed as :func:`compose_contract` composes a contract
     file in ``base_dir``: its refs confined to the ref root such a file gets
     (``base_dir``, unless ``FLUID_REF_ROOT`` or the workspace's ``ref_root``
-    widens it, by the same rules), the overlay's refs resolved against
-    ``overlay_dir`` (default ``base_dir``). Neither input is modified;
-    ``files`` lists the fragments read."""
+    widens it, by the same rules), its ``environments.<env>`` applied, the
+    overlay's refs resolved against ``overlay_dir`` (default ``base_dir``).
+    Neither input is modified; ``files`` lists the fragments read."""
     trace = ComposeTrace(ContractOrigins())
     layers = [document, overlay] if overlay is not None else document
     composed = _compose(
@@ -1382,8 +1610,11 @@ def compose_document(
         overlay=dict(overlay) if overlay is not None else None,
         overlay_dir=overlay_dir if overlay_dir is not None else base_dir,
         overlay_source=None,
+        env=env,
     )
-    return ComposedContract(composed, None, tuple(trace.files), trace.origins)
+    return ComposedContract(
+        composed, None, tuple(trace.files), trace.origins, trace.environment is not None
+    )
 
 
 def _compose(
@@ -1396,9 +1627,11 @@ def _compose(
     overlay: Optional[Dict[str, Any]],
     overlay_dir: Optional[Path],
     overlay_source: Optional[Path],
+    env: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """``contract``'s file refs, then the overlay's merged over it, then the
-    same-document pointers of the result: nothing that is a ``$ref`` is left."""
+    """``contract``'s file refs, then its ``environments.<env>``, then the overlay's
+    merged over it, then the same-document pointers of the result: nothing that is
+    a ``$ref`` is left."""
     budget = RefBudget()
 
     def refs(
@@ -1426,17 +1659,27 @@ def _compose(
             f"contract root must be an object/dict: {source or base_dir} composes to a "
             f"{type(composed).__name__}"
         )
+    layer: Any = None
+    layer_origins = ContractOrigins()
     if overlay is not None and overlay_dir is not None:
         if overlay_source is not None:
             trace.add_file(overlay_source)
         # Resolved first, so a keyed merge sees the ids its fragments name.
-        layer_origins = ContractOrigins()
         layer = refs(overlay, overlay_dir, overlay_source, layer_origins)
         if not isinstance(layer, dict):
             raise ValueError(
                 f"Overlay root must be an object/dict: {overlay_source or overlay_dir} "
                 f"composes to a {type(layer).__name__}"
             )
+    if env:
+        # The version the result has: an overlay can change it, and its merge goes by it too.
+        version = layer.get("fluidVersion") if layer else None
+        trace.environment = _apply_environment(composed, env, trace, version)
+    if layer is not None:
+        if trace.environment is not None:
+            # The schema is asked about the entry that was applied, not about what an overlay
+            # makes of the block, which the result does not have.
+            layer.pop("environments", None)
         # A section that is not a list (``builds: 5``) is the schema's to report.
         lengths = {
             name: len(section) if isinstance(section := composed.get(name), list) else 0
@@ -1455,7 +1698,10 @@ def _compose(
             _note_overlay_origins(
                 trace.origins, layer, layer_origins, composed, overlay_source, lengths
             )
-    return resolve_pointer_refs(composed, trace=trace, budget=budget)
+    document = resolve_pointer_refs(composed, trace=trace, budget=budget)
+    if env and (trace.environment or overlay is not None):
+        _leave_out_environments(document, env, trace.environment)
+    return cast(Dict[str, Any], document)
 
 
 def _note_overlay_origins(
@@ -1562,6 +1808,20 @@ def _overlay_candidates(contract_path: Path, env: str) -> Tuple[Path, ...]:
 BASE_ENV_BY_CONVENTION = "dev"
 
 _OVERLAY_SUFFIXES = (".yaml", ".yml", ".json")
+
+
+def available_environments(contract_path: str | Path) -> List[str]:
+    """Every name that ``--env`` changes this contract for: its overlay files, and from FLUID 0.8
+    on the names in its ``environments`` block. Only the files when it cannot be read."""
+    names = available_overlay_envs(contract_path)
+    try:
+        declared = _environments_of(
+            load_contract_fields(contract_path, "fluidVersion", "environments")
+        )
+    except Exception:  # noqa: BLE001 - whoever loads the contract says what is wrong with it
+        return names
+    usable = (name for name in declared if _is_env_component(name))
+    return [*names, *(name for name in usable if name not in names)]
 
 
 def available_overlay_envs(contract_path: str | Path) -> List[str]:
@@ -1720,6 +1980,11 @@ def refuse_declared_missing_overlay(
                         f"environment of this product, so the base contract (bound to "
                         f"{', '.join(platforms) or 'nothing'}) would be used as if it were "
                         f"{env!r}. Add overlays/{env}.yaml, or remove {env!r} from {source}"
+                        + (
+                            f". An entry {env!r} in the contract's environments block does too"
+                            if from_08_on(contract.get("fluidVersion"))
+                            else ""
+                        )
                     ),
                 },
             )
@@ -1784,7 +2049,8 @@ def note_missing_overlay(
     )
     # A bundle records what is collected, and its bytes do not depend on where it was built.
     shown = Path(contract_key).name if collected else contract_key
-    message = _missing_overlay_message(shown, env, platforms, existing, known, in_block)
+    declared = list(_environments_of(contract)) if contract is not None else []
+    message = _missing_overlay_message(shown, env, platforms, existing, known, in_block, declared)
     if collecting and collected:
         warning = OverlayWarning(OVERLAY_NOT_FOUND, message)
         if warning not in collecting[1]:
@@ -1811,6 +2077,7 @@ def _missing_overlay_message(
     existing: Sequence[str],
     known: AbstractSet[str],
     in_block: bool,
+    declared: Sequence[str] = (),
 ) -> str:
     """What is said of ``env``, which has no overlay for the contract file ``shown``."""
     parts = [
@@ -1829,6 +2096,8 @@ def _missing_overlay_message(
             f"The contract's environments block names {env!r}, but forge-cli applies "
             "nothing from that block; an overlay is what changes a binding."
         )
+    if declared:
+        parts.append(f"The contract's environments block names {', '.join(declared)}.")
     parts.append(
         f"Overlays that exist: {', '.join(existing) or 'none'}. Add an overlay for it under "
         "overlays/ or pass one of the existing environments."
@@ -2114,6 +2383,13 @@ def _refuse_env_path(env: Any, contract_path: Union[str, Path]) -> None:
     raise refusal
 
 
+def _rebuilt(node: Any) -> Any:
+    """``node`` with no dict or list in it that stands in two places."""
+    if isinstance(node, dict):
+        return {key: _rebuilt(value) for key, value in node.items()}
+    return [_rebuilt(value) for value in node] if isinstance(node, list) else node
+
+
 def load_with_overlay(
     contract_path: str | Path,
     env: Optional[str] = None,
@@ -2139,10 +2415,22 @@ def load_with_overlay(
     if not resolve_refs:
         base = _parse_file(Path(contract_path))
         found = load_overlay_document(contract_path, env, ref_root=ref_root)
-        if found is None:
+        if not env:
             return base
-        return _deep_merge(dict(base), found[1])
+        # Rebuilt, so that no change reaches every place a YAML alias stands for.
+        base = _rebuilt(base)
+        layer = dict(found[1]) if found is not None else None
+        applied_for = _apply_environment(base, env, version=(layer or {}).get("fluidVersion"))
+        if layer is not None:
+            if applied_for is not None:
+                layer.pop("environments", None)
+            base = _deep_merge(base, layer)
+        if applied_for is not None or layer is not None:
+            _leave_out_environments(base, env, applied_for)
+        return base
     try:
         return compose_contract(contract_path, env, ref_root=ref_root, logger=log).document
+    except EnvironmentMergeError as exc:
+        raise RuntimeError(f"Failed to apply the environment of {exc}") from exc
     except OverlayMergeError as exc:
         raise RuntimeError(f"Failed to apply overlay {exc}") from exc

@@ -463,7 +463,9 @@ def guard_expression(
         # more than it held (a quoted unit or type name written out bare) fails here, closed.
         try:
             again = parse_predicate(printed, at, dialect=read)
-        except RowFilterError:
+        except RowFilterError as exc:
+            if isinstance(exc.__context__, RecursionError):
+                raise exc.__context__ from None
             raise _refuse(
                 "the expression does not read the same once printed for the engine",
                 "Write the condition with plain names, literals, operators and built-in functions",

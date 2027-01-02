@@ -16,7 +16,7 @@ any other platform lands in its object store or its table, or the build is refus
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from fluid_build.util.location_scheme import url_scheme
 
@@ -181,6 +181,11 @@ def _place(expose: Mapping[str, Any]) -> Tuple[str, ...]:
     return (_platform(binding), str(loc.get("bucket") or ""), path) if path else own
 
 
+def at_one_place(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two outputs are one, or name one file or table."""
+    return one is other or _place(one) == _place(other)
+
+
 def refused_outputs(exposes: Sequence[Mapping[str, Any]], stream_count: int) -> str:
     """Why this build cannot fill each of ``exposes``, its outputs, else ``""``: it writes one
     per stream, and the others would stay empty with exit 0. Two exposes at one place are one
@@ -254,19 +259,69 @@ def run_that_wrote(records: Sequence[Any], stream: str, uri: str) -> str:
     return ""
 
 
+#: What ``facets.landed.rows_from`` says of a count that the write itself gave, with the rows that
+#: a late-arrival split has moved into the file beside it since.
+_COUNTED_AS_WRITTEN = ("write", "write_before_late_arrival_split")
+
+
+class Landing(NamedTuple):
+    """Where a run put the rows of a stream, when it started and in which ``source.mode``."""
+
+    run: str
+    place: str
+    started_at: str
+    mode: str
+    #: How many rows it put there; ``None`` where its record does not say so for sure.
+    rows: Optional[int] = None
+
+
+def landings(records: Sequence[Any], stream: Optional[str]) -> List[Landing]:
+    """Each run in ``records`` that landed ``stream``, any stream for ``None``, in the order of
+    ``records``. The place is the table a BigQuery load names, else what :func:`run_that_wrote`
+    compares."""
+    found = []
+    for record in map(_mapping, records):
+        facets = _mapping(record.get("facets"))
+        load = _mapping(facets.get("bigquery_load"))
+        table = load.get("table")
+        landed = _mapping(facets.get("landed"))
+        by_stream = _mapping(landed.get("destinations"))
+        streams = record.get("streams")
+        for result in map(_mapping, streams if isinstance(streams, list) else []):
+            name = result.get("name")
+            if stream in (None, name) and result.get("state") == "succeeded":
+                place = table or result.get("destination") or by_stream.get(str(name))
+                if place:
+                    run, began = (str(record.get(k) or "") for k in ("run_id", "started_at"))
+                    mode = str(landed.get("mode") or "")
+                    rows = _rows_of(load, "output_rows") if table else None
+                    if not table and landed.get("rows_from") in _COUNTED_AS_WRITTEN:
+                        rows = result.get("records")
+                    counted = rows if isinstance(rows, int) else None
+                    found.append(Landing(run, str(place), began, mode, counted))
+    return found
+
+
+def _rows_of(load: Mapping[str, Any], counted: str) -> Any:
+    """The rows of a BigQuery load whose job counted them itself, not the table after it."""
+    return load.get("rows") if load.get("rows_from") == counted else None
+
+
 def refused_append(expose: Mapping[str, Any], uri: str, run_id: str, *, partitions: str) -> str:
-    """Why this run cannot append to ``uri``, the object in a bucket that ``run_id`` wrote: a
-    store replaces an object whole. ``partitions``: the state folder of a build that could write
-    a partitioned table instead, else ``""``."""
+    """Why this run cannot append to ``uri``, the object in a bucket that ``run_id`` wrote (``""``
+    when no record says which run did): a store replaces an object whole. ``partitions``: the
+    state folder of a build that could write a partitioned table instead, else ``""``."""
     from fluid_build.iac.providers.aws import _glue_table_declared
     from fluid_build.iac.providers.aws_layout import partitioned_hive_table
 
     binding = _mapping(expose.get("binding"))
     keyed = {**_mapping(binding.get("location")), "partitionBy": ["key"]}
+    whose = f"run {run_id} of this build wrote" if run_id else "holds rows already"
+    shown = uri.split("?", 1)[0]  # the query can hold a signature
     reason = (
-        f"destination: this run would replace {uri}, which run {run_id} of this build wrote, with "
-        "its new rows only. Mode incremental_append cannot add rows to one object in a bucket. Use "
-        "mode full_refresh, which writes all rows in each run"
+        f"destination: this run would replace {shown}, which {whose}, with its new rows only. Mode "
+        "incremental_append cannot add rows to one object in a bucket. Use mode full_refresh, "
+        "which writes all rows in each run"
     )
     if _platform(binding) != "aws" or not _glue_table_declared(binding):
         return f"{reason}, or a location.path that is another one in each run."

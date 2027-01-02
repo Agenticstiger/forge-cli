@@ -299,9 +299,10 @@ def _observed_streams_for_build(
 
     # A cursor file is not signed: it counts only beside a run record this machine signed
     # for the build, so a cursor file put there alone is no evidence of a read.
-    cursors_dir = contract_dir / ".fluid" / "runs" / product_id / build_id / "cursors"
-    if record is not None and cursors_dir.is_dir():
-        for path in sorted(cursors_dir.glob("*.json")):
+    if record is not None:
+        for path in sorted(
+            [*build_dir.glob("cursors/*.json"), *build_dir.glob("places/*/cursors/*.json")]
+        ):
             if path.stem:
                 streams.add(path.stem)
 

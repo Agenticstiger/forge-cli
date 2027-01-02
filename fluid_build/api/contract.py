@@ -305,6 +305,7 @@ def load_contract_from_text(
     *,
     suffix: str = ".yaml",
     base_dir: Optional[PathLike] = None,
+    env: Optional[str] = None,
     overlay: Optional[Mapping[str, Any]] = None,
     overlay_dir: Optional[PathLike] = None,
     logger: Optional[logging.Logger] = None,
@@ -315,10 +316,10 @@ def load_contract_from_text(
     ``.yaml`` / ``.yml``, anything else tries JSON then YAML. YAML goes
     through the engine's billion-laughs guard.
 
-    Equal to ``load_contract(f).contract`` for a file ``f`` holding ``text``
-    when ``base_dir`` is ``f``'s directory and ``overlay`` is the parsed
-    overlay ``load_contract(f, env=...)`` would select and ``overlay_dir`` its
-    directory. See :func:`load_contract_from_dict` for ``base_dir``,
+    Equal to ``load_contract(f, env=env).contract`` for a file ``f`` holding
+    ``text`` when ``base_dir`` is ``f``'s directory and ``overlay`` is the
+    parsed overlay that call would select and ``overlay_dir`` its directory.
+    See :func:`load_contract_from_dict` for ``base_dir``, ``env``,
     ``overlay`` and ``overlay_dir``.
 
     Raises:
@@ -333,7 +334,12 @@ def load_contract_from_text(
     except Exception as exc:  # noqa: BLE001 - mapped to one typed error
         raise _parse_error(exc) from exc
     return load_contract_from_dict(
-        document, base_dir=base_dir, overlay=overlay, overlay_dir=overlay_dir, logger=logger
+        document,
+        base_dir=base_dir,
+        env=env,
+        overlay=overlay,
+        overlay_dir=overlay_dir,
+        logger=logger,
     )
 
 
@@ -341,6 +347,7 @@ def load_contract_from_dict(
     document: Mapping[str, Any],
     *,
     base_dir: Optional[PathLike] = None,
+    env: Optional[str] = None,
     overlay: Optional[Mapping[str, Any]] = None,
     overlay_dir: Optional[PathLike] = None,
     logger: Optional[logging.Logger] = None,
@@ -353,15 +360,19 @@ def load_contract_from_dict(
       document that names other files keeps every ``$ref`` in place, listed
       in ``unresolved_refs``, and one that names none has its same-document
       ``#/...`` pointers resolved, as the engine would.
+    * ``env`` given: from FLUID 0.8 on, the entry of that name in the
+      document's own ``environments`` block is applied first. A name the block
+      does not have changes nothing, and no overlay file is looked up: pass
+      it as ``overlay``.
     * ``overlay`` given: its own ``$ref`` values resolved against
       ``overlay_dir`` (the directory of the overlay file, default
       ``base_dir``), then deep-merged over the base with the engine's merge
       (dicts key by key; lists of objects by position, or
       ``builds``/``exposes``/``consumes`` by identity from fluidVersion
       0.7.6; anything else replaced), as an overlay file is. Without
-      ``base_dir``, an overlay for a document that names other files, or one
-      that names files itself, cannot be composed and is refused with
-      ``contract_overlay_needs_base_dir``.
+      ``base_dir``, an overlay or an ``env`` for a document that names other
+      files, or an overlay that names files itself, cannot be composed and is
+      refused with ``contract_overlay_needs_base_dir``.
 
     ``document`` and ``overlay`` are never modified.
 
@@ -376,6 +387,16 @@ def load_contract_from_dict(
             "contract_not_a_mapping",
             f"a contract document must be a mapping, got {type(document).__name__}",
         )
+    if env is not None:
+        if not loader._is_env_component(env):
+            raise ContractLoadError(
+                "contract_env_invalid",
+                f"env {env!r} is not an environment name: {loader._ENV_RULE}",
+            )
+        try:
+            loader._refuse_reserved_env(env, "the document")
+        except Exception as exc:  # noqa: BLE001 - mapped to one typed error
+            raise _as_load_error(exc, None) from exc
     if overlay is not None and not isinstance(overlay, Mapping):
         raise ContractLoadError(
             "contract_not_a_mapping",
@@ -394,18 +415,19 @@ def load_contract_from_dict(
                 base,
                 overlay=copy.deepcopy(dict(overlay)) if overlay is not None else None,
                 overlay_dir=layer_dir,
+                env=env,
             )
         except loader.OverlayMergeError as exc:
             # An overlay entry the merge cannot match: the same failure
             # ``load_contract(path, env=...)`` reports.
-            raise ContractLoadError("contract_load_failed", f"overlay: {exc}") from exc
+            raise _merge_failed(exc) from exc
         except Exception as exc:  # noqa: BLE001 - mapped to one typed error
             raise _as_load_error(exc, base) from exc
         contract = composed.document
         files = composed.files
         origins = composed.origins
     else:
-        contract, composed_refs = _compose_without_files(document, overlay)
+        contract, composed_refs = _compose_without_files(document, overlay, env)
     # A composed document holds no ref: a ``$ref`` key left in it is a
     # payload's literal key, written ``$$ref``. One that names files and has
     # no ``base_dir`` is not composed, its escapes included.
@@ -414,6 +436,7 @@ def load_contract_from_dict(
     return LoadedContract(
         contract=_replay_engine_rewrites(contract),
         origin="memory",
+        env=env,
         files=files,
         unresolved_refs=unresolved,
         _origins=origins,
@@ -421,11 +444,19 @@ def load_contract_from_dict(
     )
 
 
+def _merge_failed(exc: Exception) -> ContractLoadError:
+    """The error for an overlay, or an entry of ``environments``, that cannot be merged."""
+    from fluid_build import loader
+
+    where = "" if isinstance(exc, loader.EnvironmentMergeError) else "overlay: "
+    return ContractLoadError("contract_load_failed", f"{where}{exc}")
+
+
 def _compose_without_files(
-    document: Mapping[str, Any], overlay: Optional[Mapping[str, Any]]
+    document: Mapping[str, Any], overlay: Optional[Mapping[str, Any]], env: Optional[str] = None
 ) -> Tuple[Dict[str, Any], bool]:
-    """``document`` (and ``overlay``) composed with no directory to read files from,
-    and whether it was: a document that names files is returned as written,
+    """``document`` (with ``env`` applied, and ``overlay`` merged) composed with no directory to
+    read files from, and whether it was: a document that names files is returned as written,
     every ``$ref`` (and every ``$$ref`` escape) left in place."""
     from fluid_build import contract_refs, loader
 
@@ -436,8 +467,13 @@ def _compose_without_files(
     contract = _unshare(copy.deepcopy(dict(document)))
     names_files = any(contract_refs.parse_ref(ref)[0] for ref in _ref_values(contract))
     layer = _unshare(copy.deepcopy(dict(overlay))) if overlay is not None else None
-    if layer is not None and (
-        names_files or any(contract_refs.parse_ref(ref)[0] for ref in _ref_values(layer))
+    version = layer.get("fluidVersion") if layer else None
+    # The whole block may be in a file.
+    entry = env is not None and bool(
+        {env, "$ref"} & loader._environments_of(contract, version).keys()
+    )
+    if (names_files and (entry or layer is not None)) or any(
+        contract_refs.parse_ref(ref)[0] for ref in _ref_values(layer or {})
     ):
         raise ContractLoadError(
             "contract_overlay_needs_base_dir",
@@ -451,11 +487,19 @@ def _compose_without_files(
     # pointer the overlay puts over a bare pointer is checked once composed.
     trace = contract_refs.ComposeTrace()
     try:
+        applied_for = None
+        if env is not None:
+            applied_for = loader._apply_environment(contract, env, trace, version)
         if layer is not None:
+            if applied_for is not None:
+                layer.pop("environments", None)
             contract = loader._deep_merge(contract, layer, _trace=trace)
-        return contract_refs.resolve_pointer_refs(contract, trace=trace), True
+        composed = contract_refs.resolve_pointer_refs(contract, trace=trace)
+        if env is not None and (applied_for is not None or layer is not None):
+            loader._leave_out_environments(composed, env, applied_for)
+        return composed, True
     except loader.OverlayMergeError as exc:
-        raise ContractLoadError("contract_load_failed", f"overlay: {exc}") from exc
+        raise _merge_failed(exc) from exc
     except Exception as exc:  # noqa: BLE001 - mapped to one typed error
         raise _as_load_error(exc, None) from exc
 

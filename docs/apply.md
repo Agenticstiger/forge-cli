@@ -316,6 +316,64 @@ exits 0, unless a build waits for a skipped one (`builds[].dependencies`) and
 was left out too: that exits **1**. With the flag, the waiting build runs, and
 the run says that it reads what is there from an earlier run.
 
+### Environments
+
+From FLUID 0.8 on, `--env prod` applies the entry `prod` of the contract's own
+`environments` block, and then the overlay file of that name, where there is
+one:
+
+```yaml
+environments:
+  prod:
+    exposes:
+      - exposeId: orders
+        binding:
+          platform: databricks
+          format: delta_table
+          location: {schema: orders_prod}
+```
+
+An object changes member by member, so the output above keeps the database and
+the table of the contract. A list is replaced. An entry holds only what the
+schema of FLUID names there: the owner, the tags and labels, and where an output
+is. Another member, such as a masking rule, stops the command. The place of an
+output can hold who may read it, such as the `grants` of Lake Formation: review an
+entry as you review the contract. Write a name such as `no` or `on` in quotes, or
+YAML reads it as false or true. In a contract before 0.8 only the overlay file
+counts. Where there is none, a warning says so.
+
+Without `--env`, `fluid validate` checks an entry by the schema alone. Run it with
+each `--env` too: only then the regions the contract allows are checked, for
+example.
+
+* **State.** Each environment has an OpenTofu state of its own. Up to 0.59.0 the
+  block was not applied, so an environment that has only an entry there made the
+  tables of the base contract. Its first plan now removes those from its state
+  and makes its own. `fluid apply` refuses that without `--allow-data-loss`. To
+  keep the old tables, move the state that the message names away and run the
+  command again. A run without `--env` takes them over.
+  Where runs without `--env` have a state already, the first run of an environment
+  asks once whose it is. Answer from a terminal, with
+  `fluid plan <contract> --tofu --env <name> --state-owner-env default`: then the
+  environment starts with a state of its own.
+* **Incremental loads.** A DuckDB build keeps a position for each place its rows
+  go to, so two environments can be loaded from one folder. The first place has
+  it in `.fluid/runs/<product>/<build>/cursors/`, each other one in a folder of
+  its own in `places/` beside it. A place that holds no rows yet gets all of them.
+  Places that differ only in a date are one place: with `{{ env.RUN_DATE }}` in the
+  path, each run brings the next rows. Write the date as `2027-01-31`, `20270131`,
+  `2027/01/31` or `year=2027/month=01/day=31`. A number for each run, or a year
+  alone, makes another place each time. To load a place again from the beginning, empty it, delete its
+  position file (not the folder) and apply again. Before 0.8 a build has one
+  position, whatever the place. Load each environment from a folder of its own
+  there.
+
+  Keep the folder `.fluid` from one run to the next, in a pipeline too. Without it,
+  and after a full refresh, no position is there for the rows of a place. From 0.8
+  on, a DuckDB build then goes on after the greatest value of the `cursor_field`
+  in the place. It stops where that value says nothing, such as a number that is
+  kept as text. Before 0.8 it adds every row again, and a warning says so first.
+
 ---
 
 ## Contract validation

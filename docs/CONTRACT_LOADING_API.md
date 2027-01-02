@@ -23,6 +23,10 @@ loaded.files      # (contract.fluid.yaml, parts/orders.yaml, overlays/prod.yaml)
 loaded.overlay    # Path(".../overlays/prod.yaml")
 ```
 
+From FLUID 0.8 on, `env` also applies the entry of that name in the contract's
+own `environments` block. Then no overlay file is needed, and `overlay` is
+`None` where there is none.
+
 `env` is an environment *name*, never a path. The engine turns `env` into
 overlay paths (`overlays/<env>.yaml`, `<env>.json`, …), so an env holding `..`
 or an absolute path would merge whichever `.yaml`/`.yml`/`.json` file it named
@@ -102,18 +106,21 @@ resolved, as the engine resolves them.
 loaded = load_contract_from_text(
     text,
     base_dir="contracts/orders",              # resolve $ref against this directory
+    env="prod",                               # the contract's own environments.prod
     overlay={"exposes": [{"binding": {"location": {"database": "prod_s"}}}]},
     overlay_dir="contracts/orders/overlays",  # where the overlay's own $ref resolve
 )
 ```
 
 With `base_dir` set to a contract's directory, `overlay` set to the parsed
-overlay file `--env` would select and `overlay_dir` to that file's directory
-(default `base_dir`), the result equals `load_contract(that_file, env=...)`.
+overlay file `--env` would select, `overlay_dir` to that file's directory
+(default `base_dir`) and `env` to its name, the result equals
+`load_contract(that_file, env=...)`. No overlay file is looked up here: `env`
+alone applies the entry in the contract's `environments` block.
 
-Without `base_dir`, an overlay cannot be merged over file `$ref` values that
-were never read, so passing `overlay` for a document that names other files,
-or an overlay that names files itself, raises
+Without `base_dir`, an overlay or an entry cannot be merged over file `$ref`
+values that were never read, so passing one for a document that names other
+files, or an overlay that names files itself, raises
 `contract_overlay_needs_base_dir` instead of guessing.
 
 ## What "as plan sees it" means
@@ -128,7 +135,16 @@ In the engine's order:
    a text file (`.sql`, `.md`, ...) is its text, keys beside `$ref` are merged
    over the target, and a fragment may have any root. A key written `$$ref` is
    never resolved: it is the literal key `$ref` in the result.
-3. **Overlay**: for `env`, the first of `overlays/<env>.yaml|yml|json`,
+3. **The `environments` block**, from FLUID 0.8 on: for `env`, the entry of
+   that name in the contract. By FLUID's rule an object changes member by
+   member, an output is found by its `exposeId`, and anything else, such as a
+   list, is replaced. An entry that names an output the contract does not have,
+   or holds what the schema does not allow there, fails the load. A contract
+   composed from an entry or an overlay file has no `environments` block left, so
+   that nobody applies a second entry to it. For a name that has neither, the
+   contract is loaded as it is, with its block and a warning. Before 0.8 nothing
+   is applied, and the block stays.
+4. **Overlay**: for `env`, the first of `overlays/<env>.yaml|yml|json`,
    `<env>.yaml|yml|json`, `<contract-stem>.<env>.yaml|yml|json` next to the
    contract, its own `$ref` values composed relative to the overlay file,
    deep-merged over the base (objects key by key, lists of objects by
@@ -136,14 +152,14 @@ In the engine's order:
    anything else replaced). Then same-document `#/...` pointers resolve
    against the result. No `$ref` is left: one that cannot be resolved fails
    the load. A bundle is never re-overlaid.
-4. **Alias values**: human-friendly values rewritten to the schema's enum
+5. **Alias values**: human-friendly values rewritten to the schema's enum
    value, for example `source.kind: pg` → `postgres`, `source.mode: incremental`
    → `incremental_append`, `binding.format: kafka` → `kafka_topic`,
    `iceberg-table` → `iceberg`.
-5. **Legacy `build:`**: a singular `build:` becomes `builds: [build]`; when
+6. **Legacy `build:`**: a singular `build:` becomes `builds: [build]`; when
    both are present `builds:` wins.
 
-Step 4 runs before step 5, exactly as in the engine, so an alias under a
+Step 5 runs before step 6, exactly as in the engine, so an alias under a
 legacy singular `build:` is **not** rewritten (and `fluid plan` then rejects
 it at the schema gate). Write `builds:` to get alias rewriting for builds.
 
@@ -160,16 +176,18 @@ operator-typed paths (no `..`, no symlink) is not applied to `path`; a library
 caller chooses its own paths. `env` must be a single path component (see the
 example above) or `None`; anything else raises `contract_env_invalid`.
 
-### `load_contract_from_text(text, *, suffix=".yaml", base_dir=None, overlay=None, overlay_dir=None, logger=None) -> LoadedContract`
+### `load_contract_from_text(text, *, suffix=".yaml", base_dir=None, env=None, overlay=None, overlay_dir=None, logger=None) -> LoadedContract`
 
 Parses `text` with the engine's parser (`suffix` picks it as a file extension
 would), then loads the result as `load_contract_from_dict` does.
 
-### `load_contract_from_dict(document, *, base_dir=None, overlay=None, overlay_dir=None, logger=None) -> LoadedContract`
+### `load_contract_from_dict(document, *, base_dir=None, env=None, overlay=None, overlay_dir=None, logger=None) -> LoadedContract`
 
 Loads a parsed document. `document` and `overlay` are never modified.
 `overlay_dir` (added in 1.2) is the directory the overlay's own `$ref` values
-resolve against: the overlay file's directory, default `base_dir`.
+resolve against: the overlay file's directory, default `base_dir`. `env`
+(added in 1.6) is the entry of the contract's `environments` block to apply
+first; it follows the rule for names above.
 
 ### `LoadedContract`
 
@@ -181,7 +199,7 @@ A frozen dataclass.
 | `origin` | `"file"` \| `"bundle"` \| `"memory"` | Which entry point and input shape produced it. |
 | `source` | `Path \| None` | The resolved contract or bundle path. |
 | `env` | `str \| None` | The env requested. |
-| `overlay` | `Path \| None` | The overlay file merged for `env` (never set for a bundle). A matching overlay is always applied; one that cannot be is a load error. |
+| `overlay` | `Path \| None` | The overlay file merged for `env` (never set for a bundle, and `None` where only the contract's `environments` block has the env). A matching overlay is always applied; one that cannot be is a load error. |
 | `files` | `tuple[Path, ...]` | Every file composed: the source, each `$ref` target in first-read order (text files included), the overlay and its `$ref` targets. |
 | `unresolved_refs` | `tuple[str, ...]` | `$ref` values left in `contract`, in document order: only an in-memory load without `base_dir` of a document that names other files leaves any, or a bundle written by hand. A literal `$ref` key (written `$$ref`) is not listed. |
 | `digest` | `str` (property) | `sha256:<hex>` of the planned contract via `compute_contract_digest`, over canonical JSON with its text as written. Not the `fluid contract digest` / `upstreamDigest` value. Raises `contract_not_serialisable` when JSON cannot represent the contract. |
@@ -198,9 +216,9 @@ there is one, and the engine's exception as `__cause__`:
 | `contract_not_a_mapping` | The document (or overlay) root is not an object, from a file (with or without `env`, an overlay or not) or from text. |
 | `contract_ref_unresolved` | A `$ref` target is missing, cyclic, blocked, or its pointer does not resolve. |
 | `contract_env_invalid` | `env` is not a single path component: it is empty, `.` or `..`, holds `/`, `\` or NUL, or is drive-qualified (`C:prod`, on every platform). |
-| `contract_overlay_needs_base_dir` | In-memory form: `overlay` given with no `base_dir`, for a document with file `$ref` values or an overlay that has some. |
+| `contract_overlay_needs_base_dir` | In-memory form: `overlay`, or an `env` the document has an entry for, given with no `base_dir`, for a document with file `$ref` values or an overlay that has some. |
 | `contract_not_serialisable` | Raised by `.digest`: the contract holds a value JSON cannot represent (an unquoted YAML date, a set, binary, a self-referencing alias). `fluid plan` cannot write it either; quote the value. |
-| `contract_load_failed` | Any other loader failure, including a document that contains itself through a YAML alias (the engine fails on it too). |
+| `contract_load_failed` | Any other loader failure, including an overlay or an `environments` entry that cannot be matched, and a document that contains itself through a YAML alias (the engine fails on it too). |
 | *engine event* | Passed through unchanged, e.g. `overlay_declared_but_missing`, `bundle_not_found` (a `.tgz` path that does not exist), `bundle_env_mismatch`, `bundle_manifest_invalid`. |
 
 ## Stability
@@ -216,8 +234,8 @@ How each form keeps that promise:
 - **Every form composes with the engine's composition**:
   `loader.compose_contract` for a file (the function every CLI stage reads
   through), `loader.compose_document` for the in-memory forms: `$ref`
-  resolution, the overlay's own refs, the overlay merge, then same-document
-  pointers. `tests/api/test_contract_load.py` runs the real `fluid plan` on
+  resolution, the `environments` entry, the overlay's own refs, the overlay
+  merge, then same-document pointers. `tests/api/test_contract_load.py` runs the real `fluid plan` on
   fixtures that exercise every rewrite (alias values, legacy `build:`, `$ref`,
   overlay, bundle, a magic-word key) and fails if the two differ.
 - **The rewrites** are replayed by name after the composition, in the engine

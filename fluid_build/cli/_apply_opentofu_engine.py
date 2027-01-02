@@ -94,6 +94,7 @@ from fluid_build.observability.secret_redactor import redact_secret_text
 
 from . import _apply_column_comments as _column_comments
 from . import _apply_dropped_projection as _dropped_projection
+from . import _apply_environment as _environment
 from . import _apply_kept_parameters as _kept_parameters
 from . import _apply_maintained_tables as _maintained
 from . import _apply_policy_removal as policy_removal
@@ -936,7 +937,7 @@ def _review_plan(
     replaced = (
         _table_layout.explain(layouts, data_dir.hand_command(eng.workdir, eng.env))
         if layouts
-        else None
+        else _environment.explain(args, eng.contract, eng.target, _read(shown))
     )
     # Report what the plan's ``lifecycle.ignore_changes`` deliberately hides.
     # Without this, a contract whose column types no longer match the live
@@ -3020,9 +3021,10 @@ def _sibling_backends(
     Only a default key changes with the environment (``default_key``), and only the
     environments the workspace declares can be named: the contract's ``environments`` and,
     for the contract file behind what was given (itself, or the one a bundle or a
-    ``plan.json`` records), the overlay files beside it and the workspace's declarations
-    (``loader``). Best effort, never a gate: when neither the contract names environments nor
-    its file can be found or read, they are "not listed", which the owner question says.
+    ``plan.json`` records), its own ``environments``, which a contract composed for one no
+    longer has, the overlay files beside it and the workspace's declarations (``loader``). Best
+    effort, never a gate: when neither the contract names environments nor its file can be found
+    or read, they are "not listed", which the owner question says.
     """
     if env is None or not default_key:
         return (), False
@@ -3030,12 +3032,12 @@ def _sibling_backends(
     names: set = set(map(str, environments)) if isinstance(environments, dict) else set()
     listed = bool(names)
     with suppress(Exception):
-        from fluid_build.loader import available_overlay_envs, declared_environments
+        from fluid_build.loader import available_environments, declared_environments
 
         for given in (getattr(args, "contract", None), getattr(args, "bundle", None)):
             source = source_contract_file(given)
             if source is not None:
-                names.update(available_overlay_envs(source))
+                names.update(available_environments(source))
                 for _origin, declared in declared_environments(source, contract):
                     names.update(declared)
                 listed = True
@@ -4311,7 +4313,8 @@ def _enforce_data_loss_gate(
 ) -> None:
     """The data-loss gate: refuse a plan that destroys a data-bearing resource or
     changes existing data in place, unless ``--allow-data-loss``; audit the override.
-    ``replaced`` says why the plan replaces live tables for their layout, and the ways on
+    ``replaced`` says why the plan replaces live tables for their layout, or removes those of the
+    base contract (``_apply_environment.explain``), and the ways on
     (``_apply_table_layout.explain``); the flag is then the last of them.
 
     ``tofu`` has no CTAS/CLONE data snapshot (see AUTOGEN_SPIKE.md, risk R1), so a

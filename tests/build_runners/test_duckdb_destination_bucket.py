@@ -315,6 +315,37 @@ def test_an_explicit_contract_secret_is_not_overwritten(tmp_path):
 # ── `fluid verify` must not look for an object-store artifact on disk ────
 
 
+def test_it_reads_back_from_the_store_it_wrote_to(tmp_path, monkeypatch):
+    """A MinIO in ``connection.s3``. The write went there, and the connection that reads the
+    position of the next run back asked Amazon, with whatever credentials it found."""
+    from fluid_build.build_runners._acquisition_common import build_acquisition_run_context
+    from fluid_build.build_runners.duckdb import runner
+
+    minio = {"endpoint": "minio.example.org:9000", "url_style": "path", "region": "us-east-1"}
+    source = {
+        "kind": "filesystem",
+        "mode": "incremental_append",
+        "cursor_field": "id",
+        "connection": {"uri": "orders.csv", "s3": {**minio, "key_id": "k", "secret": "s"}},
+        "streams": ["orders"],
+    }
+    binding = _aws(bucket="acme-lake", path="bronze/orders/", table="orders")
+    contract = {
+        "fluidVersion": "0.7.7",
+        "id": "orders",
+        "builds": [{"id": "load", "engine": "duckdb", "properties": {"source": source}}],
+        "exposes": [{"exposeId": "orders", "binding": binding}],
+    }
+    ctx = build_acquisition_run_context(contract["builds"][0], contract, tmp_path)
+    connection = _Conn()
+    monkeypatch.setattr(
+        runner, "secure_duckdb_connect", lambda _db, *, allow, before_lock: before_lock(connection)
+    )
+    runner._connect_for_destination(ctx)
+    (made,) = [sql for sql in connection.statements if "CREATE" in sql and "SECRET" in sql]
+    assert "minio.example.org:9000" in made
+
+
 def test_verify_treats_a_bucket_binding_as_unsupported_not_failed():
     """Dispatch there is by ``format``, so ``platform: aws, format: parquet``
     fell into the local-file branch. "Not checked" and "check failed" are

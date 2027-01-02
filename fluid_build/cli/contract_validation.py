@@ -49,7 +49,7 @@ from ..providers.validation_provider import ValidationProvider
 from ..severity import is_error as _is_error_severity
 from ..severity import is_warning as _is_warning_severity
 from ..util.masked_values import mask_printed
-from ._common import load_contract_with_overlay, write_report
+from ._common import CLIError, load_contract_with_overlay, write_report
 
 if TYPE_CHECKING:  # resolve annotation names for ruff/type-checkers only
     from ..schema_manager import FluidSchemaManager
@@ -372,6 +372,10 @@ class ContractValidator:
             from .core import ContractNotFoundError
 
             raise ContractNotFoundError(str(self.contract_path))
+        except CLIError:
+            # It says what is wrong and what to do. As a contract that did not load it would
+            # get the advice for a damaged file.
+            raise
         except Exception as e:
             LOG.error(f"Failed to load contract: {e}")
             from .core import ContractLoadError

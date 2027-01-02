@@ -362,6 +362,29 @@ def test_a_json_type_with_no_duckdb_mapping_is_refused(tmp_path):
     assert not [f for f in (tmp_path / "lake").rglob("*") if f.is_file()]
 
 
+def _late_row_comes_once(tmp_path: Path, fmt: str, version: str) -> None:
+    contract = _contract(tmp_path, fmt, lateness=True)
+    contract["fluidVersion"] = version
+    rows = [(1, "2024-01-01 12:00:00")]
+    _source(tmp_path, rows)
+    assert _run(tmp_path, contract) == 0
+    rows.append((2, "2024-01-01 09:00:00"))  # late, with the greatest cursor value
+    _source(tmp_path, rows)
+    for _ in range(4):
+        assert _run(tmp_path, contract) == 0
+    lake = tmp_path / "lake"
+    assert _seqs(lake / f"events.{fmt}", fmt) == [1]
+    assert _seqs(lake / f"events__late_events.{fmt}", fmt) == [2]
+
+
+@pytest.mark.parametrize("version", ["0.7.7", "0.8.0-preview.1"])
+@pytest.mark.parametrize("fmt", ["parquet", "csv"])
+def test_a_late_row_comes_once_when_the_next_runs_find_nothing(tmp_path, fmt, version):
+    """A run without a row took the greatest value of the main file, where the late one is not:
+    the position fell back, and every other run brought the row again."""
+    _late_row_comes_once(tmp_path, fmt, version)
+
+
 @pytest.mark.parametrize("fmt", ["json", "ndjson"])
 def test_json_late_events_keep_both_runs_late_rows(tmp_path, fmt):
     contract = _json_contract(tmp_path, fmt, lateness=True)

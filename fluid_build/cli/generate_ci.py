@@ -469,8 +469,8 @@ def _run_from_generate(args, logger: logging.Logger) -> int:
 
 
 def _refuse_unresolved_refs(contract_path: str) -> None:
-    """Raise for a ``$ref`` that does not resolve, in the contract or with any overlay that
-    ``available_overlay_envs`` lists: the pipeline would be written without what the contract
+    """Raise for a ``$ref`` that does not resolve, in the contract or for any environment that
+    ``available_environments`` lists: the pipeline would be written without what the contract
     decides (its extras, its build). Raise too for a contract Forge does not know.
 
     Only ``fluid generate ci`` asks. The readers below, which ``fluid ship`` uses too, fall back to
@@ -479,12 +479,12 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
     from fluid_build._contract_loader import refuse_unknown_contract
     from fluid_build.loader import (
         RefResolutionError,
-        available_overlay_envs,
+        available_environments,
         load_overlay_fields,
         load_with_overlay,
     )
 
-    for env in (None, *available_overlay_envs(contract_path)):
+    for env in (None, *available_environments(contract_path)):
         try:
             load_overlay_fields(contract_path, env)
         except Exception:  # noqa: BLE001 - the overlay file itself: the default, as below
@@ -624,12 +624,12 @@ def _pipeline_location(contract_arg: str) -> Tuple[Optional[str], str]:
 
 
 def _contract_documents(contract_path: str) -> List[Dict[str, Any]]:
-    """The contract, and the contract under each overlay beside it."""
+    """The contract, and the contract for each of its environments."""
     try:
-        from fluid_build.loader import available_overlay_envs, load_with_overlay
+        from fluid_build.loader import available_environments, load_with_overlay
 
         documents = [load_with_overlay(contract_path, None, _SCAN_LOG)]
-        for env in available_overlay_envs(contract_path):
+        for env in available_environments(contract_path):
             documents.append(load_with_overlay(contract_path, env, _SCAN_LOG))
     except Exception:
         # Unreadable contract: no extras beyond what the caller asks for.

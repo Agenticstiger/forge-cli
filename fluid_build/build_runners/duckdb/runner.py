@@ -50,6 +50,7 @@ from typing import (
     Dict,
     FrozenSet,
     List,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -57,7 +58,7 @@ from typing import (
 )
 
 from fluid_build._errors import FluidUserError, doc_url
-from fluid_build._schema_versions import at_least
+from fluid_build._schema_versions import at_least, from_08_on
 from fluid_build.api.runner import (
     RunContext,
     RunnerCapability,
@@ -105,13 +106,14 @@ from .._acquisition_common import (
 )
 from .._fingerprint import fingerprint_from_duckdb_describe
 from .._landed_files import landed_files
+from .._position import NoPosition, holds_rows_of_others_alone
 from .._source_format import (
     check_files,
     no_row_landed,
     stream_address,
     stream_format,
 )
-from . import _declared_types, _glue_partitions
+from . import _declared_types, _glue_partitions, _rows_alone
 
 if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
@@ -119,6 +121,7 @@ if TYPE_CHECKING:
 
     from .._dlq import DLQWriter
     from .._masking import LandingMasker
+    from .._position import Known, Place
 
 LOG = logging.getLogger("fluid.acquire.duckdb")
 
@@ -900,7 +903,7 @@ def _build_copy_destination(
         keys = ", ".join(f'"{validate_ident(key)}"' for key in partitioned.keys)
         options += f", PARTITION_BY ({keys})"
         if partitioned.append:
-            options += ", APPEND"
+            options += ", APPEND, RETURN_FILES"  # which rows are this run's: _cursor_after_run
         else:
             # The stem is letters, digits, ``_``, ``.`` and ``-``; ``{i}`` is DuckDB's.
             stem = re.sub(r"[^A-Za-z0-9_.-]", "_", partitioned.file_stem) or "data"
@@ -1227,11 +1230,12 @@ def _union_select(
     new_relation: str,
     json_columns: Optional[Dict[str, str]] = None,
     declared_columns: Sequence[str] = (),
+    stops: bool = True,
 ) -> str:
     """The SELECT of ``out_path``'s rows plus those of ``new_relation``. Every typed
     refusal a rewrite can raise (undeclared json columns, a parquet column of
-    ``declared_columns`` that an earlier run wrote with another type) is raised here, before
-    anything is written."""
+    ``declared_columns`` that an earlier run wrote with another type, and with ``stops`` any
+    earlier value that the new rows would change) is raised here, before anything is written."""
     fmt = (fmt or "parquet").lower()
     path = quote_ansi_string_literal(out_path)
     if fmt == "csv":
@@ -1285,7 +1289,7 @@ def _union_select(
     else:
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
-        _declared_types.refuse_changing_append(con, old, new, declared_columns)
+        _declared_types.refuse_changing_append(con, old, new, declared_columns, stops)
     return f"{old} UNION ALL BY NAME {new}"
 
 
@@ -1359,6 +1363,7 @@ def _union_rewrite(
     json_columns: Optional[Dict[str, str]] = None,
     run_id: Optional[str] = None,
     lock_dir: Optional[str] = None,
+    stops: bool = True,
 ) -> None:
     """Rewrite ``out_path`` as its rows plus those of ``new_relation`` (a table or view).
 
@@ -1366,7 +1371,7 @@ def _union_rewrite(
     :func:`_commit_select`, with the target locked from the first read of the old file
     to the rename: concurrent rewrites of one file run one at a time and lose no row."""
     with _target_lock(out_path, lock_dir):
-        union = _union_select(con, out_path, fmt, new_relation, json_columns)
+        union = _union_select(con, out_path, fmt, new_relation, json_columns, stops=stops)
         _commit_select(con, out_path, fmt, union, run_id)
 
 
@@ -1470,6 +1475,7 @@ def _append_to_file(
     lock_dir: Optional[str] = None,
     before_publish: Optional[Callable[[], None]] = None,
     declared_columns: Sequence[str] = (),
+    stops: bool = True,
 ) -> Tuple[int]:
     """Append the rows of ``landed_sel`` to the existing file; returns ``(rows appended,)``.
 
@@ -1483,15 +1489,21 @@ def _append_to_file(
     the side file is written, then the main file. A genuine I/O failure between the two
     writes leaves the late rows in the side file of a failed run whose cursor did not move,
     so a retry appends them again: at-least-once, never a loss. ``info`` receives the
-    split's counts and, when rows went to the side file, the newest cursor value landed.
+    split's counts and the newest cursor value of this run's rows, on time or late.
     ``before_publish`` is called once this run's rows have been read from the source and before
     either file is written: what it raises leaves both as they were.
-    ``declared_columns`` are those of :func:`_union_select`.
+    ``declared_columns`` and ``stops`` are those of :func:`_union_select`.
     """
     con.execute(f"CREATE OR REPLACE TEMP TABLE __fl_append_new AS {landed_sel}")
     try:
         with _target_lock(out_path, lock_dir):
             count = first_row(con.execute("SELECT COUNT(*) FROM __fl_append_new"))
+            if info is not None and cursor_field:
+                field = validate_ident(cursor_field)
+                top = first_row(
+                    con.execute(f"SELECT arg_max({field}, {field}) FROM __fl_append_new")
+                )
+                info["cursor_max"] = top[0] if top else None
             main_rows = "__fl_append_new"
             side: Optional[str] = None
             if late is not None:
@@ -1510,25 +1522,19 @@ def _append_to_file(
                             "__fl_append_late",
                             json_columns,
                             declared_columns,
+                            stops,
                         )
                     side = late_path
                     main_rows = "__fl_append_ontime"
-                    if info is not None and cursor_field:
-                        top = first_row(
-                            con.execute(
-                                f'SELECT MAX("{validate_ident(cursor_field)}") FROM __fl_append_new'
-                            )
-                        )
-                        info["cursor_max"] = top[0] if top else None
             main_select = _union_select(
-                con, out_path, fmt, main_rows, json_columns, declared_columns
+                con, out_path, fmt, main_rows, json_columns, declared_columns, stops
             )
             if before_publish is not None:
                 before_publish()
             if side is not None:
                 with _target_lock(side, lock_dir):
                     select = (
-                        _union_select(con, side, fmt, "__fl_append_late", json_columns)
+                        _union_select(con, side, fmt, "__fl_append_late", json_columns, stops=stops)
                         if Path(side).is_file()
                         else "SELECT * FROM __fl_append_late"
                     )
@@ -1581,22 +1587,43 @@ def _list_files(ctx: RunContext, con: Any, pattern: str) -> List[str]:
     return [str(row[0]) for row in rows]
 
 
+#: What a reader of DuckDB can take for a pattern in the name of a file.
+_LOOKS_LIKE_A_PATTERN = re.compile(r"[*?#\[\]{}\\]")
+
+
 def _landed_relation_of(
-    ctx: RunContext, con: Any, out_path: str, reader: str, partition_by: Sequence[str]
+    ctx: RunContext,
+    con: Any,
+    out_path: str,
+    reader: str,
+    partition_by: Sequence[str],
+    only: Sequence[str] = (),
 ) -> str:
-    """:func:`_landed_relation`, with an S3 table's partition files named one by one.
+    """:func:`_landed_relation`, with an S3 table's partition files named one by one. ``only``
+    are the files of the table to read, all of them when it is empty.
 
     The connection that reads them takes ``*`` literally on DuckDB 1.5.x, so the files are
     listed first (:func:`_list_files`). With none listed the glob stays, and the read fails as
-    it does for any pattern that matches nothing.
+    it does for any pattern that matches nothing. Elsewhere a folder can have a ``#`` or a ``{``
+    in its name, which a reader that is given the file takes for a pattern: then ``only`` is
+    compared with the names that the glob finds.
     """
-    if partition_by and lower_scheme(out_path).startswith("s3://"):
+    on_s3 = lower_scheme(out_path).startswith("s3://")
+    if only and not on_s3 and any(map(_LOOKS_LIKE_A_PATTERN.search, only)):
+        found = _partition_glob(out_path, partition_by, _READER_EXT.get(reader, "parquet"))
+        names = ", ".join(quote_ansi_string_literal(name) for name in only)
+        return (
+            f"(SELECT * EXCLUDE (__fl_file) FROM {reader}({quote_ansi_string_literal(found)}, "
+            f"hive_partitioning = true, filename = '__fl_file') WHERE __fl_file IN ({names}))"
+        )
+    if partition_by and (only or on_s3):
         ext = _READER_EXT.get(reader, "parquet")
-        files = _list_files(ctx, con, _partition_glob(out_path, partition_by, ext))
+        files = only or _list_files(ctx, con, _partition_glob(out_path, partition_by, ext))
         if files:
             from fluid_build.providers._s3_listing import refuse_unreadable_names
 
-            refuse_unreadable_names(files)
+            if on_s3:
+                refuse_unreadable_names(files)
             names = ", ".join(quote_ansi_string_literal(name) for name in files)
             return f"{reader}([{names}], hive_partitioning = true)"
     return _landed_relation(out_path, reader, partition_by)
@@ -2346,6 +2373,7 @@ def _enforce_late_arrival_split(
                         _json_append_columns(ctx) if fmt in ("json", "ndjson") else None,
                         ctx.run_id,
                         lock_dir,
+                        stops=_declared_types.stops_at_a_changed_value(ctx),
                     )
                 elif fmt in _SINK_READERS and not _is_remote_uri(str(late_path_obj)):
                     # Temp file, fsync, rename: a crash never leaves a partial side file.
@@ -2868,7 +2896,9 @@ def _cursor_column_type(con: Any, base_sel: str, field_sql: str) -> Optional[str
     return str(described[0][1]).strip().upper() if described and len(described[0]) > 1 else None
 
 
-def _cursor_comparison(field_sql: str, value: Any, column_type: Optional[str]) -> str:
+def _cursor_comparison(
+    field_sql: str, value: Any, column_type: Optional[str], operator: str = ">"
+) -> str:
     """The incremental ``>`` predicate for one cursor, free of the session time zone.
 
     A plain ``<field> > '<text>'`` is not safe for a timestamp. The literal is
@@ -2907,8 +2937,8 @@ def _cursor_comparison(field_sql: str, value: Any, column_type: Optional[str]) -
     text = _canonical_cursor_text(value)
     literal = quote_ansi_string_literal(text)
     if column_type and column_type.split("(", 1)[0].strip() in _EPOCH_US_TYPES:
-        return f"epoch_us({field_sql}) > epoch_us(TIMESTAMP {literal})"
-    return f"{field_sql} > {literal}"
+        return f"epoch_us({field_sql}) {operator} epoch_us(TIMESTAMP {literal})"
+    return f"{field_sql} {operator} {literal}"
 
 
 def _cursor_after_run(
@@ -2916,14 +2946,17 @@ def _cursor_after_run(
     stream: str,
     out_path: str,
     sink_format: str,
-    landed_max: Any = None,
+    appended: Mapping[str, Any],
+    before: Any = None,
 ) -> Optional["Cursor"]:
-    """The position after an incremental run: the MAX cursor value of the rows it
-    landed, or None when there is none to save. The caller saves it.
+    """The position after an incremental run: the greatest cursor value of the rows it landed,
+    or None when there is none to save. The caller saves it.
 
-    Reads the destination file (parquet/csv/json) directly via duckdb
-    so we don't have to round-trip through the upstream source again.
-    None when mode != incremental.
+    ``appended`` is what an append knows of its own rows: their greatest value (``cursor_max``),
+    or the files of a partitioned table that hold them (``files``). The other rows of the place
+    can be another build's, whose values say nothing here: taken for this one's, its later rows
+    with lower values never came. Any other run wrote the whole file, which is read back with
+    duckdb, so that the upstream source is not asked again. None when mode != incremental.
     """
     if ctx.source.mode not in _INCREMENTAL_MODES:
         return None
@@ -2946,21 +2979,42 @@ def _cursor_after_run(
     else:
         return None  # unsupported sink for cursor read-back
 
-    if landed_max is not None:
-        # Rows split off to the late-events file are not in the main file, but they are
-        # landed: the cursor must pass them.
-        new_value = landed_max
-    else:
+    new_value = appended.get("cursor_max")
+    files = appended.get("files") or ()
+    no_new_row = bool(appended) and new_value is None and not files
+    if no_new_row and before is not None and from_08_on(ctx.contract.get("fluidVersion")):
+        new_value = before  # the position of this place, which no row has moved
+    if new_value is None:
         con = _connect_for_destination(ctx)
         try:
-            relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
+            relation = _landed_relation_of(
+                ctx, con, out_path, reader, _partition_columns(ctx), files
+            )
             # Not MAX: DuckDB 1.5.0 answers it for a text column of a Parquet file from the
             # file's statistics, which hold eight characters of it.
             top = f"arg_max({cursor_field_safe}, {cursor_field_safe})"
             row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
+            new_value = row[0] if row is not None else None
+            if new_value is None and files:  # named in another way: the whole table, as ever
+                relation = _landed_relation_of(ctx, con, out_path, reader, _partition_columns(ctx))
+                row = first_row(con.execute(f"SELECT {top} FROM {relation}"))
+                new_value = row[0] if row is not None else None
+            if no_new_row and new_value is not None:
+                late = _late_file_path(out_path)
+                if _late_split_plan(ctx) is not None and os.path.isfile(late):
+                    # A late row is landed too: without it the position would fall back, and the
+                    # row would come again and again.
+                    relation = (
+                        f"(SELECT {cursor_field_safe} FROM {relation} UNION ALL SELECT "
+                        f"{cursor_field_safe} FROM {reader}({quote_ansi_string_literal(late)}))"
+                    )
+                new_value = _without_a_new_row(ctx, con, stream, relation, top, new_value, before)
+        except duckdb.Error:
+            if not no_new_row or before is None:
+                raise
+            new_value = before  # nothing was written, so the position can stay
         finally:
             con.close()
-        new_value = row[0] if row is not None else None
     if new_value is None:
         return None
     return Cursor(
@@ -2968,6 +3022,29 @@ def _cursor_after_run(
         value=_canonical_cursor_text(new_value),
         updated_at=utc_now_iso(),
     )
+
+
+def _without_a_new_row(
+    ctx: RunContext, con: Any, stream: str, relation: str, top: str, greatest: Any, before: Any
+) -> Any:
+    """The position after an append that had no row, into a place whose ``greatest`` value
+    ``top`` finds in ``relation``: ``before``, the one that the run started from. Before FLUID
+    0.8 a build has one position for every place, and the last run can have been into another
+    one: a place that is behind it takes the position back, so that its next run catches up."""
+    if before is None:
+        others = bool(_builds_beside(ctx, stream)) or holds_rows_of_others_alone(
+            ctx, stream, _place_of_stream(ctx, stream)
+        )
+        return None if others else greatest
+    try:
+        kind = str(con.execute(f"DESCRIBE SELECT {top} AS top FROM {relation}").fetchall()[0][1])
+        behind = _cursor_comparison("top", before, kind, "<")
+        row = first_row(
+            con.execute(f"SELECT {behind}, top FROM (SELECT {top} AS top FROM {relation})")
+        )
+    except Exception:  # noqa: BLE001 - two kinds of values: the place counts, as it always did
+        return greatest
+    return row[1] if row is not None and row[0] else before
 
 
 def _save_cursor(ctx: RunContext, cursor: Optional["Cursor"]) -> bool:
@@ -3171,6 +3248,14 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
     if refused_write:
         started_at = emit_start_lineage_event(ctx)
         return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_write)
+    try:
+        known = _settle_positions(ctx, streams_to_run)
+        refused_append = _refused_append(ctx, streams_to_run[0], known.get(streams_to_run[0]))
+    except NoPosition as exc:
+        refused_append = f"position: {exc}"
+    if refused_append:
+        started_at = emit_start_lineage_event(ctx)
+        return _refused_run(ctx, streams_to_run, started_at, time.time(), refused_append)
 
     # Shared run-opening chokepoint: timestamp + schema-evolution gate +
     # duration clock + the OpenLineage START event. duckdb previously
@@ -3292,6 +3377,9 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
         where = "object store" if isinstance(exc, _ObjectStoreSetupError) else "source"
         return _refused_run(ctx, streams_to_run, started_at, t_start, f"{where}: {exc}")
     try:
+        refused = _after_rows_alone(con, ctx, streams_to_run, known)
+        if refused:
+            return _refused_run(ctx, streams_to_run, started_at, t_start, refused)
         if masker is not None:
             masker.install(con)
             # Every stream's records are described before the first COPY, so a refusal
@@ -3429,6 +3517,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                         lock_dir=_lock_dir_for(ctx),
                         before_publish=found.look,
                         declared_columns=_declared_types.newly_declared(ctx, stream),
+                        stops=_declared_types.stops_at_a_changed_value(ctx),
                     )
                     if "late_counts" in append_info:
                         appended_late[stream] = append_info["late_counts"]
@@ -3451,6 +3540,8 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     # after it, for a record that arrived in between.
                     found.look()
                     written = first_row(con.execute(copy_sql))
+                    if partitioned is not None and partitioned.append and written is not None:
+                        append_info["files"] = list(written[1] or ())
                     copy_written = True
                     found.look(written=True)
                 copy_written = True
@@ -3494,7 +3585,7 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
 
                 # Persist cursor for next run (none for full refresh).
                 cursor = _cursor_after_run(
-                    ctx, stream, out_path, sink_format, append_info.get("cursor_max")
+                    ctx, stream, out_path, sink_format, append_info, last_cursor_value
                 )
                 cursors_after_load[stream] = cursor
                 stream_results.append(
@@ -4044,8 +4135,8 @@ def _prepare_landing(con: Any, runner: Any, ctx: RunContext) -> None:
     runner._load_extensions(con, ctx)
 
 
-def _connect_for_destination(ctx: RunContext) -> Any:
-    """A DuckDB connection that can READ back what this run wrote.
+def _connect_for_destination(ctx: RunContext, also: Sequence[str] = ()) -> Any:
+    """A DuckDB connection that can READ back what this run wrote, and the files of ``also``.
 
     Three paths re-open the landed artifact on a connection of their own — the
     incremental cursor read-back, the late-arrival split, and the post-land scan
@@ -4073,6 +4164,8 @@ def _connect_for_destination(ctx: RunContext) -> Any:
                 con.execute(f"LOAD {ext}")
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("DuckDB extension load failed (%s): %s", ext, type(exc).__name__)
+        # The store that the contract names: its endpoint and its keys, as for the write.
+        _apply_object_store_secret(con, ctx)
         _apply_destination_secret(con, ctx, dest)
 
     # Reads back (and the late-arrival split rewrites) what this run landed,
@@ -4080,7 +4173,7 @@ def _connect_for_destination(ctx: RunContext) -> Any:
     sink_format = (ctx.sink.format or "parquet").lower()
     allow = _grant_destination(
         DuckDBAllowlist.none().with_dirs(_contract_dir(ctx)), ctx, _run_streams(ctx), sink_format
-    )
+    ).with_declared(*also, within=_declared_roots(ctx))
     return secure_duckdb_connect(":memory:", allow=allow, before_lock=_prepare)
 
 
@@ -4317,25 +4410,183 @@ def _binding_and_location(ctx: RunContext) -> Tuple[Dict[str, Any], Dict[str, An
     return binding, loc if isinstance(loc, dict) else {}
 
 
+def _settle_positions(ctx: RunContext, streams: List[str]) -> Dict[str, "Known"]:
+    """Choose the position each stream goes on from (:mod:`.._position`). Returns what is known
+    of the place of each, where the contract has a position for each place. Asked once every
+    refusal that needs no position is through: it may look into a bucket or a table."""
+    from .._position import settle
+
+    # Of the modes with a position, a DuckDB build runs this one, and never into Databricks.
+    if ctx.source.mode is not AcquisitionMode.INCREMENTAL_APPEND or _is_databricks_binding(ctx):
+        return {}
+    known = {}
+    for stream in streams:
+        try:
+            place = _place_of_stream(ctx, stream)
+        except Exception:  # noqa: BLE001 - the stream's own run reports it
+            continue
+        known[stream] = settle(ctx, stream, place)
+    return known if from_08_on(ctx.contract.get("fluidVersion")) else {}
+
+
+def _after_rows_alone(
+    con: Any, ctx: RunContext, streams: List[str], known: Mapping[str, "Known"]
+) -> str:
+    """Let each stream whose place holds rows without a position go on after them. Returns why the
+    build is refused, else ``""``."""
+    from .._position import Known
+
+    alone = [s for s in streams if known.get(s) in (Known.ROWS_ALONE, Known.REFRESHED)]
+    if not alone:
+        return ""
+    refreshed = [stream for stream in alone if known[stream] is Known.REFRESHED]
+    # The object of this very date can be one that an earlier run wrote: with a position, this run
+    # would leave only its new rows there.
+    return _rows_alone.take_positions(con, ctx, alone, refreshed) or _refused_append(
+        ctx, alone[0], Known.ANOTHER_DATE
+    )
+
+
+def _place_of_stream(ctx: RunContext, stream: str) -> "Place":
+    """Where the rows of ``stream`` go, in one spelling."""
+    from fluid_build.observability.secret_redactor import redact_value
+
+    from .._position import Place, undated
+
+    sink_format = (ctx.sink.format or "parquet").lower()
+    beside = functools.partial(_builds_beside, ctx, stream)
+    target = _bigquery_target(ctx)
+    if target is not None:
+        from .._bigquery_load import table_name, table_rows
+
+        look = functools.partial(_place_has_rows, ctx, "", sink_format)
+        count = functools.partial(table_rows, target)
+        return Place(table_name(target), look, beside=beside, count=count)
+    path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir) / "out")
+    holds = functools.partial(_rows_alone.holds_rows, ctx, path, sink_format)
+    count = functools.partial(_rows_alone.count_rows, ctx, path, sink_format)
+    name = str(redact_value(_place_name(path, ctx.workdir)))
+
+    def spelled(other: str) -> str:
+        with contextlib.suppress(OSError, RuntimeError, ValueError):  # a name that is no path
+            if not (_is_remote_uri(path) or _is_remote_uri(other)):
+                # A disk that reads names in any case gives one file to both.
+                file = Path(ctx.workdir, other)
+                if file.exists() and os.path.exists(path) and os.path.samefile(file, path):
+                    return name
+            return _place_name(other, ctx.workdir)
+        return ""
+
+    if _is_remote_uri(path):
+        # An object of its own for each date is one place, and a partitioned table gets new files.
+        adds = bool(_partition_columns(ctx)) or undated(name) != name
+        return Place(name, holds, spelled, adds=adds, beside=beside)
+    gone = functools.partial(_is_not_there, path)
+    adds = sink_format in _SINK_READERS
+    return Place(name, holds, spelled, gone, adds=adds, beside=beside, count=count)
+
+
+def _builds_beside(ctx: RunContext, stream: str) -> List[str]:
+    """The ids of the other builds that the contract lets write to the place of ``stream``: to
+    the same output or to one that names the same file or table, and there to the same file,
+    where each stream has a file of its own (:func:`_resolve_destination_path`)."""
+    from fluid_build.util.contract import BuildOutputsError, build_output_exposes, get_builds
+
+    from .._acquisition_destination import at_one_place
+
+    own = _build_expose(ctx) or {}
+    has_one = _bigquery_target(ctx) is not None or bool(_binding_and_location(ctx)[1].get("path"))
+
+    def writes_there(build: Dict[str, Any]) -> bool:
+        streams = ((build.get("properties") or {}).get("source") or {}).get("streams") or []
+        if has_one and len(ctx.source.streams) <= 1:  # the one file or table of the output
+            return len(streams) <= 1
+        return stream in streams and not (has_one and len(streams) <= 1)
+
+    found = []
+    for build in get_builds(ctx.contract):
+        if not isinstance(build, dict) or str(build.get("id")) == str(ctx.build_id):
+            continue
+        with contextlib.suppress(BuildOutputsError, AttributeError, TypeError):
+            exposes = build_output_exposes(ctx.contract, build)  # what is wrong there its run says
+            if any(at_one_place(expose, own) for expose in exposes) and writes_there(build):
+                found.append(str(build.get("id")))
+    return found
+
+
+def _is_not_there(path: str) -> bool:
+    return not os.path.lexists(path)
+
+
+def _place_name(path: str, workdir: Any) -> str:
+    """One spelling of a destination. A file below the contract is named from there, so that a
+    project that was moved or copied still knows its places; links on the way are followed. Of a
+    URL the query is left out, which can hold a signature."""
+    if not _is_remote_uri(path):
+        file = Path(workdir, path).resolve()
+        root = Path(workdir).resolve()
+        return (file.relative_to(root) if file.is_relative_to(root) else file).as_posix()
+    scheme, _, rest = lower_scheme(path).split("?", 1)[0].partition("://")
+    host, slash, key = rest.partition("/")
+    return f"{'gs' if scheme == 'gcs' else scheme}://{host.lower()}{slash}{key.rstrip('/')}"
+
+
+def _place_has_rows(ctx: RunContext, path: str, sink_format: str) -> Optional[bool]:
+    """Whether the place this run writes to holds rows, ``None`` when it cannot be looked at. An
+    object in a bucket counts as rows: only its name is asked for."""
+    try:
+        target = _bigquery_target(ctx)
+        if target is not None:
+            from .._bigquery_load import table_has_rows
+
+            return table_has_rows(target)
+        if _is_remote_uri(path):
+            keys = _partition_columns(ctx)
+            # A name without ``*`` is not looked up: DuckDB gives it back, there or not.
+            pattern = _partition_glob(path, keys, sink_format) if keys else f"{path}*"
+            con = _connect_for_destination(ctx)
+            try:
+                found = _list_files(ctx, con, pattern)
+            finally:
+                con.close()
+            if pattern in found:
+                return None  # a connection that takes ``*`` literally has looked for nothing
+            return bool(found) if keys else path in found
+        if not os.path.lexists(path):
+            return False
+        DuckDBAllowlist.none().with_declared(path, within=_declared_roots(ctx))
+        if os.path.isdir(path):
+            return any(name for _, _, files in os.walk(path) for name in files)
+        return _count_file_rows(path, sink_format) > 0
+    except Exception as exc:  # noqa: BLE001 - what cannot be looked at is not known to be empty
+        # Only the class: the text can quote a location's credentials.
+        LOG.info("duckdb.position.place_not_read err=%s", type(exc).__name__)
+        return None
+
+
 def _refused_destination(ctx: RunContext, streams: List[str]) -> str:
     """Why this build would leave its rows on this machine though its expose is bound to a
-    cloud, or would replace the object it appends to, else ``""``. BigQuery and Databricks have a
-    load of their own, which refuses what it cannot take."""
+    cloud, or, with the one position of a contract before FLUID 0.8, would replace the object it
+    appends to, else ``""``. BigQuery and Databricks have a load of their own, which refuses what
+    it cannot take."""
     from .._acquisition_common import landed_exposes
     from .._acquisition_destination import new_place, refused_destination
 
     if _bigquery_target(ctx) is not None or _is_databricks_binding(ctx):
         return ""
     reason = refused_destination(landed_exposes(ctx, "duckdb"), len(streams))
-    if reason and ctx.source.mode in _INCREMENTAL_MODES:
+    # From FLUID 0.8 on, a new place gets all rows.
+    one_position = not from_08_on(ctx.contract.get("fluidVersion"))
+    if reason and ctx.source.mode in _INCREMENTAL_MODES and one_position:
         return f"{reason} {new_place(ctx.product_id, ctx.build_id)}"
-    return reason or _refused_append(ctx, streams[0])
+    return reason or (_refused_append(ctx, streams[0]) if one_position else "")
 
 
-def _refused_append(ctx: RunContext, stream: str) -> str:
+def _refused_append(ctx: RunContext, stream: str, known: Optional["Known"] = None) -> str:
     """Why this run would leave only its new rows in an object that an earlier run of the build
-    wrote, else ``""``. Told from the position and the run records: nothing is asked of the
-    store. Without a position the run reads every row, and may replace the object."""
+    wrote, else ``""``. Told from the position and the run records: the store is asked only where
+    it is not ``known`` that the last run wrote this object. Without a position the run reads
+    every row, and may replace the object."""
     if (
         ctx.source.mode is not AcquisitionMode.INCREMENTAL_APPEND
         or _binding_destination_uri(ctx) is None
@@ -4347,6 +4598,7 @@ def _refused_append(ctx: RunContext, stream: str) -> str:
 
     from .._acquisition_destination import refused_append, run_that_wrote
     from .._late_arrival import extract_late_arrival_policy
+    from .._position import Known
 
     sink_format = (ctx.sink.format or "parquet").lower()
     path = _resolve_destination_path(ctx, stream, sink_format, Path(ctx.workdir))
@@ -4354,12 +4606,34 @@ def _refused_append(ctx: RunContext, stream: str) -> str:
     records = ctx.state_store.list_runs(ctx.product_id, ctx.build_id, limit=sys.maxsize)
     run_id = run_that_wrote(records, stream, uri)
     if not run_id:
-        return ""
+        if known not in (Known.ANOTHER_DATE, Known.NOTHING):
+            return ""
+        holds = _place_has_rows(ctx, path, sink_format)
+        # A role that cannot list the bucket may still write one object for each date.
+        if holds is False or (holds is None and known is Known.ANOTHER_DATE):
+            return ""
     # What _refused_partitioned_destination would refuse is no way on.
     late = (extract_late_arrival_policy(contract_or_source=ctx.source) or {}).get("enabled")
     can = not late and sink_format in ("parquet", "csv")
     folder = f".fluid/runs/{ctx.product_id}/{ctx.build_id}/" if can else ""
     return refused_append(_build_expose(ctx) or {}, uri, run_id, partitions=folder)
+
+
+def _cut_by_duckdb(path: str) -> str:
+    """Why DuckDB would write the partitions of ``path`` into another folder, else ``""``. Until
+    2.0 it cuts the name of the folder at the first letter outside of ASCII: ``orders ü`` is
+    written as ``orders ``, where nothing reads the rows."""
+    import duckdb
+
+    from fluid_build.providers._duckdb_sandbox import duckdb_version
+
+    if path.isascii() or duckdb_version(duckdb) >= (2, 0, 0):
+        return ""
+    return (
+        f"DuckDB {duckdb.__version__} writes the partitions of a folder whose path holds a letter "
+        "such as ü into another folder. Install DuckDB 2.0 or later, or use a path with the "
+        "letters a to z alone."
+    )
 
 
 def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str:
@@ -4397,9 +4671,12 @@ def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str
             "write partitioned. Land it as parquet or csv."
         )
     path = loc.get("path")
-    if path and not _is_remote_uri(str(path)) and not loc.get("bucket"):
-        local = Path(str(path))
-        local = local if local.is_absolute() else Path(ctx.workdir) / local
+    on_this_machine = bool(path) and not _is_remote_uri(str(path)) and not loc.get("bucket")
+    cut = _cut_by_duckdb(str(Path(ctx.workdir, str(path)) if on_this_machine else path or ""))
+    if cut:
+        return f"{where}, and {cut}"
+    if on_this_machine:
+        local = Path(ctx.workdir, str(path))
         if local.exists() and not local.is_dir():
             return (
                 f"{where}, and {local} is a file (an unpartitioned run's), where the "
