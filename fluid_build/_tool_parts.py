@@ -187,9 +187,9 @@ def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
             f"extension {extension}, at {pointer(place)}{beside}."
         )
     return (
-        f"{pointer(path)}: this part ({name}) has no place here in fluidVersion {version}. It "
-        "comes back as an extension of Forge, which this version does not read yet. Until then "
-        "keep the contract on fluidVersion 0.7.7, where everything works as before."
+        f"{pointer(path)}: this part ({name}) has no place here in fluidVersion {version}, and no "
+        "extension of Forge can take it as it stands. Change it, or keep the contract on "
+        "fluidVersion 0.7.7, where everything works as before."
     )
 
 

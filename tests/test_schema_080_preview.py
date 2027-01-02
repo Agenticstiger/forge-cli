@@ -276,7 +276,7 @@ def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
         owner = f"/{holder}/0/" if holder in ("builds", "consumers", "exposes") else "/"
         assert f"stands in the extension {_HELD[place]}, at {owner}" in errors[0]
     else:
-        assert "comes back as an extension of Forge" in errors[0]
+        assert "no extension of Forge can take it as it stands" in errors[0]
         assert "keep the contract on fluidVersion 0.7.7" in errors[0]
     event, reason = _schema_versions.why_not_act(contract) or ("", "")
     assert event == "contract_tool_part_not_read" and reason == errors[0]
