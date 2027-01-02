@@ -6,7 +6,7 @@
   `io.github.agenticstiger.forge.spark` holds the Spark settings as `parameters`; and
   `io.github.agenticstiger.forge.kafka` holds the `topic` and `registry` of a binding and the
   `protobuf` number of a column. `fluid validate`, `plan`, `apply`, `verify` and `generate`
-  read them as they read those of 0.7.7.
+  read them as they read those of 0.7.7. An excerpt, without the parts that stay as they are:
 
   ```yaml
   fluidVersion: 0.8.0-preview.1
@@ -24,9 +24,7 @@
             topic: orders
             format: json
             schema: [{name: order_id, type: string, required: true}]
-      properties:
-        parameters:
-          flink: {}   # the source and deployment of the job, as in 0.7.7
+      # properties.parameters.flink: the source and deployment of the job, as in 0.7.7
   exposes:
     - exposeId: order_events
       binding:
