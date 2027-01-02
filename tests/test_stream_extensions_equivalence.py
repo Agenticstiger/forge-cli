@@ -33,16 +33,6 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).parents[1]
 PREVIEW = "0.8.0-preview.1"
-#: The containers of 0.7.7 under ``packaging`` that no extension holds yet: 0.8.0 refuses them,
-#: so both forms leave them out.
-_NOT_HELD_YET = (
-    "athenaWorkgroup",
-    "emrApplication",
-    "kmsKey",
-    "lfTagVocabulary",
-    "mwaaEnvironment",
-    "schemaRegistry",
-)
 #: What the operator allows, so that the fixtures plan and generate.
 _OPERATOR = {
     "FLUID_SPARK_EXECUTION_ROLE_ALLOWLIST": "arn:aws:iam::000000000001:role/,"
@@ -155,9 +145,6 @@ CONTRACTS: Dict[str, Tuple[Callable[[], Dict[str, Any]], Tuple[str, ...]]] = {
 def forms(name: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """The contract ``name`` of 0.7.7, and the same one as ``into_extensions`` moves it."""
     old = CONTRACTS[name][0]()
-    containers = old.get("packaging", {}).get("containers", {})
-    for container in _NOT_HELD_YET:
-        containers.pop(container, None)
     moved, left = ext.into_extensions(old)
     assert left == [], left
     new = {**moved, "fluidVersion": PREVIEW}
@@ -257,6 +244,13 @@ def test_validate_says_nothing_new(
     assert found["new"][0] == found["old"][0]
 
 
+def _held_at(held: Any, new: str) -> Any:
+    """What an extension holds at ``new``: one member, or one below it."""
+    for step in new.split("/"):
+        held = held.get(step) if isinstance(held, dict) else None
+    return held
+
+
 def _put_back(node: Any) -> Any:
     """``node`` of a step with each part of the extensions at its place of 0.7.7, and without the
     extensions: a step repeats parts of the contract, which the plan holds as written."""
@@ -269,14 +263,20 @@ def _put_back(node: Any) -> Any:
     for name, entry in ext._entries().items():
         held = extensions.pop(name, {})
         for row in entry["moves"]:
-            if row["new"] not in held:
+            # An extension of the contract and one of a build may name a part alike.
+            if row["at"] in ("contract", "builds/*") and (row["at"] == "contract") != (
+                "fluidVersion" in node
+            ):
+                continue
+            value = _held_at(held, row["new"])
+            if value is None:
                 continue
             *way, member = row["old"].split("/")
             at = node
             for step in way:
                 at[step] = dict(at.get(step) or {})
                 at = at[step]
-            at[member] = held[row["new"]]
+            at[member] = value
     node.pop("extensions", None)
     if extensions:
         node["extensions"] = extensions
