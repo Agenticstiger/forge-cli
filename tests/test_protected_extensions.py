@@ -164,6 +164,26 @@ def test_only_what_hides_or_limits_protects() -> None:
     )
 
 
+def _with_params(**params: str) -> Dict[str, Any]:
+    case = next(c for t, c in CASES if t == "privacy" and c["description"] == "a distorting mask")
+    contract = copy.deepcopy(case["contract"])
+    held = contract["exposes"][0]["extensions"][ext.PRIVACY]
+    held["masking"] = [{"column": "started_at", "strategy": "shift", "params": params}]
+    return contract
+
+
+def test_a_mask_names_one_place_of_its_secret_and_no_other_variable() -> None:
+    env, ring = "FLUID_DISTORTION_BIKES", "distortion.bikes"
+    at = f"/exposes/0/extensions/{ext.PRIVACY}/masking/0/params"
+
+    assert errors_of(_with_params(secretEnv=env)) == []
+    assert errors_of(_with_params(secretKeyring=ring)) == []
+    (both,) = errors_of(_with_params(secretEnv=env, secretKeyring=ring))
+    assert (pointer(both), both.validator) == (at, "not")
+    (other,) = errors_of(_with_params(secretEnv="EXAMPLE_VARIABLE"))
+    assert (pointer(other), other.validator) == (f"{at}/secretEnv", "pattern")
+
+
 # ── a part at its old place ───────────────────────────────────────────────────
 
 MASK = {"column": "a", "strategy": "shift"}

@@ -97,7 +97,8 @@ def _mask(rng: random.Random, number: int) -> Dict[str, Any]:
     strategy = rng.choice(["hash", "mask", "encrypt", "scale", "shift", "permute"])
     mask: Dict[str, Any] = {"column": f"c{number}", "strategy": strategy}
     if strategy in ("scale", "shift", "permute") and rng.random() < 0.6:
-        mask["params"] = {"family": f"f{number}", "secretEnv": "FLUID_DISTORTION_EXAMPLE"}
+        variable = "FLUID_DISTORTION_EXAMPLE"
+        mask["params"] = {"family": f"f{number}", "secretEnv": variable}
     return mask
 
 

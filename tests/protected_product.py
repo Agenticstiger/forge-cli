@@ -60,14 +60,18 @@ def old_product() -> Dict[str, Any]:
                         "strategy": "scale",
                         "params": {
                             "family": "MARKERfamily",
-                            "secretEnv": "FLUID_DISTORTION_MARKERENV",
+                            # The name of a variable, not a secret.
+                            "secretEnv": "FLUID_DISTORTION_MARKERENV",  # pragma: allowlist secret
                         },
                     },
                     {"column": "trip_id", "strategy": "mask", "params": {"keepLast": 2}},
                     {
                         "column": "day",
                         "strategy": "shift",
-                        "params": {"secretKeyring": "distortion.markerring", "maxDays": 3131},
+                        "params": {
+                            "secretKeyring": "distortion.markerring",  # pragma: allowlist secret
+                            "maxDays": 3131,
+                        },
                     },
                 ],
             },

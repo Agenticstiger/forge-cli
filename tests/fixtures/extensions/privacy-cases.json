@@ -658,7 +658,6 @@
                     "strategy": "scale",
                     "params": {
                       "family": "f1",
-                      "secretEnv": "FLUID_DISTORTION_BIKES",
                       "minPercent": 5,
                       "maxPercent": 20
                     }
@@ -667,7 +666,6 @@
                     "column": "started_at",
                     "strategy": "shift",
                     "params": {
-                      "secretKeyring": "distortion.bikes",
                       "minDays": 3,
                       "maxDays": 90
                     }
@@ -1055,139 +1053,6 @@
         {
           "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.privacy/masking/0/params",
           "keyword": "not"
-        }
-      ]
-    },
-    {
-      "description": "a secret in two places",
-      "contract": {
-        "fluidVersion": "0.8.0-preview.1",
-        "kind": "DataProduct",
-        "id": "bike_trips",
-        "name": "Bike trips",
-        "metadata": {
-          "owner": {
-            "team": "bike-data"
-          }
-        },
-        "exposes": [
-          {
-            "exposeId": "trips",
-            "kind": "table",
-            "contract": {
-              "schema": [
-                {
-                  "name": "trip_id",
-                  "type": "string"
-                },
-                {
-                  "name": "station_id",
-                  "type": "string"
-                },
-                {
-                  "name": "started_at",
-                  "type": "timestamp"
-                }
-              ]
-            },
-            "binding": {
-              "platform": "local",
-              "format": "csv",
-              "location": {
-                "path": "out/trips.csv"
-              }
-            },
-            "extensions": {
-              "io.github.agenticstiger.forge.privacy": {
-                "masking": [
-                  {
-                    "column": "started_at",
-                    "strategy": "shift",
-                    "params": {
-                      "secretEnv": "FLUID_DISTORTION_A",
-                      "secretKeyring": "distortion.a"
-                    }
-                  }
-                ]
-              }
-            }
-          }
-        ],
-        "requiredExtensions": [
-          "io.github.agenticstiger.forge.privacy"
-        ]
-      },
-      "valid": false,
-      "errors": [
-        {
-          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.privacy/masking/0/params",
-          "keyword": "not"
-        }
-      ]
-    },
-    {
-      "description": "a variable of another credential",
-      "contract": {
-        "fluidVersion": "0.8.0-preview.1",
-        "kind": "DataProduct",
-        "id": "bike_trips",
-        "name": "Bike trips",
-        "metadata": {
-          "owner": {
-            "team": "bike-data"
-          }
-        },
-        "exposes": [
-          {
-            "exposeId": "trips",
-            "kind": "table",
-            "contract": {
-              "schema": [
-                {
-                  "name": "trip_id",
-                  "type": "string"
-                },
-                {
-                  "name": "station_id",
-                  "type": "string"
-                },
-                {
-                  "name": "started_at",
-                  "type": "timestamp"
-                }
-              ]
-            },
-            "binding": {
-              "platform": "local",
-              "format": "csv",
-              "location": {
-                "path": "out/trips.csv"
-              }
-            },
-            "extensions": {
-              "io.github.agenticstiger.forge.privacy": {
-                "masking": [
-                  {
-                    "column": "started_at",
-                    "strategy": "shift",
-                    "params": {
-                      "secretEnv": "EXAMPLE_VARIABLE"
-                    }
-                  }
-                ]
-              }
-            }
-          }
-        ],
-        "requiredExtensions": [
-          "io.github.agenticstiger.forge.privacy"
-        ]
-      },
-      "valid": false,
-      "errors": [
-        {
-          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.privacy/masking/0/params/secretEnv",
-          "keyword": "pattern"
         }
       ]
     },

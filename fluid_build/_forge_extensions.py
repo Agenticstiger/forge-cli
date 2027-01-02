@@ -1118,8 +1118,8 @@ def _written(value: Any, done: Dict[int, Any], told: bool = False) -> Any:
         if _get(out, steps, _NOTHING) in ({}, []):
             out = _without(out, steps)
     for name, read in reads:
-        place = ("extensions", name)
-        out = _without(out, place) if told else _with(out, place, read.content)
+        held_at = ("extensions", name)
+        out = _without(out, held_at) if told else _with(out, held_at, read.content)
     if told and reads and not out["extensions"]:
         out = _without(out, ("extensions",))
     done[id(value)] = out if changed else value
@@ -1136,7 +1136,9 @@ def written_path(contract: Any, path: Steps) -> Steps:
         extensions = _get(node, ("extensions",))
         for name in extensions if isinstance(extensions, Mapping) else ():
             read = _read_by(extensions, name)
-            for part in read.parts if read else ():
+            if read is None:
+                continue
+            for part in read.parts:
                 found = part.written(path[end:], read)
                 if found is not None and found[0] is _ABOVE:
                     return (*path[:end], *found[1:])
