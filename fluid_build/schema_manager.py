@@ -1101,6 +1101,27 @@ def _asks_for_required_extensions(error: Any, contract: Any) -> bool:
     )
 
 
+def _flink_sql_said(error: Any, contract: Any) -> Optional[str]:
+    """What to say of ``error`` when it is the bare request for the ``sql`` of a Flink job that
+    lacks ``flinkManagement`` (``streaming/compiler.why_sql_is_missing``), else ``None``."""
+    path = list(error.absolute_path)
+    if (
+        error.validator != "required"
+        or "sql" not in error.validator_value
+        or "sql" in error.instance
+    ):
+        return None
+    if path[:1] == ["build"] and path[1:] == ["properties"]:
+        build = contract.get("build")
+    elif path[:1] == ["builds"] and path[2:] == ["properties"]:
+        build = contract["builds"][path[1]]
+    else:
+        return None
+    from fluid_build.streaming.compiler import why_sql_is_missing
+
+    return why_sql_is_missing(contract, build)
+
+
 def _check_forge_extensions(
     contract: Dict[str, Any],
     result: ValidationResult,
@@ -1127,7 +1148,7 @@ def _check_forge_extensions(
     for error, misplaced in found:
         at = schema_error_pointer(error)
         where = _locate_error(error, locate) if locate is not None else None
-        said = misplaced or format_schema_error(error)
+        said = misplaced or _flink_sql_said(error, contract) or format_schema_error(error)
         result.add_error(
             f"{where} ({at}): {said}" if where else f"{at}: {said}",
             event=schema_error_event(error),
@@ -2089,8 +2110,9 @@ class FluidSchemaManager:
                 if not as_written and _asks_for_required_extensions(error, contract):
                     _add_required_extension_errors(contract, result)
                     continue
+                said = None if as_written else _flink_sql_said(error, contract)
                 result.add_error(
-                    f"{_error_path(error, locate)}: {format_schema_error(error)}",
+                    f"{_error_path(error, locate)}: {said or format_schema_error(error)}",
                     event=schema_error_event(error),
                     pointer=schema_error_pointer(error),
                 )

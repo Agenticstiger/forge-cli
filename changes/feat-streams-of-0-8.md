@@ -58,6 +58,10 @@
 - **Managed Flink checks a `valid_values` rule of a 0.8.0 contract against what its column
   says**: the levels of an `enum` type and the column's `enum`, `regex` and `range` rules.
 
+- **A 0.8.0 Flink build that sets the managed lane up and has no `flinkManagement` is
+  refused** by `fluid validate`, `plan`, `apply` and `generate flink`: nothing would run the job.
+  A job that somebody else runs takes those settings out of `parameters.flink`.
+
 ### Upgrade notes
 
 - A 0.8.0 contract may now list `io.github.agenticstiger.forge.streams` in

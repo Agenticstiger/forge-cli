@@ -163,3 +163,99 @@ def test_the_gate_of_a_saved_plan_sees_the_region_in_both_versions(
         said.append(_run(work, monkeypatch, contract, command, capsys, caplog, folder)[1])
 
     assert [_TOLD in each for each in said] == [True, True]
+
+
+# ── a job that nothing would run ──────────────────────────────────────────────
+
+
+def _no_management(sql: bool, *, moved: bool = True) -> Dict[str, Any]:
+    """The Flink example whose author left ``flinkManagement`` out."""
+    contract = _flink()
+    if sql:
+        contract["builds"][0]["properties"]["sql"] = "SELECT event_id FROM source"
+    if not moved:
+        del contract["builds"][0]["properties"]["parameters"]["flink"]["management"]
+        return contract
+    new = _moved(contract)
+    del new["builds"][0]["extensions"][STREAMS]["flinkManagement"]
+    return new
+
+
+_COMPILING = (VALIDATE, PLAN, APPLY, FLINK_FILES)
+
+
+@pytest.mark.parametrize("command", _COMPILING, ids=lambda c: c.split(" contract")[0])
+def test_a_job_that_nothing_would_run_is_refused(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, caplog: Any, command: str
+) -> None:
+    code, said = _run(work, monkeypatch, _no_management(True), command, capsys, caplog)
+
+    assert code != 0
+    assert "parameters.flink has deployment, maxSnapshotAgeSeconds, source" in said
+    assert f"flinkManagement in extensions.{STREAMS} (operator or session)" in said
+    assert "builds[ingest-orders].properties.parameters.flink" in said
+    assert "somebody else runs" in said
+    assert "management: must be one of" not in said
+    old = _no_management(True, moved=False)
+    assert _run(work, monkeypatch, old, command, capsys, caplog, "old")[0] == code
+
+
+@pytest.mark.parametrize("command", _COMPILING, ids=lambda c: c.split(" contract")[0])
+def test_a_missing_sql_names_flink_management(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, caplog: Any, command: str
+) -> None:
+    code, said = _run(work, monkeypatch, _no_management(False), command, capsys, caplog)
+
+    assert code != 0
+    assert f"flinkManagement in extensions.{STREAMS}" in said
+    assert "is a required property" not in said
+    # apply reads no schema: there the lane itself refuses the job.
+    assert (command == APPLY) is ("sql is missing and nothing stands in for it" not in said)
+
+
+def test_a_missing_sql_without_any_extension_names_it_too(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, caplog: Any
+) -> None:
+    contract = _no_management(False)
+    del contract["builds"][0]["extensions"]
+    del contract["requiredExtensions"]
+
+    code, said = _run(work, monkeypatch, contract, VALIDATE, capsys, caplog)
+
+    assert code != 0 and f"flinkManagement in extensions.{STREAMS}" in said
+
+
+@pytest.mark.parametrize(
+    "parameters", [{"parallelism": 2}, {}, {"restart-strategy": "none"}], ids=str
+)
+def test_other_settings_of_flink_are_nobody_s_business(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, caplog: Any, parameters: Any
+) -> None:
+    contract = _no_management(True)
+    contract["builds"][0]["properties"]["parameters"] = {"flink": parameters}
+    del contract["builds"][0]["extensions"]
+    del contract["requiredExtensions"]
+
+    assert managed_builds(ext.for_engines(contract)) == []
+    assert _run(work, monkeypatch, contract, VALIDATE, capsys, caplog)[0] == 0
+
+
+def test_a_build_that_is_no_flink_job_keeps_its_settings() -> None:
+    contract = _no_management(True)
+    contract["builds"][0].update(engine="sql", properties={"sql": "SELECT 1", "parameters": {}})
+    contract["builds"][0]["properties"]["parameters"]["flink"] = {"source": {}}
+
+    assert lane_config(contract, contract["builds"][0]) is None
+
+
+def test_the_settings_of_the_lane_are_those_of_its_targets() -> None:
+    from fluid_build.streaming.compiler import lane_settings
+
+    flink = _flink()["builds"][0]["properties"]["parameters"]["flink"]
+
+    assert lane_settings(flink) == ["deployment", "maxSnapshotAgeSeconds", "source"]
+    assert lane_settings({"session": {}, "catalogAuth": {}, "management": "session", "x": 1}) == [
+        "catalogAuth",
+        "session",
+    ]
+    assert lane_settings("a text") == []
