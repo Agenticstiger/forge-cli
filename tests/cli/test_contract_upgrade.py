@@ -1492,6 +1492,36 @@ class TestWhereOtherContractsAreLookedFor:
         assert "A contract in another folder that reads columns.yaml has to be upgraded" in err
 
 
+class TestASecretInARefusalOrAComment:
+    @pytest.mark.parametrize("base", [CONTRACT, EXPECTED], ids=["to-upgrade", "on-the-newest"])
+    def test_what_the_schema_says_is_masked(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], base: str
+    ) -> None:
+        labels = "    labels: {password: [Zq7wvNk3pLm9, Rt2xKd81mQa4]}\n"
+        _put(
+            folder, "c.fluid.yaml", base.replace("    kind: table\n", "    kind: table\n" + labels)
+        )
+
+        assert _run("c.fluid.yaml") == 1
+
+        err = capsys.readouterr().err
+        assert "password" in err and "Zq7wvNk3" not in err and "Rt2xKd81" not in err
+
+    def test_a_value_below_its_name_in_a_comment_is_masked(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        text = CONTRACT.replace(
+            "          identifierFormat:\n",
+            "          # password:\n          #   Zq7wvNk3pLm9\n          identifierFormat:\n",
+        )
+        _put(folder, "c.fluid.yaml", text)
+
+        assert _run("c.fluid.yaml") == 0
+
+        out, err = capsys.readouterr()
+        assert "# password:" in out and "Zq7wvNk3" not in out + err
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only

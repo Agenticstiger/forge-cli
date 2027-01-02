@@ -106,6 +106,10 @@ _TEXT_REF = re.compile(
 _ESCAPED = re.compile(r"(?<!\\)(?:\\\\)*\\u[0-9a-fA-F]{4}")
 
 
+#: A name with no value on its line, in a comment: ``# password:``.
+_COMMENTED_NAME = re.compile(r"[ \t-]*([\w.-]+)[ \t]*:[ \t]*(?:[|>][-+0-9]*)?[ \t]*")
+
+
 class UpgradeRefused(Exception):
     """Why the contract is not upgraded; nothing is written."""
 
@@ -712,14 +716,35 @@ def _check_not_shared(
 # ── what is printed ──────────────────────────────────────────────────────────
 
 
+def _commented_secrets(text: str) -> Iterator[str]:
+    """Each value that a comment writes below the name of a credential, such as ``# password:``
+    and then ``#   the value``: the masking of a line sees no name beside it."""
+    from fluid_build.observability.secret_redactor import collect_secret_values
+
+    name, depth = "", 0
+    for line in text.splitlines():
+        comment = line.lstrip()
+        if not comment.startswith("#"):
+            name = ""
+            continue
+        body = comment[1:]
+        indent = len(body) - len(body.lstrip())
+        if name and indent > depth and body.strip():
+            yield from collect_secret_values({name: body.strip().lstrip("- ").strip("\"'")})
+            continue
+        opened = _COMMENTED_NAME.fullmatch(body)
+        name, depth = (opened.group(1), indent) if opened else ("", 0)
+
+
 def _secrets(documents: List[Any], texts: List[str]) -> Tuple[str, ...]:
     """Each credential value in ``documents``, each line of it, and each line of ``texts`` that
     writes one: a value on a line of its own has no name beside it that would mask it."""
     from fluid_build.observability.secret_redactor import collect_secret_values
 
     values = {value for document in documents for value in collect_secret_values(document)}
+    commented = {value for text in texts for value in _commented_secrets(text)}
     if not values:
-        return ()
+        return tuple(sorted(commented))
     written = {line for value in values for line in value.splitlines()}
     written.update(json.dumps(value, ensure_ascii=False)[1:-1] for value in values)
     written.update(json.dumps(value)[1:-1] for value in values)
@@ -734,7 +759,7 @@ def _secrets(documents: List[Any], texts: List[str]) -> Tuple[str, ...]:
             continue
     lines = {line.strip() for line in written}
     lines |= {line.strip("\"'").rstrip("\\") for line in lines}
-    return tuple(sorted(values | (lines - {""})))
+    return tuple(sorted(values | commented | (lines - {""})))
 
 
 def _hidden(text: str, secrets: Tuple[str, ...]) -> str:
@@ -969,6 +994,7 @@ def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Pa
             names.append(name)
     now = _composed_now(contract, base, names, block=True)
     manager = FluidSchemaManager()
+    masked = _secrets(list(now.documents.values()), [])
     wrong: List[str] = []
     for env, document in now.documents.items():
         where = f"env {_one(env)}: " if env else ""
@@ -976,7 +1002,8 @@ def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Pa
         if found in (None, "") or order_key(found) != order_key(version):
             wrong.append(f"{where}fluidVersion is {_one(str(found)[:64])}")
         else:
-            wrong += [f"{where}{error}" for error in _schema_errors(manager, document)]
+            errors = _schema_errors(manager, document)
+            wrong += [f"{where}{_hidden(error, masked)}" for error in errors]
     if wrong:
         listed = "".join(f"\n   {line}" for line in wrong[:20])
         raise UpgradeRefused(
@@ -1030,7 +1057,8 @@ def _compared(
         errors = _schema_errors(manager, document)
         if errors:
             where = f" for env {env}" if env else ""
-            listed = "".join(f"\n   {error}" for error in errors[:20])
+            masked = _secrets([document, *now.documents.values()], [])
+            listed = "".join(f"\n   {_hidden(error, masked)}" for error in errors[:20])
             raise UpgradeRefused(
                 f"the new contract{where} does not pass the checks of fluidVersion "
                 f"{version}:{listed}"
