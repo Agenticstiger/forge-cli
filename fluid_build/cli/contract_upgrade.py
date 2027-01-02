@@ -46,6 +46,7 @@ from typing import (
     Collection,
     Dict,
     FrozenSet,
+    Iterable,
     Iterator,
     List,
     Mapping,
@@ -169,13 +170,34 @@ def target_version() -> str:
 # ── what moves ───────────────────────────────────────────────────────────────
 
 
-def _required(names: "set[str]") -> List[str]:
-    """Those of the extensions ``names`` that a contract has to require."""
+def _required(documents: Iterable[Any], version: str) -> List[str]:
+    """The extensions that a contract has to list which composes to each of ``documents``, one
+    of FLUID 0.7.7 for each environment, once their parts are moved."""
     return sorted(
-        extension.name
-        for extension in ext.forge_extensions()
-        if extension.name in names and extension.required != "no"
+        {
+            name
+            for document in documents
+            for name, _place in ext.required_by(_upgraded(document, version, []))
+        }
     )
+
+
+def _listing(document: Any, required: List[str]) -> Any:
+    """``document`` with ``required`` in its ``requiredExtensions``."""
+    there = document.get("requiredExtensions") or []
+    added = [*there, *(name for name in required if name not in there)]
+    return {**document, "requiredExtensions": added}
+
+
+def _needs_a_list(whole: Path, version: str) -> bool:
+    """Whether ``whole``, a contract of its own, has to list an extension once it is moved. One
+    that cannot be read is :func:`_check_as_its_own`'s to refuse."""
+    from fluid_build.loader import compose_contract
+
+    try:
+        return bool(_required([compose_contract(whole).document], version))
+    except Exception:  # noqa: BLE001 - said by the check of it as its own contract
+        return False
 
 
 def _upgraded(document: Any, version: str, required: List[str]) -> Any:
@@ -1154,9 +1176,10 @@ def _check_as_its_own(
             path: _parsed(path, data[path])[0] if path in data else file.document
             for path, file in files.items()
         }
-        moved = {m.target[1] for f in files.values() for m in _new_document(f, version)[1]}
         written = {path: new for path, new in data.items() if path == other or path in now.read}
-        _compared(other, other, version, now, files, new, written, _required(moved))
+        # What the file lists, which it does for a part that needs it.
+        required = new[other].get("requiredExtensions") or []
+        _compared(other, other, version, now, files, new, written, required)
     except Exception as exc:  # noqa: BLE001 - whatever stops it, nothing is written
         env = _one(other.stem[len(contract.stem) + 1 :])
         raise UpgradeRefused(
@@ -1223,12 +1246,14 @@ def plan_upgrade(
                     moves.append((file.path, pointer(source), pointer(goes)))
             files[file.path], new[file.path], parts[file.path] = file, document, here
 
-    names = {move.target[1] for here in parts.values() for move in here}
-    required = _required(names)
+    required = _required(old.values(), version)
     if required:
-        there = new[contract].get("requiredExtensions") or []
-        added = [*there, *(n for n in required if n not in there)]
-        new[contract] = {**new[contract], "requiredExtensions": added}
+        new[contract] = _listing(new[contract], required)
+        # A whole contract that is also an overlay by its name has a list of its own. As an
+        # overlay that list stands for the contract's, so it is the same one.
+        for path in files:
+            if _is_whole_overlay(contract, path) and _needs_a_list(path, version):
+                new[path] = _listing(new[path], required)
     changes: Dict[Path, Change] = {}
     for path, file in files.items():
         if same(file.document, new[path]):

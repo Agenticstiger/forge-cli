@@ -6,6 +6,7 @@ part that an extension of Forge holds moved there, and nothing else of the text 
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,9 @@ from fluid_build._schema_versions import BUNDLED_VERSIONS
 from fluid_build.cli import main
 from fluid_build.cli.contract_upgrade import plan_upgrade
 from fluid_build.loader import compose_contract
+from tests.build_runners.spark.test_local import batch_contract
+from tests.build_runners.test_sink_changes import _contract as sink_contract
+from tests.spark.conftest import CONTRACT as STREAM
 
 pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
@@ -246,7 +250,7 @@ def test_a_version_it_cannot_move_from_is_refused(
 def test_a_part_without_an_extension_is_named_and_nothing_is_written(
     folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    text = CONTRACT.replace("kind: DataProduct\n", "kind: DataProduct\nalerts: []\n").replace(
+    text = CONTRACT.replace("kind: DataProduct\n", "kind: DataProduct\nprivacy: {}\n").replace(
         "          description: the card\n",
         "          description: the card\n          placeholders: []\n",
     )
@@ -256,7 +260,7 @@ def test_a_part_without_an_extension_is_named_and_nothing_is_written(
     assert _run("c.fluid.yaml", "--write") == 1
 
     err = capsys.readouterr().err
-    assert "/alerts" in err and "/exposes/0/contract/schema/1/placeholders" in err
+    assert "/privacy" in err and "/exposes/0/contract/schema/1/placeholders" in err
     assert "stays on fluidVersion 0.7.7" in err
     assert _tree(folder) == before
 
@@ -1656,7 +1660,9 @@ SEEDS = range(300)
 def _expected(old: Dict[str, Any]) -> Dict[str, Any]:
     new, left = ext.into_extensions(old)
     assert left == []
-    return {**new, "fluidVersion": NEWEST}
+    new = {**new, "fluidVersion": NEWEST}
+    required = sorted(name for name, _place in ext.required_by(new))
+    return {**new, "requiredExtensions": required} if required else new
 
 
 def _merged(old: Any, change: Any) -> Any:
@@ -1764,3 +1770,49 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
         assert not change.lost
         _kept_lines_are_there(made.text, new_text, made.movable)
     assert plan_upgrade(path) is None, "a second run changes nothing"
+
+
+# ── what the moved contract has to list ───────────────────────────────────────
+
+
+def _listed(path: Path) -> Any:
+    return yaml.safe_load(path.read_text(encoding="utf-8")).get("requiredExtensions", [])
+
+
+class TestWhatTheMovedContractLists:
+    """``requiredExtensions`` names an extension only for a part that a tool which does not
+    know it would build something else without."""
+
+    @pytest.mark.parametrize(
+        "made, listed",
+        [
+            (lambda: copy.deepcopy(STREAM), [ext.STREAMS]),
+            (lambda: sink_contract(changes="apply"), [ext.STREAMS]),
+            (lambda: sink_contract(changes="append", primary_key=()), []),
+            (batch_contract, []),
+        ],
+        ids=["a stream", "changes: apply", "changes: append", "Spark settings alone"],
+    )
+    def test_it_lists_what_the_parts_ask_for(self, folder: Path, made: Any, listed: Any) -> None:
+        path = _put(folder, "c.fluid.yaml", yaml.safe_dump(made(), sort_keys=False))
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert compose_contract(path).document["fluidVersion"] == NEWEST
+        assert _listed(path) == listed
+
+    def test_a_whole_contract_under_an_overlays_name_has_a_list_of_its_own(
+        self, folder: Path
+    ) -> None:
+        base = yaml.safe_dump(sink_contract(changes="append", primary_key=()), sort_keys=False)
+        path = _put(folder, "c.fluid.yaml", base)
+        applying = yaml.safe_dump(sink_contract(changes="apply"), sort_keys=False)
+        overlay = _put(folder, "c.fluid.prod.yaml", applying)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _listed(overlay) == [ext.STREAMS]
+        assert _listed(path) == [ext.STREAMS]
+        for env in (None, "prod"):
+            assert compose_contract(path, env).document["requiredExtensions"] == [ext.STREAMS]
+        assert compose_contract(overlay).document["requiredExtensions"] == [ext.STREAMS]

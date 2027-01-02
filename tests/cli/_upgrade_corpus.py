@@ -3,8 +3,9 @@
 
 """Made-up YAML texts of contracts of 0.7.7, for the tests of ``fluid contract upgrade``.
 
-Each has rules about data in every place, comments of every kind, and now and then flow style,
-anchors, CRLF, an odd indent, no final newline or a byte order mark. The writer knows which
+Each has rules about data in every place, often parts of the other extensions too, comments of
+every kind, and now and then flow style, anchors, CRLF, an odd indent, no final newline or a
+byte order mark. The writer knows which
 lines belong to a part that moves, so a test can say that every other line is still there.
 """
 
@@ -21,8 +22,11 @@ import yaml
 
 #: Members that move into an extension, wherever they stand.
 _MOVES = {"invariants", "identifierFormat", "sharedAttribute", "lifecycle", "minChildren"}
+_MOVES |= {"package", "stream", "mapping", "spark", "protobuf", "topic", "registry"}
+_MOVES |= {"alerts", "poolPerOutputTable", "taskRunner", "maintenance", "computeClass"}
 #: Members that go, or turn into ``{}``, when all they hold has moved.
-_HOLDERS = {"dq", "rules", "contract"}
+_HOLDERS = {"dq", "rules", "contract", "properties", "parameters", "iceberg"}
+_HOLDERS |= {"execution", "runtime", "resources", "orchestration", "airflow"}
 
 
 @dataclass(frozen=True)
@@ -207,6 +211,73 @@ def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
     return expose
 
 
+def _stream_build(rng: random.Random) -> Dict[str, Any]:
+    """A build with some of the parts of the streams, Spark, operations and Snowflake
+    extensions."""
+    properties: Dict[str, Any] = {"sql": "SELECT loan_id FROM raw_loans"}
+    if rng.random() < 0.6:
+        stream: Dict[str, Any] = {"kind": "kafka", "topic": "loans", "format": "json"}
+        stream["schema"] = [{"name": "loan_id", "type": "integer"}]
+        properties["stream"] = stream
+        if rng.random() < 0.5:
+            properties["mapping"] = {"columns": [{"name": "loan_id", "from": "loan_id"}]}
+    if rng.random() < 0.6:
+        properties["parameters"] = {"spark": {"runtime": "local"}}
+        if rng.random() < 0.3:
+            properties["parameters"]["shuffle"] = 4
+    build: Dict[str, Any] = {
+        "id": "ingest",
+        "pattern": "embedded-logic",
+        "engine": "spark",
+        "properties": properties,
+    }
+    execution: Dict[str, Any] = {}
+    if rng.random() < 0.5:
+        execution["runtime"] = {"resources": {"computeClass": "small"}}
+        if rng.random() < 0.5:
+            execution["runtime"]["platform"] = "snowflake"
+    if rng.random() < 0.4:
+        runner = {"taskRunner": {"kind": "bash"}}
+        execution["orchestration"] = {"engine": "airflow", "airflow": runner}
+    if execution:
+        build["execution"] = execution
+    return build
+
+
+def _topic(rng: random.Random) -> Dict[str, Any]:
+    """An output that is a Kafka topic, with its settings."""
+    properties: Dict[str, Any] = {"topic": {"partitions": 3}}
+    if rng.random() < 0.5:
+        properties["registry"] = {"kind": "glue", "registryName": "library"}
+    return {
+        "exposeId": "events",
+        "kind": "stream",
+        "binding": {
+            "platform": "kafka",
+            "format": "kafka_topic",
+            "location": {"topic": "loans"},
+            "properties": properties,
+        },
+        "contract": {"schema": [{"name": "loan_id", "type": "integer", "protobuf": {"field": 1}}]},
+    }
+
+
+def _other_parts(rng: random.Random, contract: Dict[str, Any]) -> None:
+    """Parts of the extensions beside the rules about data, in some of the contracts."""
+    if rng.random() < 0.3:
+        contract["alerts"] = {"routes": [{"name": "team", "kind": "slack"}]}
+    if rng.random() < 0.3:
+        pools = {"poolPerOutputTable": True}
+        contract["orchestration"] = {"engine": "airflow", "airflow": pools}
+    if rng.random() < 0.3:
+        upkeep = {"backend": "glue", "roleArn": "arn:aws:iam::123456789012:role/upkeep"}
+        contract["exposes"][0]["iceberg"] = {"maintenance": upkeep}
+    if rng.random() < 0.4:
+        contract["builds"] = [_stream_build(rng)]
+    if rng.random() < 0.3:
+        contract["exposes"].append(_topic(rng))
+
+
 def _environment(rng: random.Random, outputs: List[str]) -> Dict[str, Any]:
     """An entry of the ``environments`` block: the owner, and where some outputs are."""
     entry: Dict[str, Any] = {}
@@ -242,9 +313,12 @@ def written_contract(rng: random.Random) -> Written:
         contract["environments"] = {
             name: _environment(rng, outputs) for name in ("prod", "dev", "1")[: rng.randint(1, 3)]
         }
+    _other_parts(rng, contract)  # after the block, which changes none of what it adds
     writer = _Writer(rng)
     if rng.random() < 0.3:
         writer.line(writer.note(), False)
+        if "alerts" in contract:  # a comment right above a part moves with it
+            writer.line("", False)
     if rng.random() < 0.1:
         writer.line("---", False)
     writer.mapping(contract, 0, False)

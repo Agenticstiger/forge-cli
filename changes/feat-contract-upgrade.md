@@ -1,10 +1,15 @@
 ### Added
 
 - **`fluid contract upgrade` moves a contract from FLUID 0.7.7 to the 0.8.0 preview.** It sets
-  `fluidVersion`, moves the parts that an extension of Forge holds into that extension (rules
-  about data: invariants, condition rules, life cycles, the fewest children of a relationship,
-  identifier formats and shared attributes), in the contract, its `$ref` files and its
-  overlays, and keeps every other byte with its comments. Nothing is written unless the new
+  `fluidVersion`, moves the parts that an extension of Forge holds into that extension, in the
+  contract, its `$ref` files and its overlays, and keeps every other byte with its comments.
+  The parts are the rules about data (invariants, condition rules, life cycles, the fewest
+  children of a relationship, identifier formats and shared attributes); packages, streams,
+  mappings, changes of a sink and managed Flink jobs; Spark settings; Kafka topics, schema
+  registries and Protobuf numbers; alerts, Airflow pools and task runners and the upkeep of
+  Iceberg tables; and compute classes. An object that the move leaves empty goes with it.
+  `requiredExtensions` gets the extensions without which another tool would build something
+  else, and no others. Nothing is written unless the new
   files compose to the same contract, for every environment, and pass the checks of the new
   version. FLUID 0.7.7 passes over the `environments` block of a contract and 0.8.0 applies it,
   so the command says what changes with each `--env`. Without `--write` or `--out` the change
