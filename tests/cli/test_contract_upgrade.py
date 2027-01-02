@@ -1932,6 +1932,23 @@ class TestEachEnvironmentListsWhatItNeeds:
         assert compose_contract(path, "prod").document["orchestration"]["airflow"] == {}
 
 
+class TestAnEmptyObjectInsideAPartThatMoves:
+    @pytest.mark.parametrize("env", [None, "prod"], ids=["the-contract", "with-an-overlay"])
+    def test_it_goes_with_the_part(self, folder: Path, env: "str | None") -> None:
+        """Nothing of it stays where the part was, and the upgrade is not refused for that."""
+        upkeep = {"backend": "glue", "compaction": {}}
+        made = APPENDS()
+        made["exposes"][0]["iceberg"] = {"maintenance": upkeep}
+        path = _contract_with(folder, made, **({"prod": "name: Loans\n"} if env else {}))
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        expose = compose_contract(path, env).document["exposes"][0]
+        assert "iceberg" not in expose
+        held = expose["extensions"]["io.github.agenticstiger.forge.operations"]
+        assert held["icebergMaintenance"] == upkeep
+
+
 # ── what protects data ────────────────────────────────────────────────────────
 
 

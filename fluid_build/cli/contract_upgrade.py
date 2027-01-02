@@ -1241,8 +1241,11 @@ def _compared(
             if not file.mount
             for path in _written_empties(file.document)
         ]
+        # An empty object inside a part that moves goes with the part.
+        moving = [move.source for move in ext.moves(document)]
         for path in (*of_the_base, *of_the_env):
-            wanted = _with_empty(wanted, document, path)
+            if not any(path[: len(source)] == source for source in moving):
+                wanted = _with_empty(wanted, document, path)
         expected[env] = wanted
     try:
         built = _composed(target, list(now.read), new, data, contract, list(expected))
