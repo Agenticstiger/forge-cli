@@ -409,19 +409,33 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
             {"message": f"{unread} Nothing was built."},
         )
     if names:
-        from fluid_build.iac.packaging import shared_only_refusal
-
-        refused = shared_only_refusal(contract)
-        if refused is not None:
-            raise _UnknownContract(
-                1, "contract_packaging", {"message": f"{refused} Nothing was built."}
-            )
+        refuse_containers(contract)
     from fluid_build._spec_results import warn_of_unreferenced_secrets
 
     # Every command that acts comes this way; ``fluid validate`` shows all the advice itself,
     # and the extensions that are not read.
     warn_of_unreferenced_secrets(contract)
     _warn_of_unread_extensions(contract)
+
+
+def refuse_containers(contract: Any) -> None:
+    """Refuse a 0.8 contract for one of its containers, and warn, once, of each whose kind
+    forge does nothing with (``iac.packaging``). For every command that builds, or packs,
+    what the packaging says.
+
+    Raises:
+        CLIError: ``contract_packaging``.
+    """
+    from fluid_build.iac.packaging import container_notes, container_refusal
+    from fluid_build.loader import _log_warning_once
+
+    refused = container_refusal(contract)
+    if refused is not None:
+        raise _UnknownContract(
+            1, "contract_packaging", {"message": f"{refused} Nothing was built."}
+        )
+    for note in container_notes(contract):
+        _log_warning_once(note, {"event": "contract_packaging"})
 
 
 def _warn_of_unread_extensions(contract: Any) -> None:

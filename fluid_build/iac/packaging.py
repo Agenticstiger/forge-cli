@@ -34,8 +34,8 @@ Design rules (all load-bearing, see the RFC):
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from difflib import get_close_matches
 from enum import Enum
 from typing import Any, Dict, FrozenSet, Iterable, Iterator, List, Mapping, Optional, Tuple
 
@@ -54,7 +54,8 @@ __all__ = [
     "binds_cluster",
     "container_kinds_for_platforms",
     "resolve_packaging",
-    "shared_only_refusal",
+    "container_notes",
+    "container_refusal",
     "validate_packaging_block",
     "validate_overlay_packaging",
 ]
@@ -352,17 +353,57 @@ class _Block:
     containers: Mapping[str, str]
 
 
+def _edits(left: str, right: str) -> int:
+    """How many edits, a swap of two neighbours among them, make ``right`` of ``left``."""
+    before: List[int] = []
+    row = list(range(len(right) + 1))
+    for i, a in enumerate(left, 1):
+        after = [i]
+        for j, b in enumerate(right, 1):
+            cost = min(row[j] + 1, after[j - 1] + 1, row[j - 1] + (a != b))
+            if i > 1 and j > 1 and a == right[j - 2] and left[i - 2] == b:
+                cost = min(cost, before[j - 2] + 1)
+            after.append(cost)
+        before, row = row, after
+    return row[-1]
+
+
+def _nearly(kind: Any) -> Optional[str]:
+    """The kind forge knows that ``kind`` is nearly, or ``None``: the same but for case,
+    separators and a plural, or one edit off, two for a long name. A name that is only
+    alike, such as ``lakehouse`` beside ``warehouse``, is a name of its own."""
+    plain = re.sub(r"[^a-z0-9]", "", str(kind)[:64].casefold())
+    forms = {plain, plain.removesuffix("s"), re.sub(r"ies$", "y", plain)}
+    for known in _DECLARABLE_KINDS:
+        wanted = known.casefold()
+        allowed = 2 if len(wanted) >= 10 else 1
+        if wanted in forms:
+            return known
+        if abs(len(plain) - len(wanted)) <= allowed and _edits(plain, wanted) <= allowed:
+            return known
+    return None
+
+
 def _check_container(kind: Any, value: Any, *, where: str, open_kinds: bool = False) -> None:
     """Refuse one ``containers`` entry: an unknown kind, a mode other than
     ``isolated`` / ``shared``, or ``isolated`` on a shared-only kind. With
     ``open_kinds`` (FLUID 0.8.0: a kind can have a name of its own) an unknown
-    kind is no error."""
-    if kind not in _DECLARABLE_KINDS and not open_kinds:
-        raise PackagingError(
-            "invalid-container-kind",
-            f"{where}.containers has unknown container kind {kind!r} — "
-            f"expected one of {', '.join(_DECLARABLE_KINDS)}",
-        )
+    kind is no error, unless it is nearly one that forge knows (:func:`_nearly`):
+    that is a slip, and what the contract says of it would not be done."""
+    if kind not in _DECLARABLE_KINDS:
+        if not open_kinds:
+            raise PackagingError(
+                "invalid-container-kind",
+                f"{where}.containers has unknown container kind {kind!r} — "
+                f"expected one of {', '.join(_DECLARABLE_KINDS)}",
+            )
+        meant = _nearly(kind)
+        if meant is not None:
+            raise PackagingError(
+                "invalid-container-kind",
+                f"{where}.containers.{str(kind)[:64]} is no container forge knows. "
+                f"Did you mean {meant}?",
+            )
     if value not in _MODES:
         raise PackagingError(
             "invalid-container-mode",
@@ -679,36 +720,32 @@ def _declared_containers(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Any
                 yield where, kind, value
 
 
-def _unknown_kinds(contract: Mapping[str, Any]) -> List[str]:
-    """A warning for each container of a 0.8.0 contract whose kind forge does not know."""
-    if not from_08_on(contract.get("fluidVersion")):
+def container_notes(contract: Mapping[str, Any]) -> List[str]:
+    """What to say of each container of a 0.8.0 contract whose kind is near none that forge
+    knows: nothing is done for it."""
+    if not isinstance(contract, Mapping) or not from_08_on(contract.get("fluidVersion")):
         return []
-    known = {kind.casefold(): kind for kind in _DECLARABLE_KINDS}
-    warnings = []
-    for where, kind, _value in _declared_containers(contract):
-        if kind in _DECLARABLE_KINDS:
-            continue
-        near = get_close_matches(str(kind).casefold(), known, 1)
-        meant = f" Did you mean {known[near[0]]}?" if near else ""
-        warnings.append(
-            f"{where}.containers.{str(kind)[:64]}: forge knows no container of this kind, "
-            f"so it does nothing with it.{meant}"
-        )
-    return warnings
+    return [
+        f"{where}.containers.{str(kind)[:64]}: Forge creates no container of this kind, so "
+        "nothing was done for it"
+        for where, kind, _value in _declared_containers(contract)
+        if kind not in _DECLARABLE_KINDS and _nearly(kind) is None
+    ]
 
 
-def shared_only_refusal(contract: Mapping[str, Any]) -> Optional[str]:
-    """Why no command acts on a 0.8.0 ``contract`` that gives this product a container it
-    can only refer to, or ``None``. The 0.8.0 schema takes any kind with either value, so
-    forge itself refuses what the schema of 0.7.7 refused."""
+def container_refusal(contract: Mapping[str, Any]) -> Optional[str]:
+    """Why no command acts on a 0.8.0 ``contract`` for one of its containers, or ``None``:
+    a kind that is nearly one forge knows, or this product's own copy of one it can only
+    refer to. The 0.8.0 schema takes any kind with either value, so forge refuses here what
+    the schema of 0.7.7 refused."""
     if not isinstance(contract, Mapping) or not from_08_on(contract.get("fluidVersion")):
         return None
     for where, kind, value in _declared_containers(contract):
-        if kind in SHARED_ONLY_CONTAINER_KINDS and value != "shared":
-            try:
-                _check_container(kind, value, where=where)
-            except PackagingError as exc:
-                return f"packaging ({exc.kind}): {exc}."
+        try:
+            _check_container(kind, value, where=where, open_kinds=True)
+        except PackagingError as exc:
+            said = f"packaging ({exc.kind}): {exc}"
+            return said if said.endswith("?") else f"{said}."
     return None
 
 
@@ -733,7 +770,7 @@ def validate_packaging_block(contract: Mapping[str, Any]) -> Tuple[List[str], Li
         # brackets as markup and swallows the tag.
         errors.append(f"packaging ({exc.kind}): {exc}")
     if isinstance(contract, Mapping):
-        warnings.extend(_unknown_kinds(contract))
+        warnings.extend(container_notes(contract))
     return errors, warnings
 
 

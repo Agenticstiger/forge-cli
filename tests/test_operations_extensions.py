@@ -19,8 +19,8 @@ from fluid_build._tool_parts import message, tool_parts
 from fluid_build.iac.packaging import (
     PREVIEW_CONTAINER_KINDS,
     PackagingError,
+    container_refusal,
     resolve_packaging,
-    shared_only_refusal,
     validate_packaging_block,
 )
 from fluid_build.schema_manager import FluidSchemaManager, schema_validator
@@ -337,23 +337,22 @@ def test_mwaa_of_its_own_is_refused_in_both_versions(version: str, binding: bool
     errors, _warnings = validate_packaging_block(contract)
 
     assert errors and "packaging (shared-only-container)" in errors[0]
-    refused = shared_only_refusal(contract)
+    refused = container_refusal(contract)
     assert (refused is not None) is (version == PREVIEW)
 
 
 @pytest.mark.parametrize("binding", [False, True], ids=["contract", "binding"])
-def test_an_unknown_container_of_0_8_is_a_warning_with_the_nearest_name(binding: bool) -> None:
-    contract = _packaged(PREVIEW, {"kmskey": "shared", "sqs_queue": "isolated"}, binding=binding)
+def test_a_container_of_0_8_with_a_name_of_its_own_is_a_warning(binding: bool) -> None:
+    contract = _packaged(PREVIEW, {"lakehouse": "shared", "sqs_queue": "isolated"}, binding=binding)
 
     errors, warnings = validate_packaging_block(contract)
 
     where = "exposes[0].binding.packaging" if binding else "packaging"
     assert errors == []
     assert warnings == [
-        f"{where}.containers.kmskey: forge knows no container of this kind, so it does "
-        "nothing with it. Did you mean kmsKey?",
-        f"{where}.containers.sqs_queue: forge knows no container of this kind, so it does "
-        "nothing with it.",
+        f"{where}.containers.{kind}: Forge creates no container of this kind, so nothing was "
+        "done for it"
+        for kind in ("lakehouse", "sqs_queue")
     ]
     assert resolve_packaging(contract).exposures
 

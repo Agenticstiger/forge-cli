@@ -406,10 +406,10 @@ def test_mwaa_of_its_own_stops_validate_plan_and_apply(
 
 
 def test_validate_warns_of_a_container_forge_does_not_know(work: Path) -> None:
-    report = json.loads(_report(work, _packaged({"kmskey": "shared"})))
+    report = json.loads(_report(work, _packaged({"lakehouse": "shared"})))
 
-    (warning,) = [issue["message"] for issue in report["issues"] if "kmskey" in issue["message"]]
-    assert "does nothing with it. Did you mean kmsKey?" in warning
+    (warning,) = [i["message"] for i in report["issues"] if "lakehouse" in i["message"]]
+    assert "Forge creates no container of this kind" in warning
 
 
 # ── fluid diff ────────────────────────────────────────────────────────────────

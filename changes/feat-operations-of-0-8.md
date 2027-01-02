@@ -35,8 +35,10 @@
 
 - **The containers `athenaWorkgroup`, `emrApplication`, `kmsKey`, `lfTagVocabulary`,
   `mwaaEnvironment` and `schemaRegistry` work in a 0.8.0 contract** where 0.7.7 has them, under
-  `packaging.containers`. `mwaaEnvironment: isolated` is refused, as in 0.7.7. A kind that Forge
-  does not know gets a warning of `fluid validate`, with the nearest name it knows.
+  `packaging.containers`. `mwaaEnvironment: isolated` is refused, as in 0.7.7. A kind whose name is
+  nearly one that Forge knows (`Bucket`, `kmskey`, `buckets`) is refused with the right name, by
+  `fluid validate` and by the commands that act on the contract. Any other kind that Forge does not
+  know gets a warning of them: Forge creates no container of that kind.
 
 - **A 0.8.0 contract that writes one of the other parts at its place of 0.7.7 is told where it
   stands now**, and messages name the place in the extension.
