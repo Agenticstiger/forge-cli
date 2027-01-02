@@ -25,21 +25,34 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
-from fluid_build.api.source import AcquisitionMode
 from fluid_build.providers._duckdb_compat import (
-    EVERY_FIELD,
+    IN_FEW_RECORDS,
+    MANY_FIELDS,
     has_no_value,
-    json_read,
+    names_several_files,
+    objects_of,
     reads_every_record,
+    shapes,
+    types_of_every_record,
 )
-from fluid_build.providers._duckdb_types import Tree, parts_of, text_of, tree_of
-from fluid_build.providers._sql_safety import quote_ansi_string_literal, quote_identifier_for
+from fluid_build.providers._duckdb_types import (
+    NO_VALUE,
+    Tree,
+    bare,
+    converted,
+    parts_of,
+    quoted,
+    text_of,
+    tree_of,
+)
+from fluid_build.providers._sql_safety import quote_ansi_string_literal
 from fluid_build.util.location_scheme import url_scheme
 
 from .._acquisition_common import gate_baseline
 from .._masking import masked_column_types
-from .._schema_evolution import _same_type_family, resolve
+from .._schema_evolution import _same_type_family, diff_columns, resolve
 from .._source_format import shown_address, stream_address, stream_format
+from ._late_csv import TIMES, holds_more_than, sizes_of, with_folder_types, with_types
 
 LOG = logging.getLogger(__name__)
 
@@ -78,11 +91,17 @@ _DECIMAL = re.compile(r"DECIMAL\((\d+),(\d+)\)")
 #: The entries of ``ctx.extras`` that keep what a run has read of each stream.
 _READS = "declared_type_reads"
 _DESCRIBED = "declared_type_describes"
-_JSON_READS = "json_reads_of_every_record"
 
 
 class DeclaredValueError(RuntimeError):
     """A value the declared type would change. The text holds no value."""
+
+
+#: How a file gets another type. With the position of the last run it would get the newer rows only.
+_ANEW = (
+    "Move the file aside, and with it the position of this stream, a file under .fluid/runs "
+    "beside the contract, and load it again"
+)
 
 
 class DeclaredAppendError(RuntimeError):
@@ -97,6 +116,7 @@ class _Read:
     stopped: str = ""
     #: ``{column as the source spells it: (DuckDB type, type as declared)}``.
     as_declared: Dict[str, Tuple[str, str]] = field(default_factory=dict)
+    of: str = ""  # the read without the declared types
 
 
 def reader_of(ctx: Any, stream: str) -> Optional[str]:
@@ -110,26 +130,6 @@ def reader_of(ctx: Any, stream: str) -> Optional[str]:
     return {"csv": "csv", "json": "json", "ndjson": "json", "parquet": "parquet"}.get(said)
 
 
-def warn_options_not_read(ctx: Any, log: logging.Logger) -> None:
-    """One warning naming the reader options that are a list or a mapping, which reach no read."""
-    streams = ctx.source.streams or [""]
-    if ctx.source.reader is None or not from_08_on(ctx.contract.get("fluidVersion")):
-        return
-    if not any(reader_of(ctx, s) == "csv" for s in streams):
-        return
-    names = [
-        str(name)
-        for name, value in dict(ctx.source.reader.options).items()
-        if not isinstance(value, (bool, int, float, str))
-    ]
-    if names:
-        log.warning(
-            "duckdb.reader.option_not_read option=%s: the CSV reader is handed no list or "
-            "mapping. Declare the column types in the expose's contract.schema.",
-            ",".join(names),
-        )
-
-
 def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
     """``DESCRIBE`` of ``select_sql``, asked once a run: each one reads the file, or fetches the
     URL, again."""
@@ -140,33 +140,200 @@ def describe(con: Any, ctx: Any, select_sql: str) -> List[Any]:
     return kept[key]
 
 
-def json_of_every_record(con: Any, ctx: Any, stream: str, select_sql: str) -> str:
-    """``select_sql``, the read of a JSON file, that loses no value of a field which is null at
-    first (:func:`json_read`). An incremental load only says that it does: the types of a later
-    value would be those of the rows that are there. Asked once a run, as :func:`describe` is."""
-    kept: Dict[Tuple[str, str], str] = ctx.extras.setdefault(_JSON_READS, {})
+def described_as(ctx: Any, sql: str, rows: Sequence[Any], types: Mapping[str, str]) -> None:
+    """Keep what a ``DESCRIBE`` of ``sql`` says, without asking it: ``rows``, those of the read it
+    was made of, with the ``types``, and a row for each column that ``rows`` lack."""
+    had = {str(row[0]) for row in rows}
+    kept: Dict[Tuple[str, str], List[Any]] = ctx.extras.setdefault(_DESCRIBED, {})
+    kept[(ctx.run_id, sql)] = [
+        *((row[0], types.get(str(row[0]), row[1]), *row[2:]) for row in rows),
+        *((name, said, "YES", None, None, None) for name, said in types.items() if name not in had),
+    ]
+
+
+def gate_refuses(expose: Optional[Mapping[str, Any]], name: str, said: str) -> bool:
+    """Whether the schema gate refuses a column ``name`` of the type ``said``, or a new one."""
+    compared = gate_baseline((expose or {}).get("contract") or {})
+    if compared is None:
+        return False
+    declared, policy = compared
+    of_it = [column for column in declared if column.name.lower() == name.lower()]
+    was = [SchemaColumn(name=name, type=column.type) for column in of_it[:1]]
+    plan = _gate_plan((was, policy), expose or {}, [(name, said)])
+    return any(one.action is EvolutionAction.FAIL for one in plan.decisions)
+
+
+def without_a_record(
+    con: Any,
+    ctx: Any,
+    select_sql: str,
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> Optional[str]:
+    """:func:`without_a_row`, where ``select_sql``, the read of a JSON source, finds no record:
+    DuckDB then has a column ``json``, which is none of the table. ``None`` where it finds one."""
+    if "json" not in [str(row[0]) for row in describe(con, ctx, select_sql)]:
+        return None
+    if con.execute(f"SELECT 1 FROM ({select_sql}) LIMIT 1").fetchall():  # nosec B608
+        return None
+    return without_a_row(expose, map_type)
+
+
+def without_a_row(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Optional[str]:
+    """The declared columns without a row, ``None`` where the contract declares none."""
+    ducks = declared_ducks(expose, map_type)
+    columns = [name for name, _said in _columns(expose) if name.lower() in ducks]
+    if not columns:
+        return None
+    listed = (f"CAST(NULL AS {ducks[name.lower()]}) AS {quoted(name)}" for name in columns)
+    return f"SELECT {', '.join(listed)}{_NO_ROW}"  # nosec B608
+
+
+_NO_ROW = " WHERE false"
+
+
+def is_one_column(con: Any, ctx: Any, select_sql: str) -> bool:
+    """Whether ``select_sql``, the plain read of a JSON source, gives each record as a whole in a
+    column ``json``: as a map, or as it is where a record is no object. A field can have that name
+    too, and then DuckDB finds records."""
+    if "json" not in [str(row[0]) for row in describe(con, ctx, select_sql)]:
+        return False
+    found: Dict[Any, bool] = ctx.extras.setdefault("json_in_one_column", {})
     key = (ctx.run_id, select_sql)
-    if key not in kept:
-        kept[key] = _json_of_every_record(con, ctx, stream, select_sql)
-    return kept[key]
+    if key not in found:
+        try:
+            describe(con, ctx, f"{select_sql[:-1]}, records=true)")
+            found[key] = False
+        except Exception:  # noqa: BLE001 - it expects records, and there are none
+            found[key] = True
+    return found[key]
 
 
-def _json_of_every_record(con: Any, ctx: Any, stream: str, select_sql: str) -> str:
-    try:
-        describe(con, ctx, select_sql)
-    except Exception:  # noqa: BLE001 - the stream's own run reports it
+def is_one_map(con: Any, ctx: Any, select_sql: str) -> bool:
+    """Whether that column is there, and is a map of each record."""
+    types = {str(row[0]): str(row[1]) for row in describe(con, ctx, select_sql)}
+    return types.get("json", "").startswith("MAP(") and is_one_column(con, ctx, select_sql)
+
+
+#: So many keys that the contract does not declare are data, and as columns they need gigabytes.
+MANY_KEYS = 200
+
+
+def columns_of_records(
+    con: Any, ctx: Any, stream: str, select_sql: str, expose: Optional[Mapping[str, Any]]
+) -> str:
+    """``select_sql``, the read of a JSON source, with a column for each key of its records where a
+    contract from FLUID 0.8 on declares columns, and DuckDB makes one map of a record, as it has
+    more than 200 keys, or as each of them is in few records. Raises where more than
+    :data:`MANY_KEYS` are not declared. In any other contract the map lands, and a warning says so,
+    but where a column ``json`` is declared."""
+    declared = {name.lower() for name, _said in _columns(expose)}
+    if "json" in declared or not is_one_map(con, ctx, select_sql):
         return select_sql
-    try:
-        whole_table = ctx.source.mode is AcquisitionMode.FULL_REFRESH
-        return json_read(con, select_sql, lambda sql: describe(con, ctx, sql), adds=whole_table)
-    except Exception as exc:  # noqa: BLE001 - its text can hold a value
+    if not declared or not from_08_on(ctx.contract.get("fluidVersion")):
         LOG.warning(
-            "duckdb.json.later_values_not_checked stream=%s err=%s: a field that is null in the "
-            "first records may have a value further down, which is then read as null.",
+            "duckdb.json.records_as_map stream=%s: a record lands in one column 'json', as a map of "
+            "its keys. DuckDB does that with more than 200 keys, and where each of them is in few "
+            "records. Put the keys that are data into one object of the record, or, in a full "
+            "refresh, declare a column json with the type json. From FLUID 0.8 on, where the "
+            "contract declares columns, each key is a column, or the run stops.",
             stream,
-            type(exc).__name__,
         )
         return select_sql
+    of_each_key = f"{select_sql[:-1]}{MANY_FIELDS})"
+    if is_one_map(con, ctx, of_each_key):  # as each of them is in few records
+        of_each_key = f"{select_sql[:-1]}{MANY_FIELDS}{IN_FEW_RECORDS})"
+        records = objects_of(select_sql)
+        names = f"SELECT unnest(json_keys(json)) AS name FROM ({records})"  # nosec B608
+        known = ", ".join(map(quote_ansi_string_literal, declared))
+        found = con.execute(
+            f"SELECT DISTINCT name FROM ({names}) WHERE lower(name) NOT IN ({known}) "  # nosec B608
+            f"LIMIT {MANY_KEYS + 1}"
+        )
+        others = len(found.fetchall())
+    else:
+        rows = describe(con, ctx, of_each_key)
+        others = sum(str(row[0]).lower() not in declared for row in rows)
+    if others <= MANY_KEYS:
+        if is_one_map(con, ctx, of_each_key):  # DuckDB 2.0 makes no column of such a key
+            raise DeclaredValueError(
+                f'a record has a key without a name, "", and more than {MANY_KEYS} others, or '
+                f"each of them is in few records. {_kept(stream)} DuckDB reads such records as one "
+                "map. Take the key out of the source, or give it a name."
+            )
+        return of_each_key
+    raise DeclaredValueError(
+        f"more than {MANY_KEYS} keys of the records are not declared. {_kept(stream)} As columns "
+        "they need gigabytes. Put the keys that are data into one object of the record, which the "
+        "contract declares as json, and declare the others. Or, in a full refresh, declare one "
+        "column json with the type json: each record then lands in it as a map."
+    )
+
+
+def has_no_row(select_sql: str) -> bool:
+    """Whether ``select_sql`` is one of :func:`without_a_row`."""
+    return select_sql.endswith(_NO_ROW)
+
+
+def lands_as_read(expose: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the contract names ``evolve_all``: a column lands in the type that it is read in."""
+    contract = (expose or {}).get("contract") or {}
+    return bool(contract.get("schemaPolicy") == SchemaPolicy.EVOLVE_ALL.value)
+
+
+def declared_ducks(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Dict[str, str]:
+    """``{column, lower-cased: DuckDB type}`` of the declared columns that have one."""
+    return {name: _spelled(duck) for name, (duck, _said) in _declared(expose, map_type).items()}
+
+
+def times_as_declared(
+    rows: Sequence[Any], expose: Optional[Mapping[str, Any]], map_type: MapType
+) -> Dict[str, str]:
+    """``{column: type}`` of the declared dates and times in ``rows``, the ``DESCRIBE`` of a CSV
+    read, that :func:`_typed_csv` hands over, as the first rows say the same: a later text can hold
+    more than that type keeps."""
+    declared = _declared(expose, map_type)
+    ducks = {str(row[0]): declared.get(str(row[0]).lower(), ("", ""))[0] for row in rows}
+    guesses = {str(row[0]): _guess(row) for row in rows}
+    return {
+        name: _spelled(duck)
+        for name, duck in ducks.items()
+        if guesses[name] in _DROPS_NOTHING.get(duck, ())
+    }
+
+
+def is_number(duck: str) -> bool:
+    return duck in _WHOLE or duck in _INEXACT or duck.startswith("DECIMAL")
+
+
+def read_as_declared(ctx: Any, stream: str) -> List[str]:
+    """The columns of ``stream`` that are read as declared, as the source spells them."""
+    read = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
+    return list(read.as_declared) if read else []
+
+
+def typed_columns(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    reader: str,
+    select_sql: str,
+    names: Sequence[str],
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+) -> Tuple[str, Dict[str, str]]:
+    """``select_sql``, another read of ``stream``, with those of ``names`` that the contract declares
+    as declared, and their DuckDB types. What does not fit raises, as in the read itself."""
+    declared = _declared(expose, map_type)
+    asked = {name.lower(): declared[name.lower()] for name in names if name.lower() in declared}
+    if not asked:
+        return select_sql, {}
+    typed = {"csv": _typed_csv, "json": _typed_json}[reader]
+    sql, taken = typed(con, ctx, stream, select_sql, asked)
+    read: Optional[_Read] = ctx.extras.get(_READS, {}).get((ctx.run_id, stream))
+    if read:
+        read.as_declared.update(taken)
+    return sql, {name: _spelled(duck) for name, (duck, _said) in taken.items()}
 
 
 def described(ctx: Any, select_sql: str) -> Optional[List[Any]]:
@@ -197,6 +364,10 @@ def _columns(expose: Optional[Mapping[str, Any]]) -> List[Tuple[str, str]]:
         for c in schema
         if isinstance(c, Mapping) and c.get("name")
     ]
+
+
+def names_declared(expose: Optional[Mapping[str, Any]]) -> List[str]:
+    return [name for name, _said in _columns(expose)]
 
 
 def _declared(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Declared:
@@ -274,19 +445,21 @@ def select_as_declared(
     ``first_select`` gives the read of the first stream, which the schema gate looks at.
 
     The answer is kept for the run: the gate, the masking check and the load ask for the same
-    stream, and each ``DESCRIBE`` and check reads the file, or fetches the URL, again."""
+    stream, and each ``DESCRIBE`` and check reads the file, or fetches the URL, again. Not where the
+    stream is then read in another way, as its address could not be looked at before."""
     reader = reader_of(ctx, stream)
     if reader is None:
         return select_sql
     kept: Dict[Tuple[str, str], _Read] = ctx.extras.setdefault(_READS, {})
     key = (ctx.run_id, stream)
-    if key not in kept:
+    if key not in kept or kept[key].of != select_sql:
         try:
             kept[key] = _decide(
                 con, ctx, stream, reader, select_sql, first_select, expose, map_type
             )
         except DeclaredValueError as exc:
             kept[key] = _Read(select_sql, stopped=str(exc))
+        kept[key].of = select_sql
     if kept[key].stopped:
         raise DeclaredValueError(kept[key].stopped)
     return kept[key].sql
@@ -308,7 +481,7 @@ def _decide(
         refused = _refused(con, ctx, select_sql, first_select, expose)
         # Only what the gate refuses, by the name it compares: every other column keeps its guess.
         declared = {n.lower(): declared[n.lower()] for n in refused if n.lower() in declared}
-    keys = _folder_keys(con, ctx, stream, reader) if declared else {}
+    keys = folder_keys(con, ctx, stream, reader) if declared else {}
     if reader == "parquet":  # it has its own types: only its folders have none
         declared = {name: declared[name] for name in declared if name in keys}
     read = _Read(select_sql)
@@ -325,9 +498,91 @@ def _decide(
                 raise
             # An earlier contract stopped at the gate here: it still does.
             LOG.debug("duckdb.declared_types.not_read stream=%s", stream)
-    if not newer and reader != "parquet":
-        _warn_not_as_declared(con, ctx, stream, select_sql, read, expose, map_type)
+    if reader != "parquet":
+        if not newer:
+            _warn_not_as_declared(con, ctx, stream, select_sql, read, expose, map_type)
+        elif not _gate_looks(expose) or first_select() != select_sql:
+            refuse_another_type(con, ctx, stream, select_sql, expose, map_type, read.as_declared)
     return read
+
+
+def _gate_looks(expose: Optional[Mapping[str, Any]]) -> bool:
+    """Whether the schema gate stops a column of another type, in the first stream."""
+    compared = gate_baseline((expose or {}).get("contract") or {})
+    return compared is not None and compared[1] is not SchemaPolicy.EVOLVE_ALL
+
+
+def refuse_another_type(
+    con: Any,
+    ctx: Any,
+    stream: str,
+    select_sql: str,
+    expose: Optional[Mapping[str, Any]],
+    map_type: MapType,
+    taken: Mapping[str, Any],
+    names: Optional[Sequence[str]] = None,
+) -> None:
+    """Stop a stream with a column that cannot be read as declared, such as a date with a word in
+    it. The schema gate does so too, but it looks at the first stream only, and ``evolve_all`` lets
+    the type change. ``taken``: the columns read as declared, which need no look. A masked column
+    lands as the text that its strategy makes."""
+    said_of = {name.lower(): said for name, said in _columns(expose) if said}
+    masked = masked_column_types(expose)
+    for row in describe(con, ctx, select_sql):
+        name, guess = str(row[0]), str(row[1])
+        said = said_of.get(name.lower())
+        if said is None or name in taken or name.lower() in masked or has_no_value(guess):
+            continue
+        if names is not None and name not in names:
+            continue
+        duck = _type_of(name, said, map_type)
+        if not _is_another_type(said, duck, guess) or _has_no_value(con, select_sql, name, guess):
+            continue
+        raise DeclaredValueError(
+            f"a value that does not fit its declared type: "
+            f"{where(con, ctx, stream, select_sql, name, _unlike(name, duck, guess))}, column "
+            f"'{name}', declared {said}. {_kept(stream)} {_way_out(duck, guess)}"
+        )
+
+
+def _has_no_value(con: Any, select_sql: str, name: str, guess: str) -> bool:
+    """Whether a column of ``guess`` text is empty in every row: DuckDB takes it for one of text."""
+    if guess != "VARCHAR":
+        return False
+    found = con.execute(f"SELECT count({quoted(name)}) FROM ({select_sql})")  # nosec B608
+    return not found.fetchall()[0][0]
+
+
+#: The declared names of a number without a size, which is no DuckDB type of its own.
+_A_NUMBER = re.compile(r"(big)?numeric|u?hugeint|dec(imal)?|number|bignum", re.IGNORECASE)
+_ONE_OF_NUMBERS = re.compile(
+    r"(U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?|BIGNUM|DECIMAL\(.*|DOUBLE|FLOAT)\Z"
+)
+
+
+def _is_another_type(said: str, duck: Optional[str], guess: str) -> bool:
+    """Whether a column read as ``guess`` is not what ``said`` declares, by the names that the
+    schema gate compares."""
+    if duck is None:  # only of a number it is known what it is
+        return bool(_A_NUMBER.fullmatch(said.strip())) and not _ONE_OF_NUMBERS.match(guess)
+    was, now = SchemaColumn(name="c", type=said), SchemaColumn(name="c", type=guess)
+    return any(what in ("type_changed", "type_narrowed") for what, *_ in diff_columns([was], [now]))
+
+
+def _unlike(name: str, duck: Optional[str], guess: str) -> str:
+    """Whether a value of ``name``, read as ``guess``, is no ``duck``."""
+    column = quoted(name)
+    if duck in _TEMPORAL_TEXT and guess in ("VARCHAR", "JSON"):
+        return _no_such_time(f"({column} ->> '$')" if guess == "JSON" else column, str(duck))
+    if guess == "VARCHAR":
+        return f"TRY_CAST({column} AS DOUBLE) IS NULL AND {column} IS NOT NULL"
+    return f"{column} IS NOT NULL"
+
+
+def _way_out(duck: Optional[str], guess: str) -> str:
+    if duck == "VARCHAR":  # SQLite has a type of its own there, and no text that is sure
+        return f"Declare the column as the source has it, as {guess.lower()}."
+    return "Correct the value, or declare a type that holds it (text holds every value)."
 
 
 def _typed(
@@ -371,7 +626,7 @@ def _keys_of(path: str) -> List[str]:
     ]
 
 
-def _folder_keys(con: Any, ctx: Any, stream: str, reader: str) -> Dict[str, str]:
+def folder_keys(con: Any, ctx: Any, stream: str, reader: str) -> Dict[str, str]:
     """``{key, lower-cased: as the path spells it}`` of the folders DuckDB adds as columns: those
     every file of ``stream`` has, told by the names of the files alone, with no read of one. Empty
     where the CSV reader options turn the folders off. A key ``hive_types`` names is spelled ``""``:
@@ -389,6 +644,9 @@ def _folder_keys(con: Any, ctx: Any, stream: str, reader: str) -> Dict[str, str]
             files = [
                 str(r[0]) for r in con.execute("SELECT file FROM glob(?)", [address]).fetchall()
             ]
+            if reader == "csv" and len({frozenset(_keys_of(file)) for file in files}) > 1:
+                # A file without a byte is not read.
+                files = [file for file, size in sizes_of(con, files).items() if size]
         except Exception:  # noqa: BLE001 - the read itself reports it
             return {}
     found = {frozenset(_keys_of(file)) for file in files}
@@ -413,10 +671,7 @@ def _folders_as_text(
     }
     if not folders:
         return select_sql, {}
-    listed = ", ".join(
-        f"{quote_ansi_string_literal(keys[name.lower()])}: VARCHAR" for name in folders
-    )
-    base = f"{select_sql[:-1]}, hive_types={{{listed}}})"
+    base = with_folder_types(select_sql, {keys[name.lower()]: "VARCHAR" for name in folders})
     # What a DESCRIBE of it would say: it is not asked, as that reads the file once more.
     ctx.extras[_DESCRIBED][(ctx.run_id, base)] = [
         (r[0], "VARCHAR", *r[2:]) if str(r[0]) in folders else r for r in rows
@@ -442,9 +697,7 @@ def _casted(select_sql: str, cast: Sequence[Tuple[str, str]]) -> str:
     if not cast:
         return select_sql
     replaced = ", ".join(
-        f"CAST({quote_identifier_for('duckdb', name)} AS {duck}) AS "
-        f"{quote_identifier_for('duckdb', name)}"
-        for name, duck in cast
+        f"CAST({quoted(name)} AS {duck}) AS " f"{quoted(name)}" for name, duck in cast
     )
     return f"SELECT * REPLACE ({replaced}) FROM ({select_sql})"  # nosec B608
 
@@ -463,7 +716,7 @@ def _refuse_text_cursor(con: Any, ctx: Any, stream: str, select_sql: str, read: 
             return
         holds, declare = "numbers: as text, 10 comes before 9", "a number type, such as bigint"
         if guess in ("DATE", "TIME") or guess.startswith("TIMESTAMP"):
-            column = quote_identifier_for("duckdb", name)
+            column = quoted(name)
             pattern = quote_ansi_string_literal(_SORTS_AS_TEXT)
             other, short, long = con.execute(  # nosec B608
                 f"SELECT count_if(NOT regexp_matches({column}, {pattern})), "
@@ -581,27 +834,19 @@ def _typed_csv(
         for name, duck in _judged(con, ctx, stream, select_sql, judged).items():
             typed[name] = duck
             taken[name] = judged[name]
-    return (_with_types(select_sql, typed) if typed else select_sql), taken
-
-
-def _with_types(select_sql: str, types: Mapping[str, str]) -> str:
-    listed = ", ".join(
-        f"{quote_ansi_string_literal(name)}: {quote_ansi_string_literal(duck)}"
-        for name, duck in types.items()
-    )
-    return f"{select_sql[:-1]}, types={{{listed}}})"
+    return (with_types(select_sql, typed) if typed else select_sql), taken
 
 
 def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) -> Dict[str, str]:
     """The types of ``judged`` to hand over, told by the text of the whole file, not a sample of
     it, in one read. A whole number with a fraction raises; a temporal column the reader takes
-    for text is typed only when it has no value; the values a decimal rounds are counted."""
-    read = _with_types(select_sql, dict.fromkeys(judged, "VARCHAR"))
+    for text is typed only when it holds no other text; the values a decimal rounds are counted."""
+    read = with_types(select_sql, dict.fromkeys(judged, "VARCHAR"))
     options = dict(ctx.source.reader.options) if ctx.source.reader else {}
     point = options.get("decimal_separator")
     asked: List[str] = []
     for name, (duck, _said) in judged.items():
-        column = quote_identifier_for("duckdb", name)
+        column = quoted(name)
         if duck in _WHOLE:
             asked.append(f"count_if({_FRACTION.format(column=column)})")
         elif duck.startswith("DECIMAL"):
@@ -614,7 +859,7 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
         elif duck in _INEXACT:
             asked.append(f"count_if({_loses_digits(column, duck)})")
         else:
-            asked.append(f"count({column})")
+            asked.append(f"count_if({_no_such_time(column, duck)})")
     counts = con.execute(f"SELECT {', '.join(asked)} FROM ({read})").fetchall()[0]  # nosec B608
     typed: Dict[str, str] = {}
     rounded: Dict[str, int] = {}
@@ -626,7 +871,7 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
         elif not count:
             typed[name] = duck
         elif duck in (*_WHOLE, *_INEXACT, "JSON"):
-            column = quote_identifier_for("duckdb", name)
+            column = quoted(name)
             bad = f"NOT json_valid({column})"
             what = "a value that is no JSON in a column of JSON"
             if duck in _WHOLE:
@@ -636,7 +881,7 @@ def _judged(con: Any, ctx: Any, stream: str, select_sql: str, judged: Declared) 
                 bad = _loses_digits(column, duck)
                 what = "a whole number with more digits than its declared type holds"
             raise DeclaredValueError(
-                f"{what}: {_where(con, ctx, stream, read, name, bad)}, column '{name}', declared "
+                f"{what}: {where(con, ctx, stream, read, name, bad)}, column '{name}', declared "
                 f"{said}. {_kept(stream)} Correct the value in the file, or declare a type that "
                 "holds it."
             )
@@ -697,27 +942,31 @@ def _typed_json(
     dropped. So the read stays as it is, and only the declared columns come from a second read
     of the file, joined row by row; a row of which the two do not hold the same stops the load."""
     guesses = {str(r[0]): _guess(r) for r in describe(con, ctx, select_sql)}
+    every = _types_over_all_records(con, ctx, select_sql)
+    newer = from_08_on(ctx.contract.get("fluidVersion"))
     casts: Casts = {}
     read_as: Dict[str, str] = {}
     taken: Declared = {}
     for name, guess in guesses.items():
         duck, said = declared.get(name.lower(), ("", ""))
-        if not duck or _is_a_twin(name, guesses):
+        if not duck or is_a_twin(name, guesses):
             continue
-        if guess == _spelled(duck) and duck not in _WHOLE:
+        # The reader makes 1.0 of a later ``true`` in a column of DOUBLE, and ``true`` of a 5. Of a
+        # time with a date or an offset it takes the time: an earlier contract is told that.
+        changes = ("DOUBLE", "BOOLEAN", "TIME") if newer else ("DOUBLE", "BOOLEAN")
+        as_read = duck not in changes or every.get(name) == guess
+        if guess == _spelled(duck) and duck not in _WHOLE and as_read:
             taken[name] = (duck, said)
         elif duck not in _DROPS_NOTHING or guess in (*_DROPS_NOTHING[duck], "VARCHAR", "JSON"):
             casts[name] = (guess, duck, said)
             read_as[name] = "JSON" if duck == "JSON" else "VARCHAR"
     if not casts:
         return select_sql, taken
-    whole = describe(con, ctx, select_sql)
-    if not reads_every_record(select_sql):
-        for shape in ("", EVERY_FIELD):
-            whole = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
-            if {str(r[0]) for r in whole} >= set(guesses):
-                break  # else DuckDB made one map of a record whose fields are in few records
-    if {str(r[0]) for r in whole} - set(guesses):
+    whole = every
+    if names_several_files(con, select_sql) and not reads_every_record(select_sql):
+        # The read does not end at a key of a later file (:mod:`._late_values`).
+        whole = _types_over_the_first_files(con, ctx, select_sql, guesses)
+    if whole.keys() - guesses.keys():
         raise DeclaredValueError(
             f"a key that first comes after the records the columns are read from: "
             f"{_file(ctx, stream)}. {_kept(stream)} Put the key into the first record."
@@ -732,7 +981,9 @@ def _typed_json(
         f"{quote_ansi_string_literal(name)}: {quote_ansi_string_literal(duck)}"
         for name, duck in read_as.items()
     )
-    text = f"{select_sql[:-1]}, columns={{{columns}}})"
+    # A record that is one column has none of its own, and each value would be null.
+    records = "" if is_one_column(con, ctx, select_sql) else "records=true, "
+    text = f"{select_sql[:-1]}, {records}columns={{{columns}}})"
     # A column a folder names keeps the type DuckDB gives it, whatever is asked for. Those of
     # ``_folders_as_text`` are not here; any other is left as guessed, and the gate has it.
     given = {str(r[0]): str(r[1]) for r in describe(con, ctx, text)}
@@ -740,34 +991,69 @@ def _typed_json(
     cast = _judge_casts(con, ctx, stream, text, casts, taken, True)
     if not cast:
         return select_sql, taken
-    replaced = ", ".join(_of_the_same_row(name, guesses[name], duck) for name, duck in cast)
+    replaced = ", ".join(
+        _of_the_same_row(name, guesses[name], duck, every.get(name, "")) for name, duck in cast
+    )
     joined = f"({select_sql}) AS w POSITIONAL JOIN ({text}) AS t"
     return f"SELECT w.* REPLACE ({replaced}) FROM {joined}", taken  # nosec B608
 
 
-def _held_by_the_guess(ctx: Any, stream: str, whole: Sequence[Any], casts: Casts) -> List[str]:
+def _types_over_all_records(con: Any, ctx: Any, select_sql: str) -> Dict[str, str]:
+    """``{column: type}`` over every record of every file, in the words in which
+    :mod:`._late_values` asks for them, so that it is asked once. Empty where DuckDB does not say:
+    that module tells it."""
+    first = {str(r[0]): str(r[1]) for r in describe(con, ctx, select_sql)}
+    if reads_every_record(select_sql):
+        return first
+    try:
+        found = types_of_every_record(
+            select_sql, first, lambda sql: describe(con, ctx, sql), maps=True
+        )
+    except Exception:  # noqa: BLE001 - its text can hold a value
+        return {}
+    return found[1] if found else {}
+
+
+def _types_over_the_first_files(
+    con: Any, ctx: Any, select_sql: str, guesses: Mapping[str, str]
+) -> Dict[str, str]:
+    """``{column: type}`` over every record of the files that DuckDB looks at."""
+    types: Dict[str, str] = {}
+    for shape in dict.fromkeys(("", shapes(select_sql)[-1])):
+        rows = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
+        types = {str(r[0]): str(r[1]) for r in rows}
+        if types.keys() >= guesses.keys():
+            break  # else DuckDB made one map of a record whose fields are in few records
+    return types
+
+
+def _held_by_the_guess(ctx: Any, stream: str, whole: Mapping[str, str], casts: Casts) -> List[str]:
     """The columns of ``casts`` whose text is not needed: ``whole``, the DESCRIBE over the whole
     file, says they hold whole numbers only, and the declared type holds the guessed one, so no
     value can change. None of a pattern, of which DuckDB looks at 32 files only."""
     if _is_pattern(stream_address(ctx.source, stream)):
         return []
-    types = {str(r[0]): str(r[1]) for r in whole}
     return [
         name
         for name, (guess, duck, _said) in casts.items()
         if duck in _WHOLE
-        and types.get(name) == guess
+        and whole.get(name) == guess
         and guess in _WIDTHS
         and _WIDTHS.index(guess) <= _WIDTHS.index(duck)
     ]
 
 
-def _of_the_same_row(name: str, guess: str, duck: str) -> str:
+def _of_the_same_row(name: str, guess: str, duck: str, every: str) -> str:
     """The cast of the text ``t`` holds of ``name``, which raises where ``w`` holds another value
-    in that row. Of a date only whether there is one: the reader knows more spellings."""
-    column = quote_identifier_for("duckdb", name)
+    in that row. Of a date only whether there is one: the reader knows more spellings. ``w`` is not
+    asked where ``every``, the type over all records, shows a value that is no ``guess``: the
+    reader ends at a text after numbers, which a column of text or JSON holds."""
+    column = quoted(name)
     cast = f"CAST(t.{column} AS {duck})"
     text = f"(t.{column} ->> '$')" if duck == "JSON" else f"t.{column}"
+    numbers = guess in _WHOLE_GUESSED and every in (*_WHOLE_GUESSED, "DOUBLE")
+    if guess not in (every, "VARCHAR") and not numbers:
+        return f"{cast} AS {column}"
     if guess in _TELLS_THE_VALUE:
         same = f"TRY_CAST({text} AS {guess}) IS NOT DISTINCT FROM w.{column}"
         if guess in _WHOLE_GUESSED:
@@ -782,7 +1068,7 @@ def _of_the_same_row(name: str, guess: str, duck: str) -> str:
     return f"CASE WHEN {same} THEN {cast} ELSE {stop} END AS {column}"
 
 
-def _is_a_twin(name: str, names: Mapping[str, str]) -> bool:
+def is_a_twin(name: str, names: Mapping[str, str]) -> bool:
     """Whether ``name`` is what DuckDB calls a second key that differs only in case (``A_1``
     beside ``a``): no key of the file, so it cannot be asked for by name."""
     base, _, number = name.rpartition("_")
@@ -837,6 +1123,13 @@ def _unfit(column: str, source: str, duck: str) -> str:
     return unfit
 
 
+def _no_such_time(text: str, duck: str) -> str:
+    """Whether ``text`` is no ``duck`` as it is written: a word, another spelling, 30 February."""
+    pattern = quote_ansi_string_literal(_TEMPORAL_TEXT[duck])
+    no_value = f"TRY_CAST({text} AS {duck}) IS NULL AND {text} IS NOT NULL"
+    return f"(NOT regexp_matches({text}, {pattern}) OR ({no_value}))"
+
+
 def _too_long(column: str, duck: str) -> str:
     """Whether a double of ``column`` has digits past what it holds exactly, 2**53 in the last
     place ``duck`` keeps: the JSON reader and the SQLite scanner give a number with a fraction as
@@ -860,11 +1153,14 @@ def _judge_casts(
     decimal rounds are counted. ``of_json``: ``read`` gives the text of a JSON file."""
     asked: Dict[str, Tuple[str, str]] = {}  # name -> (unfit, rounded)
     for name, (guess, duck, _said) in casts.items():
-        column = quote_identifier_for("duckdb", name)
+        column = quoted(name)
         source = "VARCHAR" if of_json else guess
+        newer = from_08_on(ctx.contract.get("fluidVersion"))
         written = duck in _DROPS_NOTHING and guess in ("VARCHAR", "JSON")
         if of_json and duck == "JSON":
             unfit = "false"
+        elif written and newer:
+            unfit = _no_such_time(column, duck)
         elif written:
             pattern = quote_ansi_string_literal(_TEMPORAL_TEXT[duck])
             unfit = f"NOT regexp_matches({column}, {pattern})"
@@ -874,6 +1170,8 @@ def _judge_casts(
                 # Only a number written with a point or an exponent: a whole one keeps its text.
                 fraction = f"regexp_matches({column}, '[.eE]')"
                 unfit += f" OR {fraction} AND {_too_long(column, duck)}"
+                if newer and duck in TIMES:
+                    unfit += f" OR {holds_more_than(duck, column)}"
             elif guess == "DOUBLE" and duck.startswith("DECIMAL"):
                 unfit += f" OR {_too_long(column, duck)}"
         rounded = "false"
@@ -900,7 +1198,7 @@ def _judge_casts(
                 )
             raise DeclaredValueError(
                 f"a value that does not fit its declared type: "
-                f"{_where(con, ctx, stream, read, name, asked[name][0])}, column '{name}', "
+                f"{where(con, ctx, stream, read, name, asked[name][0])}, column '{name}', "
                 f"declared {said}. {_kept(stream)} {fix}"
             )
         cast.append((name, duck))
@@ -911,20 +1209,20 @@ def _judge_casts(
     return cast
 
 
-def _where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) -> str:
+def where(con: Any, ctx: Any, stream: str, read: str, name: str, unfit: str) -> str:
     """The file or table and the row of the first value of ``name`` that is ``unfit``. Files
     behind a pattern are counted as one, so no row is named for them."""
     sqlite = ctx.source.kind == "sqlite"
     source = _table(ctx, stream) if sqlite else _file(ctx, stream)
     if not sqlite and any(c in source for c in "*?["):
         return source
-    column = quote_identifier_for("duckdb", name)
-    number = quote_identifier_for("duckdb", f"{name} row")  # no name that the column can have
-    row = con.execute(  # nosec B608
+    column = quoted(name)
+    number = quoted(f"{name} row")  # no name that the column can have
+    rows = con.execute(  # nosec B608
         f"SELECT {number} FROM (SELECT row_number() OVER () AS {number}, {column} FROM ({read})) "
         f"WHERE {unfit} LIMIT 1"
-    ).fetchall()[0][0]
-    return f"{source}, {'row' if sqlite else 'data row'} {row}"
+    ).fetchall()
+    return f"{source}, {'row' if sqlite else 'data row'} {rows[0][0]}" if rows else source
 
 
 # ── Appends ──────────────────────────────────────────────────────────────
@@ -954,6 +1252,166 @@ def _keeps(old: str, joined: str) -> bool:
     return int(after[2]) >= places and int(after[1]) - int(after[2]) >= whole
 
 
+def kept_as_they_are(
+    con: Any, path: str, columns: Mapping[str, str], new: Mapping[str, str]
+) -> List[str]:
+    """Those of ``columns``, ``{name: declared type}``, of which an append would write an earlier
+    value of the JSON output at ``path``, a SQL literal, otherwise: it reads them back by the
+    declared type, and writes them in the one that the column gets beside the ``new`` types. A
+    contract before FLUID 0.8 lands ``3.7`` where whole numbers are declared, and the next run wrote
+    ``4``, and ``8.0`` for ``8``."""
+    looked_at = {name: duck for name, duck in columns.items() if duck != "JSON"}
+    if not looked_at:
+        return []
+    asked = []
+    for name, duck in looked_at.items():
+        column = quoted(name)
+        value = f"TRY_CAST(({column} ->> '$') AS {duck})"
+        beside = _joined_type(con, duck, new.get(name, duck)) or duck
+        as_it_is = f"CAST({column} AS VARCHAR)"
+        other = f"CAST(to_json(CAST({value} AS {beside})) AS VARCHAR) <> {as_it_is}"
+        if is_number(duck):  # a number that is a text there gets its declared type, as ever
+            other += f" AND {as_it_is} NOT LIKE '\"%'"
+        asked.append(f"count_if(({column} ->> '$') IS NOT NULL AND ({value} IS NULL OR {other}))")
+    as_json = ", ".join(f"{quote_ansi_string_literal(name)}: 'JSON'" for name in looked_at)
+    read = f"read_json({path}, format = 'newline_delimited', columns = {{{as_json}}})"
+    try:
+        counts = con.execute(f"SELECT {', '.join(asked)} FROM {read}").fetchall()[0]  # nosec B608
+    except Exception:  # noqa: BLE001 - an empty or a broken file: its own read decides
+        return []
+    return [name for name, count in zip(looked_at, counts, strict=True) if count]
+
+
+def _joined_type(con: Any, was: str, now: str) -> str:
+    """The type of a column with values of both types, ``""`` where DuckDB cannot join them."""
+    both = f"SELECT CAST(NULL AS {was}) AS c UNION ALL SELECT CAST(NULL AS {now}) AS c"
+    try:
+        return str(con.execute(f"DESCRIBE {both}").fetchall()[0][1])  # nosec B608
+    except Exception:  # noqa: BLE001 - asked only whether it raises
+        return ""
+
+
+def structures(con: Any, select_sql: str, names: Sequence[str]) -> Dict[str, Any]:
+    """What DuckDB says of the values of the columns ``names``, as JSON has them: ``"NULL"`` for a
+    part in which ``select_sql`` has no value, such as the elements of empty lists."""
+    if not names:
+        return {}
+    listed = ", ".join(f"json_group_structure(to_json({quoted(name)}))" for name in names)
+    (found,) = con.execute(f"SELECT {listed} FROM ({select_sql})").fetchall()  # nosec B608
+    return {n: json.loads(said) if said else "NULL" for n, said in zip(names, found, strict=True)}
+
+
+def beside_json(
+    con: Any, old_sql: str, new_sql: str, declared: Sequence[str], newer: bool = True
+) -> Tuple[str, str]:
+    """``old_sql``, the rows of a Parquet file, and ``new_sql``, those that are added, with one type
+    for a column that one of them has as JSON, or for a part of it.
+
+    JSON holds every kind of value, so what the file has as JSON stays it, also where it has no
+    value yet, and each new value is written as JSON. New rows without a value get the type of the
+    file. A column of ``declared`` has a type of its own, and a file without a value of it takes
+    that one.
+
+    Without ``newer``, for a contract before FLUID 0.8, this is only for a column at which the plain
+    ``UNION ALL`` ends: each other one gets the type that it always got."""
+    old = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
+    new = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {new_sql}").fetchall()}
+    called = {name.lower(): name for name in new}
+    both = {
+        name: called[name.lower()]
+        for name, was in old.items()
+        if name.lower() in called and was != new[called[name.lower()]]
+        if "JSON" in was + new[called[name.lower()]] and not has_no_value(was)
+        if not has_no_value(new[called[name.lower()]])
+    }
+    if not newer:
+        joined = {name: _joined_type(con, old[name], new[there]) for name, there in both.items()}
+        ends = {name for name, said in joined.items() if not said}
+        ends.update(_ending_casts(con, old_sql, {n: joined[n] for n in both if n not in ends}))
+        rows = {there: joined[name] for name, there in both.items() if name not in ends}
+        ended = set(_ending_casts(con, new_sql, rows))
+        both = {name: there for name, there in both.items() if name in ends or there in ended}
+    held = structures(con, old_sql, list(both))
+    added = structures(con, new_sql, list(both.values()))
+    own = {name.lower() for name in declared}
+    of_file, of_rows = [], []
+    for name, there in both.items():
+        was, now, is_own = tree_of(old[name]), tree_of(new[there]), name.lower() in own
+        in_file, in_rows = _beside(was, now, held[name], added[there], is_own)
+        if in_file != was:
+            of_file.append(f"{converted(quoted(name), was, in_file)} AS {quoted(name)}")
+        if in_rows != now and (not is_own or added[there] == "NULL"):
+            of_rows.append(f"{converted(quoted(there), now, in_rows)} AS {quoted(there)}")
+    if of_file:
+        old_sql = f"SELECT * REPLACE ({', '.join(of_file)}) FROM ({old_sql})"  # nosec B608
+    if of_rows:
+        new_sql = f"SELECT * REPLACE ({', '.join(of_rows)}) FROM ({new_sql})"  # nosec B608
+    return old_sql, new_sql
+
+
+def _ending_casts(con: Any, select_sql: str, types: Mapping[str, str]) -> List[str]:
+    """The columns of ``types`` at which a cast of ``select_sql`` to their type ends."""
+
+    def ends(names: Sequence[str]) -> bool:
+        listed = ", ".join(f"max(hash(CAST({quoted(n)} AS {types[n]})))" for n in names)
+        try:
+            con.execute(f"SELECT {listed} FROM ({select_sql})").fetchall()  # nosec B608
+        except Exception:  # noqa: BLE001 - its text can hold a value
+            return True
+        return False
+
+    return [name for name in types if ends([name])] if types and ends(list(types)) else []
+
+
+def _beside(was: Tree, now: Tree, held: Any, added: Any, own: bool) -> Tuple[Tree, Tree]:
+    """The types that a column gets in the file, which has it as ``was``, and in the new rows, which
+    have it as ``now``. ``held`` and ``added`` are what :func:`structures` says of both, and an
+    ``own`` column is read as declared."""
+    if held == "NULL" and (own or was != "JSON"):
+        return now, now
+    if "NULL" in (held, added) or was == "JSON":
+        return was, was
+    if was[0] == "MAP" and was[2] == "JSON" and now[0] == "STRUCT":  # an object without a field
+        return was, was
+    if isinstance(was, str) or isinstance(now, str) or was[0] != now[0]:
+        return was, now
+    parts, there = dict(parts_of(was)), dict(parts_of(now))
+    for name in parts.keys() & there.keys():
+        sides = _inside(was, name, held), _inside(now, name, added)
+        parts[name], there[name] = _beside(parts[name], there[name], *sides, own)
+    if was[0] == "STRUCT":
+        return ("STRUCT", parts), ("STRUCT", there)
+    return (was[0], *parts.values()), (was[0], *there.values())
+
+
+def types_of_values(con: Any, select_sql: str) -> Dict[str, str]:
+    """``{column, lower-cased: type}`` of ``select_sql``, the rows of a Parquet file. A column that
+    has no value yet is not there, and a part of one is ``"NULL"``: they take any type
+    (:func:`beside_json`)."""
+    types = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {select_sql}").fetchall()}
+    found = structures(con, select_sql, [name for name, said in types.items() if "JSON" in said])
+    kept = {name: _with_no_value(tree_of(said), found.get(name)) for name, said in types.items()}
+    return {name.lower(): text_of(tree) for name, tree in kept.items() if tree != NO_VALUE}
+
+
+def _with_no_value(tree: Tree, found: Any) -> Tree:
+    """``tree`` with :data:`NO_VALUE` for each part in which there is none, as ``found``, what
+    :func:`structures` says of the column, has it."""
+    if found == "NULL":
+        return NO_VALUE
+    if isinstance(tree, str) or tree[0] not in ("[]", "STRUCT"):
+        return tree
+    parts = {n: _with_no_value(part, _inside(tree, n, found)) for n, part in parts_of(tree)}
+    return ("STRUCT", parts) if tree[0] == "STRUCT" else ("[]", *parts.values())
+
+
+def _inside(tree: Tree, name: str, found: Any) -> Any:
+    """What ``found`` says of the part ``name`` of ``tree``."""
+    if tree[0] == "[]":
+        return found[0] if isinstance(found, list) else None
+    return found.get(bare(name)) if tree[0] == "STRUCT" and isinstance(found, dict) else None
+
+
 def stops_at_a_changed_value(ctx: Any) -> bool:
     """Whether an append stops where it would change a value: from FLUID 0.8 on, and before it in a
     run that the schema gate would have refused, of which a column is read as declared instead. Any
@@ -965,13 +1423,18 @@ def stops_at_a_changed_value(ctx: Any) -> bool:
 
 
 def refuse_changing_append(
-    con: Any, old_sql: str, new_sql: str, columns: Sequence[str], stops: bool = True
+    con: Any,
+    old_sql: str,
+    new_sql: str,
+    columns: Sequence[str],
+    stops: bool = True,
+    newer: bool = True,
 ) -> None:
     """Refuse an append of ``new_sql`` to the rows of ``old_sql``, a Parquet file, that would give
-    one of ``columns``, as an earlier run wrote it, another type, or change a value of any other
-    column, in these rows or in the new ones: one fraction makes a ``DOUBLE`` of whole numbers,
-    which holds not every one above 2**53. Without ``stops``, for a contract before FLUID 0.8, a
-    changed value is only told: such a run ended with success."""
+    one of ``columns``, as an earlier run wrote it, another type, or change a value of any column,
+    in these rows or in the new ones: one fraction makes a ``DOUBLE`` of whole numbers, which holds
+    not every one above 2**53. Without ``stops``, for a contract before FLUID 0.8, a changed value
+    is only told, and without ``newer`` a new one of ``columns``: such a run ended with success."""
     old = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
     new = {str(r[0]).lower(): str(r[1]) for r in con.execute(f"DESCRIBE {new_sql}").fetchall()}
     declared = {name.lower(): name for name in columns}
@@ -981,7 +1444,7 @@ def refuse_changing_append(
         now = new.get(name.lower(), was)
         if was == now or has_no_value(was):
             continue
-        column = quote_identifier_for("duckdb", name)
+        column = quoted(name)
         try:
             joined = str(
                 con.execute(  # nosec B608
@@ -991,34 +1454,42 @@ def refuse_changing_append(
             )
         except Exception:  # noqa: BLE001 - two types DuckDB cannot join
             joined = ""
+        stored = _in_parquet(joined)
         if name.lower() not in declared:
-            stored = _in_parquet(joined)
             if stored and not _keeps(was, stored):
                 others.append((name, was, joined))
-            if stored and _in_parquet(now) != stored and not _keeps(now, stored):
-                added.append((name, now, joined))
         elif not _keeps(was, joined):
             raise DeclaredAppendError(
                 f"column '{declared[name.lower()]}' is read as {now}, as declared, but the file "
                 f"holds it as {was} from an earlier run: appending would change the earlier rows. "
-                "Nothing was written and the position did not move. Move the file aside and load "
-                f"it again, or declare the column as {was}."
+                f"Nothing was written and the position did not move. {_ANEW}, or declare the "
+                f"column as {was}."
             )
-    advice = (
-        "Declare the column as decimal(38,9) or as string, move the file aside and load it again."
+        if stored and _in_parquet(now) != stored and not _keeps(now, stored):
+            added.append((name, now, joined))
+    other_type = (
+        f"Declare the column as decimal(38,9), or as string where it is no cursor. {_ANEW}."
     )
     changed = [
-        f"column '{name}' of the file is {was}, and with the new rows it is {_in_parquet(joined)}, "
-        f"which changes {count} of its earlier values."
+        (
+            f"column '{name}' of the file is {was}, and with the new rows it is "
+            f"{_in_parquet(joined)}, which changes {count} of its earlier values.",
+            other_type,
+            stops,
+        )
         for name, was, joined, count in _changed_values(con, old_sql, others)
     ]
     changed += [
-        f"column '{name}' of the new rows is {now}, and in the file it is {_in_parquet(joined)}, "
-        f"which changes {count} of its new values."
+        (
+            f"column '{name}' of the new rows is {now}, and in the file it is "
+            f"{_in_parquet(joined)}, which changes {count} of its new values.",
+            f"{_ANEW}." if name.lower() in declared else other_type,
+            stops and (newer or name.lower() not in declared),
+        )
         for name, now, joined, count in _changed_values(con, new_sql, added, new=True)
     ]
-    for what in changed:
-        if stops:
+    for what, advice, refused in changed:
+        if refused:
             raise DeclaredAppendError(
                 f"{what} Nothing was written and the position did not move. {advice}"
             )
@@ -1064,14 +1535,21 @@ def _pairs(was: Tree, stored: Tree) -> List[Tuple[Tree, Tree]]:
     return [(part, there[name]) for name, part in parts_of(was) if name in there]
 
 
-def _with_text(was: Tree, stored: Tree) -> Tree:
-    """``was``, with text for a date or a time that is ``JSON`` in ``stored``."""
+def _with_text(was: Tree, stored: Tree, new: bool) -> Tree:
+    """``was``, with text for what ``stored`` writes otherwise: ``true`` that is 1 there, and a date
+    or a time that gets quotes, which is no change for a ``new`` one."""
     if isinstance(was, str):
-        return "VARCHAR" if _gets_quotes(was, stored) else was
-    if isinstance(stored, str) or was[0] != stored[0]:
+        a_number = was == "BOOLEAN" and stored not in ("BOOLEAN", "JSON", "VARCHAR")
+        as_json = not new and _gets_quotes(was, stored)
+        return "VARCHAR" if as_json or a_number else was
+    if isinstance(stored, str):
+        return was
+    if was[0] == "STRUCT" and stored[0] == "MAP":
+        return ("STRUCT", {n: _with_text(part, stored[2], new) for n, part in parts_of(was)})
+    if was[0] != stored[0]:
         return was
     there = dict(parts_of(stored))
-    kept = {name: _with_text(part, there.get(name, part)) for name, part in parts_of(was)}
+    kept = {n: _with_text(part, there.get(n, part), new) for n, part in parts_of(was)}
     return ("STRUCT", kept) if was[0] == "STRUCT" else (was[0], *kept.values())
 
 
@@ -1088,14 +1566,22 @@ def _same_value(column: str, was: str, joined: str, new: bool) -> str:
         as_json = f"CASE WHEN {column} IS NOT NULL THEN CAST(to_json({column}) AS VARCHAR) END"
         return f"CAST({then} AS VARCHAR) IS NOT DISTINCT FROM {as_json}"
     tree, other = tree_of(was), tree_of(stored)
+    compared = text_of(_with_text(tree, other, new), "VARCHAR")
     if _is_a_map_now(tree, other):
         if not new and _gets_quotes(tree, other):
             return f"{column} IS NULL"
-        own = text_of(tree, "VARCHAR")  # from a map there is no cast to an object
-        back = f"from_json(to_json({then}), {quote_ansi_string_literal(json.dumps(own))})"
-        return f"{back} IS NOT DISTINCT FROM TRY_CAST({column} AS {own})"
-    compared = text_of(tree if new else _with_text(tree, other), "VARCHAR")
+        # From a map there is no cast to an object.
+        back = f"from_json(to_json({then}), {quote_ansi_string_literal(json.dumps(compared))})"
+        return f"{back} IS NOT DISTINCT FROM TRY_CAST({column} AS {compared})"
     return f"TRY_CAST({then} AS {compared}) IS NOT DISTINCT FROM TRY_CAST({column} AS {compared})"
+
+
+def holds_every_value(con: Any, select_sql: str, name: str, said: str, stored: str) -> bool:
+    """Whether each value of the column ``name`` of ``select_sql``, of the type ``said``, is the
+    same as ``stored``."""
+    column = quoted(name)
+    alone = f"SELECT {column} FROM ({select_sql})"  # nosec B608
+    return said == stored or not _changed_values(con, alone, [(name, said, stored)], new=True)
 
 
 def _changed_values(
@@ -1107,7 +1593,7 @@ def _changed_values(
     if not columns:
         return []
     asked = ", ".join(
-        f"count_if(NOT ({_same_value(quote_identifier_for('duckdb', name), was, joined, new)}))"
+        f"count_if(NOT ({_same_value(quoted(name), was, joined, new)}))"
         for name, was, joined in columns
     )
     (counts,) = con.execute(f"SELECT {asked} FROM ({select_sql})").fetchall()  # nosec B608

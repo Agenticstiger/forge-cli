@@ -1408,7 +1408,9 @@ jobs:
           # (tests/_infrastructure/live_needs.py).
           FLUID_TEST_DUCKDB_EXTENSIONS_REQUIRED: "1"
         run: |
-          python -m pytest -q \
+          # On every core, as the test parts run these files: one after the other they take longer
+          # than the job may.
+          python -m pytest -q -n auto --dist loadscope \
             tests/providers/test_duckdb_compat.py \
             tests/providers/test_duckdb_types.py \
             tests/providers/test_duckdb_sandbox.py \
@@ -1431,6 +1433,20 @@ jobs:
             tests/build_runners/test_duckdb_cursor_canonical.py \
             tests/build_runners/test_duckdb_declared_types.py \
             tests/build_runners/test_duckdb_append_keeps_values.py \
+            tests/build_runners/test_duckdb_late_values.py \
+            tests/build_runners/test_duckdb_late_values_random.py \
+            tests/build_runners/test_duckdb_late_values_odd_sources.py \
+            tests/build_runners/test_duckdb_whole_numbers.py \
+            tests/build_runners/test_duckdb_keys_in_another_case.py \
+            tests/build_runners/test_duckdb_csv_files_without_a_byte.py \
+            tests/build_runners/test_duckdb_csv_lines_before_the_header.py \
+            tests/build_runners/test_duckdb_json_records_with_many_keys.py \
+            tests/build_runners/test_duckdb_late_numbers.py \
+            tests/build_runners/test_duckdb_columns_of_later_files.py \
+            tests/build_runners/test_duckdb_csv_late_quotes.py \
+            tests/build_runners/test_duckdb_declared_in_every_stream.py \
+            tests/build_runners/test_duckdb_words_of_sql_as_names.py \
+            tests/build_runners/test_duckdb_json_output_without_rows.py \
             tests/build_runners/test_position_belongs_to_its_place.py \
             tests/build_runners/test_rows_without_a_position.py \
             tests/build_runners/test_schema_evolution_type_family.py \

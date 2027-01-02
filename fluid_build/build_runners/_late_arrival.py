@@ -367,23 +367,21 @@ def split_late_events_in_duckdb(
 
     validate_ident(source_relation)
     validate_ident(side_output_relation)
-    validate_ident(event_time_column)
+    event_time = f'"{validate_ident(event_time_column)}"'  # at and end are words of SQL too
 
     if allowed_lateness_seconds <= 0:
         return {"on_time": 0, "late": 0}
 
     # ── compute watermark ────────────────────────────────────────────
-    watermark_row = first_row(
-        con.execute(f"SELECT max({event_time_column}) FROM {source_relation}")
-    )
+    watermark_row = first_row(con.execute(f"SELECT max({event_time}) FROM {source_relation}"))
     watermark = watermark_row[0] if watermark_row else None
     if watermark is None:
         # Empty source — no enforcement possible.
         return {"on_time": 0, "late": 0}
 
     threshold_expr = (
-        f"({event_time_column} < "
-        f"(SELECT max({event_time_column}) FROM {source_relation}) "
+        f"({event_time} < "
+        f"(SELECT max({event_time}) FROM {source_relation}) "
         f"- INTERVAL '{int(allowed_lateness_seconds)}' SECOND)"
     )
 

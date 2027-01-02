@@ -31,7 +31,8 @@ import os
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from types import SimpleNamespace
+from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence, Tuple
 
 COMMAND = "mask"
 EXTENSIONS = ("parquet", "csv", "jsonl")
@@ -128,18 +129,42 @@ def _rel(prefix: str, expose_id: str) -> str:
     return quote_identifier_for("duckdb", f"{prefix}_{expose_id}")
 
 
-def _reader(con: Any, path: Path) -> str:
+def _reader(con: Any, path: Path, secret: Collection[str]) -> Tuple[str, List[str]]:
+    """The read of ``path``, and the columns that it leaves out: a column of ``secret`` in another
+    spelling."""
+    from fluid_build.build_runners.duckdb._declared_types import is_one_column
+    from fluid_build.build_runners.duckdb._spellings import (
+        other_spellings,
+        told_by,
+        without,
+        without_keys,
+    )
     from fluid_build.providers._duckdb_compat import json_read
 
     literal = _literal(path)
-    if path.suffix == ".parquet":
-        return f"SELECT * FROM read_parquet({literal})"
-    if path.suffix == ".csv":
-        return f"SELECT * FROM read_csv({literal}, header = true, auto_detect = true)"
-    return json_read(
-        con,
-        f"SELECT * FROM read_json({literal}, format = 'newline_delimited', auto_detect = true)",
-    )
+    kind = {".parquet": "parquet", ".csv": "csv"}.get(path.suffix, "json")
+    if kind == "parquet":
+        plain = read = f"SELECT * FROM read_parquet({literal})"
+    elif kind == "csv":
+        plain = read = f"SELECT * FROM read_csv({literal}, header = true, auto_detect = true)"
+    else:
+        plain = f"SELECT * FROM read_json({literal}, format = 'newline_delimited')"
+        read = json_read(con, f"{plain[:-1]}, auto_detect = true)")
+    types = {str(row[0]): str(row[1]) for row in con.execute(f"DESCRIBE {read}").fetchall()}
+    others = other_spellings(list(types), secret, told_by(con, kind, plain))
+    whole = kind == "json" and "json" not in secret  # else the rule for the column covers it
+    if whole and is_one_column(con, SimpleNamespace(run_id="", extras={}), plain):
+        # A folder can have the name of a masked column, and the record a key of that name as well.
+        kept = without_keys(con, read, types["json"], secret)
+        if kept != read:
+            raise _refusal(
+                "mask_rule_refused",
+                f"{path.name}: each record is read as one column json, as a map of its keys, and "
+                "holds a key that the contract masks or restricts",
+                next="write a record with at most 200 keys, and put those that are data into an "
+                "object of it",
+            )
+    return without(read, others), others
 
 
 def _needed(plan: Any, chosen: Sequence[str]) -> List[str]:
@@ -203,11 +228,13 @@ def _idle(chosen: Sequence[str], with_rules: Sequence[str], plan: Any) -> List[s
 def _mask(
     contract: Mapping[str, Any], in_dir: Path, out_dir: Path, wanted: Optional[Sequence[str]]
 ) -> Dict[str, Any]:
+    from fluid_build._contract_loader import CLIError
     from fluid_build.build_runners._masking import (
         LandingMasker,
         MaskingPolicyError,
         masking_rules,
         require_distortion_planned,
+        secret_columns,
     )
     from fluid_build.data_rules import _compile
     from fluid_build.distortion._apply import DistortionPlan, measure_rule, safe_message
@@ -280,9 +307,14 @@ def _mask(
                 masker.install(con)
         except MaskingPolicyError as exc:  # includes a missing numpy
             raise _refusal("mask_rule_refused", str(exc)) from None
+        left_out: Dict[str, List[str]] = {}  # other spellings of a masked column
         for expose_id, path in files.items():
             try:
-                con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {_reader(con, path)}")
+                secret = secret_columns(exposes.get(expose_id))
+                read, left_out[expose_id] = _reader(con, path, secret)
+                con.execute(f"CREATE TEMP VIEW {_rel('in', expose_id)} AS {read}")
+            except CLIError:
+                raise
             except Exception as exc:  # noqa: BLE001 - the engine's own text can hold a value
                 raise _refusal(
                     "mask_failed",
@@ -394,6 +426,9 @@ def _mask(
                 f"writing the masked records failed ({safe_message(exc)}); nothing was written",
             ) from None
         document = _document(needed, records, counts, held, failing, unmeasured, len(runnable))
+        for expose_id in needed:
+            if left_out[expose_id]:
+                document["exposes"][expose_id]["leftOut"] = left_out[expose_id]
         mask_temp = out_dir / f".masking.json.{uuid.uuid4().hex}.tmp"
         temps.append(mask_temp)
         from fluid_build.util.own_files import write_text
@@ -452,9 +487,14 @@ def _document(
 
 
 def _report(say: Any, record: Mapping[str, Any], out_dir: Path) -> None:
+    from fluid_build.build_runners.duckdb._spellings import LEFT_OUT
+    from fluid_build.util.excerpt import excerpt
+
     say(f"mask: wrote {len(record['exposes'])} expose(s) to {out_dir}")
     for expose_id, entry in record["exposes"].items():
         say(f"  {expose_id}: {entry['rows']} row(s), {len(entry['columns'])} column(s) treated")
+        for name in entry.get("leftOut", ()):
+            say(f"  {expose_id}: column '{excerpt(name, 80)}' {LEFT_OUT}")
     rules = record["rules"]
     say(
         f"  rules: {len(rules['held'])} held on input and result, "

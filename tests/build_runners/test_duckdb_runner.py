@@ -367,7 +367,7 @@ def test_a_postgres_enum_column_reads_as_text_as_postgres_scan_read_it():
     from fluid_build.build_runners.duckdb.runner import (
         _postgres_alias_for_build,
         _postgres_enums_as_varchar,
-        _select_for_stream,
+        _read_of_stream,
     )
 
     con = duckdb.connect()
@@ -384,7 +384,7 @@ def test_a_postgres_enum_column_reads_as_text_as_postgres_scan_read_it():
         build_id="b1",
         source=types.SimpleNamespace(kind="postgres", connection=types.SimpleNamespace(raw={})),
     )
-    select_sql = _select_for_stream(con, ctx, "app.src")
+    select_sql = _read_of_stream(con, ctx, "app.src")
     assert [(row[0], row[1]) for row in con.execute(f"DESCRIBE {select_sql}").fetchall()] == [
         ("id", "INTEGER"),
         ("mood", "VARCHAR"),

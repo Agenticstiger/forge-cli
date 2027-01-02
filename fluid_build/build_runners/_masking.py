@@ -110,7 +110,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from fluid_build.providers._sql_safety import validate_ident
 
@@ -1278,6 +1278,21 @@ def _distortion_plan(contract: Mapping[str, Any], landed: str, environ: Mapping[
         raise MaskingSecretMissing(str(exc)) from None
     except DistortionError as exc:
         raise MaskingPolicyError(str(exc)) from None
+
+
+def secret_columns(expose: Optional[Mapping[str, Any]]) -> FrozenSet[str]:
+    """The lower-cased names of the columns that the contract masks or restricts."""
+    try:
+        names = [rule.column for rule in masking_rules(expose, allow_unsupported=True)]
+    except MaskingPolicyError:
+        names = []  # the build refuses the rule on its own
+    policy = (expose or {}).get("policy")
+    authz = policy.get("authz") if isinstance(policy, Mapping) else None
+    restrictions = authz.get("columnRestrictions") if isinstance(authz, Mapping) else None
+    for restriction in restrictions if isinstance(restrictions, list) else []:
+        columns = restriction.get("columns") if isinstance(restriction, Mapping) else None
+        names += [str(name) for name in (columns if isinstance(columns, list) else [])]
+    return frozenset(name.lower() for name in names)
 
 
 def masked_column_types(expose: Optional[Mapping[str, Any]]) -> Dict[str, str]:

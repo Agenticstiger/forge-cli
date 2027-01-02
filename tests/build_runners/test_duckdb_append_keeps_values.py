@@ -8,6 +8,7 @@ FLUID 0.8 on it stops, and before that it says so."""
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -92,7 +93,8 @@ def test_an_append_that_would_change_an_earlier_value_stops(
     assert load(document, work) == 1
     assert landed() == before
     said = " ".join((capsys.readouterr().out + records(work)).split())
-    assert "column 'v' of the file is " in said and "changes 1 of its earlier values" in said
+    if "a whole number that does not fit a BIGINT" not in said:  # of 20 digits, in DuckDB 2.0
+        assert "column 'v' of the file is " in said and "changes 1 of its earlier values" in said
     month(3, fmt, first)  # the position did not move, and the next right file lands
     assert load(document, work) == 0
     assert [row[0] for row in landed()[1]] == ["1", "3"]
@@ -262,15 +264,83 @@ def test_a_column_of_json_takes_every_kind_of_value(
 
 
 @pytest.mark.parametrize("version", VERSIONS)
-def test_a_text_that_would_be_a_number_in_a_column_of_json(
-    work: Path, caplog: Any, version: str
+@pytest.mark.parametrize("later", ['"7"', '"abc"', "7.5", '["a"]'])
+def test_a_column_of_json_takes_a_later_value_of_any_kind(
+    work: Path, caplog: Any, later: str, version: str
 ) -> None:
-    """DuckDB reads a file with texts alone as text, and then ``"7"`` is 7 as ``JSON``."""
+    """DuckDB reads a file with texts alone as text, and then ``"7"`` was 7 as ``JSON``, and a word
+    ended the load. An earlier contract still lands 7, and is told so."""
     first = '{"id": 1, "v": 5}\n{"id": 2, "v": "x"}'
-    code = _appended(work, version, first, '{"id": 3, "v": "7"}')
-    assert code == (1 if version == PREVIEW else 0)
-    assert len(landed()[1]) == (2 if version == PREVIEW else 3)
-    assert len(_told(caplog)) == (0 if version == PREVIEW else 1)
+    assert _appended(work, version, first, f'{{"id": 3, "v": {later}}}') == 0
+    lands = "7" if (later, version) == ('"7"', BEFORE) else later
+    assert [row[1] for row in landed()[1]] == ["5", '"x"', lands]
+    assert len(_told(caplog)) == (lands != later)
+
+
+#: The values of a column in each run, where DuckDB 1.5 has the first ones as JSON, or any version.
+KINDS = {
+    "a number, then an object": ("null", "5", '{"a": 1}'),
+    "an object, then a number": ("null", '{"a": 1}', "5"),
+    "a date, then a number": ("null", '"2026-01-05"', "5"),
+    "true, then a number": ("null", "true", "5"),
+    "a large number, then a fraction": ("null", LARGE, "2.5"),
+    "a list of numbers, then one of objects": ("[]", "[5]", '[{"a": 1}]'),
+    "a field of an object": ('{"b": null}', '{"b": 5}', '{"b": {"c": 1}}'),
+}
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("declared", [None, "json"])
+@pytest.mark.parametrize("kinds", KINDS)
+def test_a_column_that_begins_without_a_value_takes_every_kind(
+    work: Path, caplog: Any, kinds: str, declared: Optional[str], version: str
+) -> None:
+    """DuckDB 1.5 writes it as JSON, which holds the values of each later run as they are. The
+    type of the second run is none that the third one has to fit, also where the contract declares
+    the column then."""
+    values = KINDS[kinds]
+    if duckdb.__version__ >= "2" and values[0] != "[]":
+        pytest.skip("it has no JSON for a column of nulls")
+    if declared and values[0] != "null":
+        pytest.skip("a list or an object is another declared type")
+    for number, value in enumerate(values, 1):
+        month(number, "json", value)
+        document = product(version, "json", declared if number == 3 else None)
+        assert load(document, work) == 0, records(work)
+    held = [json.loads(row[1]) for row in _as_json()]
+    assert held == [json.loads(value) for value in values] and _told(caplog) == []
+
+
+def _as_json() -> List[Any]:
+    asked = "SELECT id, to_json(v) FROM 'out/loans.parquet' ORDER BY id"
+    return [(number, said or "null") for number, said in duckdb.sql(asked).fetchall()]
+
+
+@pytest.mark.skipif(duckdb.__version__ >= "2", reason="it has no JSON for a column of nulls")
+@pytest.mark.parametrize("value", ["5", '"2026-01-05"', '[{"z": 1}]'])
+def test_before_08_a_run_of_nulls_alone_makes_json_of_a_column_as_it_did(
+    work: Path, value: str
+) -> None:
+    for number, later in enumerate((value, "null", '{"a": 1}'), 1):
+        month(number, "json", later)
+        assert load(product(BEFORE, "json"), work) == 0
+    assert landed()[0]["v"] == "JSON"
+    assert [json.loads(row[1]) for row in _as_json()] == [json.loads(value), None, {"a": 1}]
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_a_decimal_beside_json_in_an_object_keeps_its_digits(work: Path, version: str) -> None:
+    """The word ended the load. Over JSON the whole object went through a double in DuckDB 1.5."""
+    digits = "12345678901234567.123456789"
+    for number, text in ((1, "'5'::JSON"), (2, "'x'")):
+        value = f"{{'a': {text}, 'd': {digits}::DECIMAL(38, 9), 'l': [{text}]}}"
+        duckdb.sql(f"SELECT {number}::BIGINT AS id, {value} AS v").write_parquet("in.parquet")
+        assert load(product(version, "parquet"), work) == 0, records(work)
+    rows = duckdb.sql("SELECT v.a, v.d, v.l FROM 'out/loans.parquet' ORDER BY id").fetchall()
+    assert [(a, str(d), each) for a, d, each in rows] == [
+        ("5", digits, ["5"]),
+        ('"x"', digits, ['"x"']),
+    ]
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -286,13 +356,29 @@ def test_a_time_that_would_get_quotes_beside_a_new_field(
     assert version == BEFORE or len(landed()[1]) == 1
 
 
+@pytest.mark.skipif(duckdb.__version__ >= "2", reason="it has no JSON for a column of nulls")
 @pytest.mark.parametrize("version", VERSIONS)
-def test_an_append_of_numbers_with_20_digits_lands_like_the_first_load(
-    work: Path, caplog: Any, version: str
+@pytest.mark.parametrize("value", ["%s", '{"a": %s}'])
+def test_a_column_without_a_value_keeps_the_digits_of_a_later_number(
+    work: Path, value: str, version: str
 ) -> None:
-    """Parquet has no type for them, and DuckDB writes a double in every load."""
+    """DuckDB 1.5 writes it as JSON, which holds each digit. With numbers of both signs the new rows
+    have a type that a Parquet file does not, and DuckDB would write a DOUBLE."""
+    first = '{"id": 1, "v": %s}' % (value % "null")
+    later = "\n".join(
+        '{"id": %d, "v": %s}' % (number, value % text) for number, text in ((2, LARGE), (3, "-1"))
+    )
+    assert _appended(work, version, first, later) == 0
+    assert LARGE in str(landed()[1][1][1])
+
+
+def test_an_append_of_numbers_with_20_digits_lands_like_the_first_load(
+    work: Path, caplog: Any
+) -> None:
+    """Parquet has no type for them, and DuckDB writes a double in every load. From FLUID 0.8 on
+    the first one stops (test_duckdb_whole_numbers.py)."""
     number = '{"id": %d, "v": 12345678901234567890}'
-    assert _appended(work, version, number % 1, number % 2) == 0
+    assert _appended(work, BEFORE, number % 1, number % 2) == 0
     assert _told(caplog) == []
     assert len({row[1] for row in landed()[1]}) == 1
 
@@ -335,9 +421,76 @@ def test_a_wider_type_that_holds_the_earlier_values_lands_as_before(
     assert [row[1] for row in rows] == [want or "2026-02-01 10:00:00" for want in lands]
 
 
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("declared", ["decimal(38,0)", "decimal(38,9)", "bigint"])
+def test_a_declared_value_that_the_file_would_change(
+    work: Path, caplog: pytest.LogCaptureFixture, declared: str, version: str
+) -> None:
+    """The file is one of an earlier run. Before FLUID 0.8 such a run ended with success."""
+    Path("out").mkdir()
+    duckdb.connect().execute("COPY (SELECT 1::BIGINT AS id, 5::DOUBLE AS v) TO 'out/loans.parquet'")
+    put("in/a.ndjson", f'{{"id": 2, "v": {LARGE}}}\n')
+    columns = {"id": "bigint", "v": declared}
+    document = contract(
+        version, columns=columns, streams=["./in/a.ndjson"], mode="incremental_append"
+    )
+    code = load(document, work)
+    said = [m for m in caplog.messages if "duckdb.append.changes_values" in m]
+    if version == PREVIEW:
+        assert code == 1 and len(landed()[1]) == 1
+        assert "which changes 1 of its new values" in records(work)
+        assert "Move the file aside, and with it the position of this stream" in records(work)
+        Path("out/loans.parquet").unlink()
+        assert load(document, work) == 0 and str(landed()[1][0][1]).startswith(LARGE)
+    else:
+        assert code == 0 and len(landed()[1]) == 2 and len(said) == 1
+
+
 def test_a_huge_whole_number_counts_as_the_double_it_is_stored_as() -> None:
     con = duckdb.connect()
     new = "SELECT 2 AS id, 1::HUGEINT AS v"
     refuse_changing_append(con, "SELECT 1 AS id, 7::BIGINT AS v", new, [])
     with pytest.raises(DeclaredAppendError, match="is BIGINT, and with the new rows it is DOUBLE"):
         refuse_changing_append(con, f"SELECT 1 AS id, {LARGE}::BIGINT AS V", new, [])
+
+
+MANY_KEYS = 400
+
+
+def _keys(number: int, *values: Any) -> Dict[str, Any]:
+    """An object with more keys than DuckDB makes fields of: a ``MAP`` of the type of its values."""
+    return {f"k{number}_{n}": values[n % len(values)] for n in range(MANY_KEYS)}
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize(
+    "shape",
+    [lambda m: m, lambda m: [m], lambda m: {"m": m, "n": 1}],
+    ids=["a map", "a map in a list", "a map in an object"],
+)
+@pytest.mark.parametrize(
+    "later", [("x",), (5,), ({"b": "y"},)], ids=["texts", "numbers", "objects"]
+)
+def test_a_map_of_json_takes_later_values_of_one_kind(
+    work: Path, later: Any, shape: Any, version: str
+) -> None:
+    """A word in a map of texts was read as JSON, which ended the load."""
+    runs = [[shape(_keys(n, 1, "t", {"a": n})) for n in range(20)]]
+    runs.append([shape(_keys(n, *later)) for n in range(20, 40)])
+    values = [value for run in runs for value in run]
+    for number, run in enumerate(runs):
+        lines = (json.dumps({"id": 20 * number + n, "v": value}) for n, value in enumerate(run))
+        put("in.json", "\n".join(lines) + "\n")
+        assert load(product(version, "json"), work) == 0, records(work)
+    assert [json.loads(row[1]) for row in _as_json()] == values
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("later", ['{"a": "x"}', '{"a": {"b": "y"}, "c d": null}', "null"])
+def test_an_empty_object_takes_later_ones_with_fields(work: Path, later: str, version: str) -> None:
+    """DuckDB has no field for it, and writes a map of JSON."""
+    for number, value in enumerate(("{}", later, '{"z": 1}'), 1):
+        month(number, "json", value)
+        assert load(product(version, "json"), work) == 0, records(work)
+    held = [json.loads(row[1]) for row in _as_json()]
+    assert held == [{}, json.loads(later), {"z": 1}]

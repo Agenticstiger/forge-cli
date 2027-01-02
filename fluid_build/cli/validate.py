@@ -2136,6 +2136,7 @@ def _run_contract_rules(
         _data_profile_check(validation_result, contract)
         _quality_run_check(validation_result, contract)
         _unchecked_gate_notes(validation_result, contract)
+        _reader_option_warnings(validation_result, contract)
         _consumer_check(validation_result, contract)
 
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
@@ -2673,6 +2674,46 @@ def _unchecked_gate_notes(validation_result: ValidationResult, contract: Mapping
                 "not check this gate.",
                 event="contract_quality_gate_unchecked",
                 pointer=json_pointer(["builds", index, "properties", "quality", "gates"]),
+            )
+
+
+def _reader_option_warnings(
+    validation_result: ValidationResult, contract: Mapping[str, Any]
+) -> None:
+    """One warning per acquisition build that names ``source.reader.options`` no read gets, as the
+    run says it. A source module of the project (``dlt.source_module``) reads the contract itself.
+    """
+    from fluid_build._schema_versions import from_08_on
+    from fluid_build._validation_issues import json_pointer
+    from fluid_build.api.source import SourceSpec
+    from fluid_build.build_runners._source_format import OPTIONS_WAY_OUT, options_not_read
+
+    builds = contract.get("builds")
+    for index, build in enumerate(builds if isinstance(builds, list) else []):
+        if not isinstance(build, Mapping) or build.get("pattern") != "acquisition":
+            continue
+        engine = str(build.get("engine") or "").strip().lower()
+        properties = build.get("properties")
+        if engine not in ("duckdb", "dlt") or not isinstance(properties, Mapping):
+            continue
+        dlt = properties.get("dlt")
+        if engine == "dlt" and isinstance(dlt, Mapping) and dlt.get("source_module"):
+            continue
+        try:
+            source = SourceSpec.from_dict(dict(properties["source"]))
+            newer = from_08_on(contract.get("fluidVersion"))
+            names, why = options_not_read(source, engine, newer)
+        except Exception:  # noqa: BLE001 - the schema check says what is wrong with the source
+            continue
+        if names:
+            validation_result.add_warning(
+                f"builds[{index}] ({build.get('id')}): source.reader.options {', '.join(names)}: "
+                f"not read. {why}",
+                event="contract_reader_option_not_read",
+                pointer=json_pointer(
+                    ["builds", index, "properties", "source", "reader", "options"]
+                ),
+                fix=OPTIONS_WAY_OUT,
             )
 
 

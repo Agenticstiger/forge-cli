@@ -59,7 +59,8 @@ the first three. For an isolated global install, [pipx](https://pipx.pypa.io/) w
 recursive schemas, generated operator resources, plan/apply/drift integration,
 and checkpoint/catalog verification. The [runnable example](https://github.com/Agenticstiger/forge-cli/tree/main/examples/flink-iceberg)
 includes an opt-in Kafka-to-Iceberg recovery and nested-value fidelity test.
-It needs FLUID 0.7.7, where it is an experimental part; existing external Flink behavior is unchanged.
+It needs FLUID 0.7.7, where it is an experimental part, or the preview of 0.8.0, where an extension of
+Forge holds it. Existing external Flink behavior is unchanged.
 
 Since 0.28.0 the base install is the core pipeline only. AI authoring (`fluid forge` with an API-key
 provider, `forge data-model`, `ai setup`) needs `[litellm]` (alias `[ai]`); `fluid mcp serve` and
@@ -70,7 +71,7 @@ provider, `forge data-model`, `ai setup`) needs `[litellm]` (alias `[ai]`); `flu
 ## What makes it different
 
 Four properties, each with the command that demonstrates it. Everything below was run with
-`data-product-forge` 0.59.0, offline, with no cloud credentials configured.
+`data-product-forge` 0.60.0, offline, with no cloud credentials configured.
 
 ### 1. The platform lives in one block, and only that block
 
@@ -79,7 +80,7 @@ carries the same data product bound to AWS, Google Cloud and Snowflake. Strip th
 out of all three files and what remains is byte-identical:
 
 ```bash
-git clone --depth 1 --branch v0.59.0 https://github.com/Agenticstiger/forge-cli.git
+git clone --depth 1 --branch v0.60.0 https://github.com/Agenticstiger/forge-cli.git
 cd forge-cli/examples/sovereignty-platform-swap
 
 for c in contract.fluid.yaml contract.gcp.yaml contract.snowflake.yaml; do
@@ -286,9 +287,11 @@ exposes:
       freshnessSLO: "PT1H"
 ```
 
-Save that block and `fluid validate` it: it passes as written with 0.59.0, comments and all.
-`fluid version` prints the FLUID versions that a release reads. 0.59.0 reads 0.7.1 through 0.7.7 and
+Save that block and `fluid validate` it: it passes as written with 0.60.0, comments and all.
+`fluid version` prints the FLUID versions that a release reads. 0.60.0 reads 0.7.1 through 0.7.7 and
 writes new contracts for 0.7.7. It also reads the preview `0.8.0-preview.1`, when a contract names it.
+`fluid contract upgrade` moves a contract of 0.7.7 there. What belongs to Forge alone then stands in
+[extensions of Forge](https://agenticstiger.github.io/forge_docs/advanced/forge-extensions.html).
 
 ## Where it deploys
 
