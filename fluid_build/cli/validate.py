@@ -2247,7 +2247,7 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
             params = rule.get("params")
             if not (isinstance(params, dict) and params.get("family")):
                 warnings.append(
-                    f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
+                    f"exposes[{expose.get('exposeId')}].{_distortions_at(expose)}: "
                     f"{rule.get('column')} ({rule.get('strategy')}) names no params.family; "
                     "name the family to keep its parameters across edits of the contract"
                 )
@@ -2283,7 +2283,7 @@ def _distortion_threat_check(validation_result: ValidationResult, contract: Dict
         )
         if strategies:
             notes.append(
-                f"exposes[{expose.get('exposeId')}].policy.privacy.masking: "
+                f"exposes[{expose.get('exposeId')}].{_distortions_at(expose)}: "
                 f"{', '.join(strategies)} protects against casual reading, not against analysis "
                 "of structured data: values in whole thousands reveal a scale factor, calendar "
                 "patterns reveal a shift, and level frequencies invert a permute; a "
@@ -2335,7 +2335,7 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
                 continue
             if count < 3:
                 notes.append(
-                    f"exposes[{expose.get('exposeId')}].policy.privacy.masking: permute on "
+                    f"exposes[{expose.get('exposeId')}].{_distortions_at(expose)}: permute on "
                     f"column {column} has fewer than three declared levels, so a landing "
                     "refuses it: a permutation of two levels has one form that moves both, "
                     "known without the secret"
@@ -2374,6 +2374,18 @@ def _masking_rule_list(expose: Dict[str, Any]) -> List[Any]:
     privacy = policy.get("privacy") if isinstance(policy, dict) else None
     rules = privacy.get("masking") if isinstance(privacy, dict) else None
     return rules if isinstance(rules, list) else []
+
+
+def _distortions_at(expose: Dict[str, Any]) -> str:
+    """Where the author of ``expose`` wrote its distorting masks: in the list of the core, or from
+    FLUID 0.8 on in the one of Forge's extension."""
+    if not expose.get("extensions"):
+        return "policy.privacy.masking"  # without the import: this is on the path of every run
+    from fluid_build.build_runners._masking import rules_place
+
+    rules = enumerate(_masking_rule_list(expose))
+    ours = (i for i, r in rules if isinstance(r, dict) and r.get("strategy") in _DISTORTIONS)
+    return rules_place(expose, next(ours, 0))
 
 
 def _secret_name_only(rule: Dict[str, Any]) -> Optional[Dict[str, Any]]:
