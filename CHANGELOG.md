@@ -10,6 +10,574 @@ request, until the release pull request folds them into this file.
 
 ## [Unreleased]
 
+## [0.60.0] - 2027-01-02
+
+### Added
+
+- **In a contract from FLUID 0.8 on, `--env` applies the contract's own `environments` block.** With
+  `fluid plan --env prod`, and with every other command that takes `--env`, the entry `prod` changes
+  the contract as FLUID 0.8.0 says: an object changes member by member, an output is found by its
+  `exposeId`, and a list is replaced. The overlay file of the environment comes after it, so the file
+  wins. The entry is checked by the schema, and the result as any contract is: by the schema, by
+  FLUID's rules and by the regions the contract allows.
+- An entry that changes an output the contract does not have stops the command and names the ones
+  it has. Without `--env`, `fluid validate` warns of it, and `--strict` fails. So it does for a name
+  such as `no`, which YAML reads as false: write it in quotes.
+- `load_contract_from_text` and `load_contract_from_dict` take `env` too (`fluid_build.api` 1.6).
+- **`fluid contract upgrade` moves a contract from FLUID 0.7.7 to the 0.8.0 preview.** It sets
+  `fluidVersion`, moves the parts that an extension of Forge holds into that extension, in the
+  contract, its `$ref` files and its overlays, and keeps every other byte with its comments.
+  Where a part cannot be moved as text, its object is written anew, or the whole file where
+  that is not enough, and the command names it and each comment that was not kept.
+  The parts are the rules about data (invariants, condition rules, life cycles, the fewest
+  children of a relationship, identifier formats and shared attributes); packages, streams,
+  mappings, changes of a sink and managed Flink jobs; Spark settings; Kafka topics, schema
+  registries and Protobuf numbers; alerts, Airflow pools and task runners and the upkeep of
+  Iceberg tables; compute classes; the rules for releases, the audience and clearance of a
+  consumer and the masks that distort; placeholders; data profiles; and outside producers:
+  every part of 0.7.7 that is a tool's. An object that the move leaves empty goes with it.
+  `requiredExtensions` gets the extensions without which another tool would build something
+  else, and no others; where an environment needs another list than the contract, its overlay
+  file gets the whole list. Nothing is written unless the new
+  files compose to the same contract, for every environment, and pass the checks of the new
+  version as the old ones pass those of 0.7.7. FLUID 0.7.7 passes over the `environments`
+  block of a contract and 0.8.0 applies it, so the command says what changes with each
+  `--env`. Without `--write` or `--out` the change is only shown:
+
+      fluid contract upgrade contract.fluid.yaml            # show the change
+      fluid contract upgrade contract.fluid.yaml --write    # change the files
+      fluid contract upgrade contract.fluid.yaml --out new.fluid.yaml
+
+  Forge's own files beside the contract (`fluid.workspace.yaml`, `fluid.compute.yaml`,
+  `fluid.config.yaml`) are never an environment. A file `<env>.yaml` that holds parts of a
+  contract, and with which the contract is not valid today, is left alone and named.
+
+  An environment that does not compose stops the upgrade, and so does a `$ref` file or an
+  overlay that would be written and that another contract below the folder reads too. A whole
+  contract beside it under a bare name (`cards.yaml` beside `loans.yaml`) is left alone and
+  upgraded by a call of its own. One named `<contract>.<env>.yaml` with the same `id` is
+  upgraded with the contract, and only when that is right for it by itself too; with another
+  `id` it is left alone, and so are the overlays under its name.
+
+  No environment loses a mask or a clearance by the move: where an overlay could not say the
+  same afterwards, the command names the place and writes nothing. It does the same for a part
+  that cannot move as it stands, such as the life cycles of two entities with one name.
+- **A FLUID 0.8.0 contract has rules about data again, in the first extension of Forge.**
+  `io.github.agenticstiger.forge.data-rules` holds what FLUID 0.7.7 had: quality rules of type
+  `condition`, `contract.invariants`, the `lifecycle` of an entity, `minChildren` of a
+  relationship, and `identifierFormat` and `sharedAttribute` of a column. `fluid validate`,
+  `plan`, `apply`, `test` and `generate` read them as they read those of 0.7.7, and a finding
+  names the place in your file.
+
+  ```yaml
+  fluidVersion: 0.8.0-preview.1
+  exposes:
+    - exposeId: sales
+      contract:
+        schema:
+          - name: sale_id
+            type: string
+            extensions:
+              io.github.agenticstiger.forge.data-rules:
+                identifierFormat: [{prefixes: ["SA-"], mask: "9999"}]
+          - {name: amount, type: integer}
+      extensions:
+        io.github.agenticstiger.forge.data-rules:
+          invariants:
+            - {id: amount_positive, check: amount > 0}
+          conditions:
+            - {id: amount_known, type: condition, severity: error, check: amount IS NOT NULL}
+  ```
+
+  `lifecycle` and `minChildren` stand in the same extension of the output, by the name of the
+  entity or relationship. `plan.json`, bundles, digests and what `fluid publish` sends
+  hold the contract as you wrote it. Exports, catalog entries and the page of a
+  plan leave the extension out. An extension that Forge cannot read is refused
+  (`contract_extension_not_read`), never passed over. An entry of `environments` changes where
+  an output is, not its rules: it cannot hold this extension. An overlay file still can.
+- **A 0.8.0 contract that writes one of these parts at its place of 0.7.7 is told where it
+  stands now**, as a JSON Pointer.
+- **`fluid diff --baseline` grades a change of these rules as it grades the same change in
+  0.7.7**, and names the place in the extension. A move of a contract from 0.7.7 to the
+  extension removes no rule.
+- **`fluid_build.api` reads the extensions of Forge** (API 1.6): `expand_extensions`,
+  `written_contract`, `written_path`, `forge_extensions` and `ExtensionNotRead`.
+  `compile_rules` and `judge_rules` of `fluid_build.fluid_sql` read the extension of the
+  contract you give them, and raise `ExtensionNotRead` where they cannot.
+- **A name that looks like an extension of Forge and is none gets a warning**, in
+  `fluid validate` and in every command that acts on the contract, such as
+  `io.github.agenticstiger.forge.data-rule`.
+- **A FLUID 0.8.0 contract has alerts, Airflow settings, the upkeep of Iceberg tables and
+  compute classes again, in two more extensions of Forge.**
+  `io.github.agenticstiger.forge.operations` holds `alerts` of the contract,
+  `airflow.poolPerOutputTable` of the contract or a build, `airflow.taskRunner` of a build, and
+  `icebergMaintenance` of an output. `io.github.agenticstiger.forge.snowflake` holds the
+  `computeClass` of a build. Neither has to be listed in `requiredExtensions`. An excerpt, without the
+  parts that stay as they are:
+
+  ```yaml
+  fluidVersion: 0.8.0-preview.1
+  orchestration: {engine: airflow}
+  extensions:
+    io.github.agenticstiger.forge.operations:
+      alerts:
+        routes: [{name: team, kind: slack, events: [failure]}]
+      airflow:
+        poolPerOutputTable: true
+  builds:
+    - id: load
+      extensions:
+        io.github.agenticstiger.forge.snowflake:
+          computeClass: transform-small
+  exposes:
+    - exposeId: orders
+      extensions:
+        io.github.agenticstiger.forge.operations:
+          icebergMaintenance:
+            schedule: "0 3 * * *"
+            expireSnapshots: {olderThan: P7D, retainLast: 5}
+  ```
+
+  An Airflow setting needs `orchestration.engine` beside it (`execution.orchestration.engine`
+  for a build), as in 0.7.7.
+- **The containers `athenaWorkgroup`, `emrApplication`, `kmsKey`, `lfTagVocabulary`,
+  `mwaaEnvironment` and `schemaRegistry` work in a 0.8.0 contract** where 0.7.7 has them, under
+  `packaging.containers`. `mwaaEnvironment: isolated` is refused, as in 0.7.7. A kind whose name is
+  nearly one that Forge knows (`Bucket`, `kmskey`, `buckets`) is refused with the right name, by
+  `fluid validate` and by the commands that act on the contract. Any other kind that Forge does not
+  know gets a warning of them: Forge creates no container of that kind.
+- **A 0.8.0 contract that writes one of the other parts at its place of 0.7.7 is told where it
+  stands now**, and messages name the place in the extension.
+- **`fluid diff --baseline` names a change of a table's upkeep at its place in the extension.**
+- **A FLUID 0.8.0 contract has its privacy rules, placeholders, data profiles and outside
+  producers again, in four more extensions of Forge.**
+  `io.github.agenticstiger.forge.privacy` holds the `privacy` rules of the contract, the
+  `audience` and `clearance` of a consumer, and of an output its `contributorKey`,
+  `sensitiveSums`, `perturbation` and the masks `scale`, `shift` and `permute`;
+  `io.github.agenticstiger.forge.placeholders` holds the `placeholders` of a column;
+  `io.github.agenticstiger.forge.profiles` holds the `profile` of an output that is a data
+  profile; and `io.github.agenticstiger.forge.producers` holds the `producer` of an output.
+  Every command reads them as it reads those of 0.7.7.
+
+  ```yaml
+  fluidVersion: 0.8.0-preview.1
+  requiredExtensions: [io.github.agenticstiger.forge.privacy]
+  consumers:
+    - name: city-planning
+      type: dashboard
+      exposeIds: [trips]
+      extensions:
+        io.github.agenticstiger.forge.privacy: {audience: external, clearance: internal}
+  exposes:
+    - exposeId: trips
+      kind: table
+      policy:
+        privacy:
+          masking: [{column: rider, strategy: hash}]
+      extensions:
+        io.github.agenticstiger.forge.privacy:
+          masking:
+            - {column: started_on, strategy: shift, params: {maxDays: 90}}
+  ```
+- **The schema refuses a member of `params` that `scale`, `shift` or `permute` does not have**,
+  such as `salt` or `maxFactor`. The schema of 0.7.7 takes it, and there only `fluid validate` and
+  a landing refuse it.
+- **A finding of `fluid validate --format json` about a mask of the extension points to that
+  mask**: `/exposes/0/extensions/io.github.agenticstiger.forge.privacy/masking/1`.
+- **The masks of the core and those of the extension are one list.** `maskingPositions` says
+  where the ones of the extension stand in it; without it they stand at the end.
+- **An output that is a data profile says `kind: other`**, and `kind: data_profile` in the
+  extension, so that a tool without the extension takes it for nothing else.
+- **`requiredExtensions` lists each of these four, always.** A contract that leaves one out is
+  refused, and `fluid validate` says which name to add. An entry of `environments` changes none
+  of them; an overlay file does, as in 0.7.7.
+- **An extension of Forge that `requiredExtensions` lists and that no object of the contract has
+  is refused**, by every command that acts on the contract and by the library. Such a command
+  names the extensions of the contract that Forge does not read: one of them is probably the one
+  that was meant. Where the extension stands in an overlay alone, the contract is right with that
+  `--env`, and refused without it.
+- **An extension that is named like one of Forge and for what `privacy` or `profiles` holds is
+  refused**, by every command that reads a contract, with the right name: a slip of the pen,
+  `forge.privacy`, or `io.github.agenticstiger.forge.masking`. One of another owner or product,
+  such as `org.example.privacy` or `io.github.agenticstiger.flux.masking`, is a warning that Forge
+  does not read it, where the same object has none of Forge.
+- **An `extensions` that is no object is refused** by every command that acts on the contract, as
+  `fluid validate` refuses it.
+- **An export, a catalog entry and a page say as much as of 0.7.7**: that a column is masked and
+  how, that an output is a data profile, and who else writes one. They hold no setting of a mask.
+- **`fluid diff --baseline` grades a change of these parts as in 0.7.7** and names the place in
+  the extension. It also says when a name of an extension that protects data leaves
+  `requiredExtensions`.
+- **A FLUID 0.8.0 contract has streams, Spark settings and Kafka topics again, in three more
+  extensions of Forge.** `io.github.agenticstiger.forge.streams` holds a build's `package`,
+  `stream`, `mapping`, `changes` of its sink and `flinkManagement` of a managed Flink job;
+  `io.github.agenticstiger.forge.spark` holds the Spark settings as `parameters`; and
+  `io.github.agenticstiger.forge.kafka` holds the `topic` and `registry` of a binding and the
+  `protobuf` number of a column. `fluid validate`, `plan`, `apply`, `verify` and `generate`
+  read them as they read those of 0.7.7. An excerpt, without the parts that stay as they are:
+
+  ```yaml
+  fluidVersion: 0.8.0-preview.1
+  requiredExtensions: [io.github.agenticstiger.forge.streams]
+  builds:
+    - id: ingest-orders
+      engine: flink
+      pattern: embedded-logic
+      outputs: [orders]
+      extensions:
+        io.github.agenticstiger.forge.streams:
+          flinkManagement: operator
+          stream:
+            kind: kafka
+            topic: orders
+            format: json
+            schema: [{name: order_id, type: string, required: true}]
+      # properties.parameters.flink: the source and deployment of the job, as in 0.7.7
+  exposes:
+    - exposeId: order_events
+      binding:
+        platform: kafka
+        format: kafka_topic
+        location: {topic: order-events}
+        extensions:
+          io.github.agenticstiger.forge.kafka:
+            topic: {partitions: 3, key: [order_id]}
+  ```
+- **`requiredExtensions` lists the streams extension** when a build has a `package`, a
+  `stream`, a `mapping`, `changes: apply` or `flinkManagement`: a tool without it would build
+  something else. A contract that leaves it out is refused, and `fluid validate` says which
+  name to add. The Spark and Kafka extensions need no entry.
+- **An entry of `environments` may change a topic and its registry**, one setting at a time.
+  The whole is checked once the environment is applied.
+- **A 0.8.0 contract that writes one of these parts at its place of 0.7.7 is told where it
+  stands now**, as a JSON Pointer. A Debezium sink that writes a table with a key says what it
+  does with changes, as in 0.7.7, in the streams extension.
+- **`fluid diff --baseline` grades a change of a stream as in 0.7.7** and names the place in the
+  extension.
+
+### Changed
+
+- **Keys of a source that differ only in case are one column where the contract masks or restricts it.** A
+  DuckDB build takes the first one and leaves the others out, and a warning
+  (`duckdb.columns.another_spelling`) names them. So of `mail` and `Mail` in the records of a JSON source,
+  in the header of a CSV file, in a Parquet file or in a Postgres table, `mail` lands. This holds for
+  contracts of every version, for the rules of every output of the build, and for the rows that a quality
+  gate rejects. A name that a header has twice counts as well.
+- DuckDB calls the second one `Mail_1`. A source can have a column of that name too, which lands: the build
+  asks each header, each schema or every record for it. Where that cannot be read, the column is left out
+  and named. `Mail_1` also lands where the contract gives it a rule of its own.
+- Where each record of a JSON source lands as a whole in a column `json`, for example with more than 200
+  keys, and the contract has no rule for that column, the keys that it masks or restricts are left out of
+  it, in any spelling, and a warning
+  (`duckdb.json.keys_left_out`) says so. A record that is no object and holds such a key, for example in a
+  list, stops the load. A mask still needs a column of its name.
+- An incremental load adds rows to a file as it is. Where the file has a column from an earlier run that
+  can be another spelling, a warning (`duckdb.columns.stay_in_the_file`) says so. A run with
+  `mode: full_refresh` writes the file without it. Partitions, tables, files in a bucket and the keys
+  inside of a column `json` are not looked at for it.
+- **`fluid mask` takes such keys for one column as well**, and names the others in its report and in
+  `masking.json` (`leftOut`). Where it reads each record as a whole, as one map, and the map holds a key
+  that the contract masks or restricts, it stops.
+- **Managed Flink checks a `valid_values` rule of a 0.8.0 contract against what its column
+  says**: the levels of an `enum` type and the column's `enum`, `regex` and `range` rules.
+- **A 0.8.0 Flink build that sets the managed lane up and has no `flinkManagement` is
+  refused** by `fluid validate`, `plan`, `apply` and `generate flink`: nothing would run the job.
+  A job that somebody else runs takes those settings out of `parameters.flink`.
+
+### Fixed
+
+- **In a contract from FLUID 0.8 on, an incremental load keeps a position for each place its rows
+  go to.** A DuckDB build, and a Meltano build with a Singer target, kept one position for a build.
+  A second environment in the same folder, or an output that moved, got only the rows that came
+  after the last load into the other place, and the run ended with success. Now another place gets
+  every row first. Environments that write to one place share its position, and one place written in
+  several ways is one place. So are places that differ only in a date, such as
+  `loans/2027-01-31/` or `year=2027/month=01/day=31`: each run brings the next rows.
+- **Before 0.8 the position stays as it was, and a run that goes on into another place now says
+  so,** with the way to load every row there.
+- **A run whose file is gone says so.** When the file an earlier run wrote is not there, the load goes
+  on from its position, as before, and a warning names the way to load every row again.
+- **The message for a value that does not fit its declared type names the column also when the column
+  is called `n`.** It was `list index out of range`.
+- **An append no longer changes a value without a word.** An `incremental_append` of the DuckDB engine
+  writes a Parquet file anew, and the wider type of a column counts for the earlier rows and for the
+  new ones. With one `3.5` in the new rows, whole numbers became `DOUBLE`, which holds not every one
+  above 2^53: `9007199254740993` became `9007199254740992`, and the run ended with success. Times and
+  one number in the new rows made `JSON` of the earlier times, which then had quotes. From FLUID 0.8
+  on such a run stops, and leaves the file and the position as they were. Before 0.8 it goes on with
+  a warning (`duckdb.append.changes_values`), or stops where the schema check stopped it so far. Both
+  name the column, both types and the number of changed values. Where the values stay the same, such
+  as small whole numbers, or an object that only gets a new field, the append lands as before.
+- **`fluid test` says why it refuses a contract.** A contract with a `fluidVersion`, a required
+  extension, a name or a part that Forge does not read ended as `contract_load_failed` with the
+  advice to check the YAML syntax. It now has the code and the advice that every other command
+  gives, such as `ERR_CONTRACT_VERSION_UNKNOWN`. The exit code stays 1.
+- **A column that a folder names (`year=2026`) is read as declared by a DuckDB build,** for CSV,
+  JSON and Parquet files. It counts as text, the text of the folder, so `month=01` declared
+  `string` keeps its nought. In a contract before FLUID 0.8 this applies only where the load
+  stopped before. From 0.8 on it applies to every declared column. A value that the declared type
+  does not hold stops the stream. A CSV contract no longer ends in `Binder Error: COLUMN_TYPES`.
+- **A preview of FLUID 0.8.0 reads one JSON file faster** where a column declared `bigint` or
+  `int64` holds whole numbers only.
+- **"Script not found" names the two paths that were tried.** It named `fetch.py.py` for a build
+  whose `model` is `fetch.py`.
+- **A DuckDB build reads back from the store it wrote to.** With a `connection.s3` block, for MinIO or
+  another store than Amazon's, the rows went to that store, and the connection that reads them back
+  asked Amazon with the credentials it found on the machine. An incremental load then failed after
+  it had written, and the next run read everything again.
+- **An incremental load no longer adds every row a second time without a word.** That happened when
+  no position was kept and the place held rows already: after a full refresh, and where the folder
+  `.fluid` is not kept from one run to the next, as on a fresh runner of a pipeline. A DuckDB build
+  then read the whole source and added it to the file, the partitions or the BigQuery table, and the
+  run ended with success.
+  - **From FLUID 0.8 on** the run goes on after the greatest value of the `cursor_field` in the place,
+    as dbt does. Where that value says nothing, the run stops before it writes and names the ways
+    out: the output does not have the column, has it in another type, or holds numbers as text.
+  - **Before 0.8** the run loads what it did before, and a warning says it first. A warning also comes
+    when a full refresh has written the place after the position was reached.
+- **Builds that fill one output lose no row any more.** A DuckDB build took the greatest value in the
+  whole file or partitioned table for its next position. That could be the value of another build, and
+  then its own later rows with lower values never came, with success, in every version. Now the
+  position comes from the rows that the run itself has landed, and the run records say whose rows are
+  in the place.
+  - The first load of a build into a place that others fill brings all of its rows, also when an
+    earlier run of it found no row.
+  - Where rows can be its own and no position is kept, the run stops from FLUID 0.8 on and names the
+    way out. Before 0.8 a warning names it.
+  - After a full refresh of another build, whose file replaces the rows of every build, a build of a
+    contract of FLUID 0.8 brings its rows back. Before 0.8 a warning says that they are gone.
+- **A late row comes once.** With a late-arrival split, a run without a new row set the position back
+  behind a late row with a greater value, and the next run added that row again.
+- **Partitions go into the folder that the contract names, also when the name ends in a letter such
+  as `ü`.** DuckDB before 2.0 takes that letter off and wrote the partitions of `orders ü` into
+  `orders `, while the run ended with success. In a bucket such a build is refused there before it
+  writes: install DuckDB 2.0 or later, or end the path with one of the letters a to z or a digit.
+- **A damaged position file stops a Meltano build instead of loading everything again.** It counted as
+  one that was taken away, and the target got the whole source a second time. From FLUID 0.8 on the
+  run stops before it loads and names the file; before 0.8 a warning names it. A DuckDB build goes on
+  after the greatest value in the place, as it does without a position. In a contract before 0.8 a
+  file that is JSON and holds no position stops the run, as ever, now with its name and the way out
+  in place of a `KeyError`.
+- **A DuckDB build takes a column that is named like a word of SQL**, such as `at`, `order` or `end`, as
+  the `cursor_field`, in a quality gate, and as the time that tells late rows. An incremental load with
+  such a cursor wrote its rows and then failed with a parser error, and in 0.59.0 a second try could
+  write them twice. A gate on such a column stopped the run, and late rows were not split off.
+- **A DuckDB build no longer loses what comes late in its source without a word.** DuckDB takes the types
+  of a file from its first 20,480 rows or records, and those of several JSON files from the first 32.
+  The columns of several CSV files, and the columns and types of several Parquet files, are those of
+  the first one. What came after that was changed or left out, and the run ended with success. Now it
+  lands, in contracts of every version:
+  - **Numbers.** `3.7` after whole numbers was `4`. In a full refresh the column now lands as `DOUBLE`,
+    as it does when the fraction is in the first rows. In a CSV file `007` and `+41791234567` lost the
+    nought and the plus sign. Now they keep them, and the column is a text, unless the contract
+    declares a number. An append to a CSV output writes each number as it is.
+  - **Fields.** A field of a JSON record, or of an object in it, that first comes or first has a value
+    late was left out or null in every incremental load, and in a full refresh beside a column with two
+    kinds of values. In one file it stopped the load. It still does where another column of that file
+    gets another type too.
+  - **Columns and types of later files.** A column that only a later CSV or Parquet file has was left
+    out, and so was a field of an object in Parquet files. A `3.7` in a later Parquet file was `4` where
+    the first file has whole numbers. In a new column of CSV files that the contract does not declare, a
+    date lands as text where it is not written as `2026-01-05`, because each file can write it in
+    another way.
+  - **New columns in an incremental load.** Before FLUID 0.8 it adds one that the contract declares. Any
+    other is left out as before, and the warning below names it, because a later run or a later contract
+    can bring another type for it. The same holds for a column without a value in the first records, and
+    for a field that only a later record adds to an object that the contract does not declare. A single
+    file with such a field ended the load. Now it lands without the field.
+  - **Quotes.** Where no text of the first 20,480 rows of a CSV file is in quotes, a later one landed
+    with its quotes, and a comma in it ended the load.
+- **What a load cannot take is named with its column, and with a way out.** From FLUID 0.8 on the stream
+  stops and nothing of it is written. Before 0.8 it lands as it did, and a warning
+  (`duckdb.late_values.left_out`) says so. This is:
+  - a column with a cursor, a mask, a partition or a check. Another type would give a masked value
+    another hash, and a folder another name;
+  - a value that needs any other type, such as the time in a CSV column of dates, where
+    `2026-01-05 10:00:00` landed as `2026-01-05`;
+  - in an incremental load, what does not fit the table. Its columns keep their types, and the rows of
+    earlier runs stay as they are. The whole source counts, also rows behind the position;
+  - more than 200 new keys in a JSON record, or in an object of it. So many keys are data, and as
+    columns they need gigabytes. Declare the object as `json`;
+  - a source that DuckDB cannot read to its end, such as an address that fails twice in a row.
+- **From FLUID 0.8 on a declared column lands as declared in every stream of CSV, JSON and SQLite, or the
+  stream stops.** Only the first stream was held to it, and none under `schemaPolicy: evolve_all`.
+  There a declared date with a word in it landed as text. In a CSV or JSON file a later text that holds
+  more than its declared `date`, `time` or `timestamp` keeps, such as a time of day or an offset, now
+  stops the stream too.
+- **A JSON column takes every later value in an append.** Where a Parquet file has a column, or a field
+  of an object, with empty lists or values of two kinds only, DuckDB writes it as JSON, and DuckDB 1.5
+  also one with nulls only. A later text then ended every further load. Now it lands as JSON beside
+  the values that are there.
+  - From FLUID 0.8 on such a column stays JSON. One that the contract declares and that has no value yet
+    gets its declared type.
+  - Before 0.8 the column gets the type that it always got, and is written as JSON only where the load
+    ended so far.
+- **A load that lost a late field without a word says so.** With DuckDB 1.5 this was so where the
+  contract declares a column of objects or lists as `string`, and in CSV files where only the declared
+  type can read a column. From FLUID 0.8 on such a load stops, and before that the warning
+  `duckdb.json.later_values_not_checked`, or `csv` or `parquet`, names the stream.
+- **A JSON column that is declared as `string` or `json` holds every kind of value.** Where the first
+  20,480 records had numbers, a later text, an object or `true` stopped the load, whatever the contract
+  declared.
+- **A contract of FLUID 0.8 that declares one column lands JSON records whose keys change.** DuckDB took
+  the whole record for the value of that column, and the run stopped.
+- **An append to a CSV or JSON output writes the earlier rows again as they are.** In a CSV output whose
+  first text in quotes comes after 20,480 rows, such a text got more quotes with each run, and one with
+  a comma stopped the load. A CSV output of one column with a semicolon in its texts was read as one of
+  two columns. In a JSON output the earlier rows were read back by the declared types: in a contract
+  before FLUID 0.8 an earlier `3.7` of a column declared as whole numbers became `4`, `8` became `8.0`,
+  and a date lost its time.
+- **Splitting late rows off (`allowedLateness`) changes no value.** A CSV or JSON output was read with
+  guessed types and written again: the text `10.50` became `10.5`, and `TRUE` became `true`.
+- **An incremental load into a JSON output without a row goes on.** A first load of a DuckDB build that
+  found no row stopped with a `Binder Error` and left an empty file. Every later load stopped at that
+  file (`JsonAppendSchemaError`) until somebody deleted it. Now the first load ends with success, and
+  the next one adds its rows, also to an empty file that an earlier version left.
+- **A JSON source without a record adds nothing.** DuckDB has a column `json` for an empty file. An
+  incremental load ended with a `Binder Error` at it, and could leave that column in the table for good,
+  and a full refresh replaced the table by one with that column only. Now the table keeps the columns
+  that the contract declares, and the load ends with success.
+- **`fluid validate` and a run name the reader options that nothing reads.** DuckDB is given
+  `source.reader.options` of a CSV source only. Those of a JSON or a Parquet source, and every one of a
+  `dlt` build, did nothing, and nobody said so. Now `fluid validate` warns
+  (`contract_reader_option_not_read`), and so does the run (`duckdb.reader.option_not_read`,
+  `dlt.reader.option_not_read`), for contracts of every version. The data that lands is the same.
+- **A whole number of a JSON source keeps its digits in a Parquet output.** Where a column has numbers of
+  both signs, or one of 2^63 or more, DuckDB reads it in a type that a Parquet file does not have, and
+  wrote `DOUBLE`. `9007199254740993` landed as `9007199254740992`, and no run said so. The same holds
+  for the numbers in a list or an object, and with DuckDB 2.0 for a CSV column with a number of 2^63 or
+  more.
+  - From FLUID 0.8 on such a column lands as `BIGINT`. Where a value does not fit, the stream stops and
+    nothing of it is written, also where a quality gate would put that row aside. The message names the
+    column, the record and the type to declare, with which the gate gets the row.
+  - Before 0.8 it lands as `DOUBLE`, as it did. Where a value loses digits, a warning
+    (`duckdb.whole_numbers.rounded`) names the column, the number of rows and the type to declare.
+- **An append to a Parquet file says where the file would change a new value of a declared column.** The
+  column of an earlier run can be `DOUBLE`, and a new `9007199254740993` is another number there, also as
+  a declared `bigint` or `decimal(38,0)`. From FLUID 0.8 on the run stops, and before that it warns.
+- **A CSV file without a byte is a file without rows, where the contract declares its columns.** It has no
+  column either, and DuckDB ends at it as soon as it is given the type of a column. So one empty file
+  among several stopped the load (`COLUMN_TYPES error`), and a load from empty files only ended with
+  `No columns found`. Now such a file adds nothing, and the load ends with success, in contracts of
+  every version. An incremental load from empty files only needs its cursor among the declared columns.
+- **Each of several CSV files is read with its own lines before the header.** Where the first file has such
+  lines, for example the name of a report, and a later one has none, DuckDB 2.0 leaves as many lines
+  out of the later one: its header and its first rows. From FLUID 0.8 on every row lands, or the stream
+  stops where the later file writes its dates otherwise. Before 0.8 the load is as it was, and a
+  warning (`duckdb.csv.lines_left_out`) names the files and the number of lines. Both messages say what
+  helps. Files of which no row is lost are read as before.
+- **From FLUID 0.8 on JSON records with more than 200 keys land as the columns that the contract declares.**
+  DuckDB makes one map of a record with so many keys, and a single column `json` landed. Now each key is a
+  column, however few records have it. Where more than 200 keys are not declared, the stream stops and
+  nothing of it is written: so many are data, and as columns they need gigabytes. The message says what
+  helps: put them into one object of the record and declare that as `json`, or, in a full refresh, declare
+  one column `json`. With DuckDB 2.0 it also stops at a record with a key without a name (`""`) among so
+  many, of which DuckDB makes no column.
+- **A record that lands as one map is said.** That is so in a contract before FLUID 0.8, and where no
+  column is declared. The load is as it was, and a warning (`duckdb.json.records_as_map`) names the way
+  out.
+
+### Upgrade notes
+
+- `--env` now changes what a contract of the FLUID 0.8.0 preview deploys, where its `environments`
+  block has an entry of that name, `dev` included. 0.58.0 and 0.59.0 applied the base contract and
+  warned. Run `fluid plan --tofu --env <name>` first: where the entry names another place, the plan
+  makes the new tables and removes the ones that this environment made from the base contract.
+  `fluid apply` refuses that without `--allow-data-loss`, and names the state to move away if you
+  want to keep them.
+- A contract that an entry or an overlay file has changed, as in a plan, a bundle or a catalog, has
+  no `environments` block left. A bundle or a plan whose contract still has the entry is refused for
+  that environment: make it again. So is one that 0.58.0 or 0.59.0 made for it.
+- Without `--env`, an entry is checked by the schema alone. Check each environment with
+  `fluid validate --env <name>`: the regions of `sovereignty` are one thing that only this sees.
+- In a contract of the FLUID 0.8.0 preview, an incremental load into a place that holds no rows
+  yet now reads the whole source, also where the build has loaded into another place before. If the
+  path is another one in each run, put the date of the run in it, written as `2027-01-31`, such as
+  `{{ env.RUN_DATE }}`: then only the new rows go there. A number for each run, or a year alone,
+  makes another place each time.
+- In such a contract, a place can hold rows that neither a position nor a run record of the folder
+  explains. The load then goes on after the greatest value there. Where it cannot look, it goes on
+  from the last position of the build, as before. A warning names the way to start anew. One object
+  in a bucket, which a load replaces whole, is not written then: the run stops. So it does for the
+  object of a new date that holds rows already.
+- In a contract of the FLUID 0.8.0 preview, a column that a folder names now lands with its
+  declared type. It landed with the type DuckDB gave the folder, so a `year` declared `string` was
+  a number. A run that appends to a Parquet file with the old type can stop. Run it once with
+  `mode: full_refresh`, or declare the type the file holds.
+- In such a contract, a load can now stop at a folder name that the declared type does not hold,
+  and an incremental load whose `cursor_field` is such a column, declared as text and holding
+  numbers, now stops. Declare it with a number type, such as `bigint`.
+- Rows that were left out because two builds fill one output do not come by themselves, and a position
+  that 0.59.0 or earlier kept can be the one of the other build. The next run says so: it warns before
+  FLUID 0.8 and stops from 0.8 on. To have each row once, empty the output, delete the folders of these
+  builds below `.fluid/runs/`, and run each of them again.
+- After a run of this version, a run of 0.59.0 or earlier in the same folder knows only one position
+  for a build. It can load rows a second time in a contract of the FLUID 0.8.0 preview with more than
+  one place, and with Meltano in each. The next run of this version goes on after the rows that are
+  there.
+- In a contract of the FLUID 0.8.0 preview, several rows can share the greatest value, and some of
+  them can be missing in the place. Which ones, the run cannot tell: it loads none of them, and a
+  warning says how many the source and the place have.
+- For a BigQuery table the run asks for the greatest value with a query, and BigQuery charges the
+  reading of that column. Keep the folder `.fluid`, and no run has to ask.
+- A 0.8.0 contract may now list the extensions of Forge in `requiredExtensions`, such as
+  `io.github.agenticstiger.forge.data-rules`. Versions before this one refuse such a contract.
+- A column that landed with rounded numbers can now have the type `DOUBLE` or text, and an output can
+  have a column more, which only a later file or record brings. Such a column has no mask, unless the
+  contract names one for it.
+- In a masked CSV column, a text in quotes that comes late is now hashed without its quotes, so its hash
+  is another one than before.
+- In a contract of the FLUID 0.8.0 preview, a stream can now stop that ended with success. The message
+  names the column and what helps.
+- A CSV source is read up to two more times and a JSON source once more, and some more times where
+  something comes late. An http(s) source is then fetched as often.
+- `fluid validate --strict` fails where a contract names a reader option that nothing reads, such as one
+  of a JSON source. Take it away: it has no effect.
+- In a contract of the FLUID 0.8.0 preview, a column of a JSON source with numbers of both signs is now
+  `BIGINT` and no longer `DOUBLE`. An append to a Parquet file that has it as `DOUBLE` leaves that type,
+  and stops where a value would change. A table in a cloud from an earlier run has the column as a
+  floating-point number: declare it as `double`, or load the table anew.
+- `fluid bundle` refuses a 0.8.0 contract with an extension of Forge that cannot be read. Before,
+  the command that read the bundle refused it.
+
+### Known issues
+
+- Of the known issues of 0.59.0 three are left: a JSON number in a column declared as text lands as
+  DuckDB writes it, `5.50` as `5.5`. A whole number above 2^53 can change beside a fraction, as said
+  below, and in an SQLite column of the table type `NUMERIC`. And a plain local apply does not fill in
+  `{{ env.NAME }}` in `properties.parameters.inputs[].path`. Those of 0.58.0 that 0.59.0 did not
+  repair hold here too.
+- **An environment cannot take a member away.** Where an entry, or an overlay file, names another
+  platform than the contract, the members of the contract's `location` stay, and `fluid validate`
+  stops at one that the other platform does not read, such as the `path` of a local file beside a
+  Databricks table. For a file on your computer beside a table on AWS or Databricks, let the contract
+  name the cloud and the entry `dev` the file. A `project` on Google Cloud and an `account` of
+  Snowflake stop that too.
+- The preview's schema asks for a whole `binding` in an entry: its `platform`, its `format` and a
+  `location`, also where only one of them differs.
+- **Before FLUID 0.8, JSON records with more than 200 keys land in a BigQuery table as rows without a
+  value,** and the run ends with success: DuckDB has one map of them and none of the declared columns.
+  Earlier versions do this without a word, and now the warning `duckdb.json.records_as_map` names the
+  way out. Databricks stops such a load. From FLUID 0.8 on the declared columns land.
+- In a CSV column of `true` and `false`, a later `1`, `yes`, `n` or `t` is one of them too. Declare the
+  column as `string` where that matters.
+- With the reader options `ignore_errors`, `store_rejects` or `strict_mode: false` DuckDB cuts a late text
+  in quotes that holds the delimiter, or leaves its row out. In a CSV file of one column, such a text
+  with a line end in it is two rows.
+- Before FLUID 0.8, in a column that is declared as `timestamp` and has dates only in the first rows, the
+  offset of a later text is dropped.
+- A build with SQL, `fluid test`, `fluid mask` and the MCP server still read a CSV or Parquet file with
+  the types and columns that DuckDB takes from its start. In the SQL, name the type in the read, such
+  as `read_csv('in/*.csv', types = {'amount': 'DOUBLE'})`.
+- In a CSV column of numbers with fractions, a late `007` is still `7.0`.
+- A Parquet column is compared with its declared type in the first stream only, and not under
+  `schemaPolicy: evolve_all`.
+- A column that has fractions as well is a `DOUBLE`, and a whole number above 2^53 in it is another one.
+  Declare such a column as `decimal(38,9)` or as `string`.
+- DuckDB itself reads a JSON column with a whole number of 2^64 or more, or below -2^63, as `DOUBLE`, and
+  DuckDB 1.5 does so with a CSV column from 2^63 on. Declare such a column as `decimal(38,0)` or as
+  `string`.
+
 ## [0.59.0] - 2027-01-01
 
 ### Changed
