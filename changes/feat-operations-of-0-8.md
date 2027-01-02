@@ -3,7 +3,7 @@
 - **A FLUID 0.8.0 contract has alerts, Airflow settings, the upkeep of Iceberg tables and
   compute classes again, in two more extensions of Forge.**
   `io.github.agenticstiger.forge.operations` holds `alerts` of the contract,
-  `airflow.poolPerOutputTable` and `airflow.taskRunner` of the contract or a build, and
+  `airflow.poolPerOutputTable` of the contract or a build, `airflow.taskRunner` of a build, and
   `icebergMaintenance` of an output. `io.github.agenticstiger.forge.snowflake` holds the
   `computeClass` of a build. Neither has to be listed in `requiredExtensions`.
 
