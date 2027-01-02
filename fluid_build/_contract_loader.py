@@ -450,12 +450,14 @@ def read_extensions(contract: Any) -> Dict[str, Any]:
     """The form for the engines of a contract that is checked already, or that has this form:
     :func:`_forge_extensions.for_engines`, with its refusal as the commands say it. What is no
     contract comes back as it is."""
-    from fluid_build import _forge_extensions
+    from fluid_build import _forge_extensions, _written_places
 
     try:
-        return cast(Dict[str, Any], _forge_extensions.for_engines(contract))
+        read = cast(Dict[str, Any], _forge_extensions.for_engines(contract))
     except _forge_extensions.ExtensionNotRead as exc:
         raise _extension_refusal(exc) from None
+    _written_places.remember(read)  # what a command says of it names the places of the file
+    return read
 
 
 def _extension_refusal(exc: Any) -> _UnknownContract:

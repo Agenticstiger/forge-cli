@@ -1,20 +1,25 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The findings of a check that read the form for the engines, with the places of the file.
+"""What is said about a contract in the form for the engines, with the places of the file.
 
 A check reads a 0.8 contract with each part at its place of 0.7.7
 (:func:`fluid_build._forge_extensions.for_engines`). Its author wrote the part in an extension, so
 each JSON Pointer and each written-out place of a finding goes through
 :func:`fluid_build._forge_extensions.written_path`. Standard library only, and light:
 ``fluid validate`` imports it before it needs an extension.
+
+A command that acts reads a 0.8 contract the same way, and its engines name places of 0.7.7 in
+what they raise and print. The command line remembers the contract it read (:func:`remember`)
+and puts every such text through :func:`said` where it goes out, once.
 """
 
 from __future__ import annotations
 
 import re
-from typing import Any, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from fluid_build._schema_versions import from_08_on
 from fluid_build.util.named_items import position_of
 from fluid_build.util.ref_confinement import format_pointer as json_pointer
 
@@ -64,6 +69,42 @@ def text(message: str, contract: Any) -> str:
     return _text(message, contract) if used(contract) else message
 
 
+#: Under ``"contract"``, the 0.8 contract that the running command read last, in the form for
+#: the engines. A command line runs one command in one process, and a build of it may run in a
+#: thread of its own, which has to see the same.
+_READ: Dict[str, Any] = {}
+
+
+def remember(contract: Any) -> None:
+    """Keep ``contract``, in the form for the engines, as the one :func:`said` speaks of. A
+    contract before 0.8 is not kept: what is said about it stays word for word."""
+    from_08 = isinstance(contract, Mapping) and from_08_on(contract.get("fluidVersion"))
+    _READ["contract"] = contract if from_08 else None
+
+
+def forget() -> None:
+    """Keep no contract: a new command starts."""
+    _READ.clear()
+
+
+def said(value: Any) -> Any:
+    """``value``, a text or an object or list of texts that a command is about to raise or print,
+    with each place of the remembered contract as its author wrote it. ``value`` itself when no
+    0.8 contract is remembered, and what is no text stays as it is."""
+    contract = _READ.get("contract")
+    return value if contract is None else _said(value, contract)
+
+
+def _said(value: Any, contract: Any) -> Any:
+    if isinstance(value, str):
+        return _text(value, contract)
+    if isinstance(value, dict):
+        return {key: _said(item, contract) for key, item in value.items()}
+    if type(value) in (list, tuple):
+        return type(value)(_said(item, contract) for item in value)
+    return value
+
+
 def so_far(result: Any) -> Tuple[int, ...]:
     """How many errors, warnings and notes ``result`` has: what comes after is translated."""
     return tuple(len(getattr(result, name)) for name in _LISTS)
@@ -76,6 +117,7 @@ def as_the_author_wrote(result: Any, engines: Any, since: Sequence[int]) -> None
 
     if not used(engines):
         return
+    result.read_for_engines = engines  # for the advice that is added when a report is built
     for name, start in zip(_LISTS, since, strict=True):
         messages: List[str] = getattr(result, name)
         for position in range(start, len(messages)):

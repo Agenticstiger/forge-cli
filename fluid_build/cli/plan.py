@@ -23,6 +23,7 @@ from fluid_build._errors import spell
 from fluid_build.attribution.keys import environment_scoped
 from fluid_build.cli.console import cprint, cprint_literal, warning
 
+from .. import _written_places
 from .._contract_loader import refuse_unknown_contract
 from .._errors import AwsScheduleRunsNoBuildError, FluidUserError
 from .._schema_versions import at_least, from_08_on
@@ -1921,7 +1922,7 @@ def _gate_apply_emitter(contract: Dict[str, Any], args, logger: logging.Logger) 
             logger,
             f"could not check the OpenTofu module at plan time: {type(exc).__name__}",
             event="plan_emitter_check_skipped",
-            error=str(exc),
+            error=_written_places.said(str(exc)),
         )
 
 

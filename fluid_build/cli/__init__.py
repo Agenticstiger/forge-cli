@@ -321,6 +321,25 @@ def _render_missing_optional(e: Any, args: argparse.Namespace, context: Any, cli
     return int(e.exit_code)
 
 
+#: The fields of an error whose text a command prints.
+_PRINTED = ("message", "context", "suggestions", "what", "where", "why", "fix", "extras")
+
+
+def _as_written(value: Any) -> Any:
+    """``value``, which a command is about to print, with the places of the 0.8 contract that it
+    read as the file has them (``_written_places.said``). The module is there once a command has
+    read such a contract, so ``fluid --help`` never imports it."""
+    written = sys.modules.get("fluid_build._written_places")
+    return value if written is None else written.said(value)
+
+
+def _say_as_written(error: BaseException) -> None:
+    """:func:`_as_written` of each field of ``error`` that is printed, in place."""
+    for name in _PRINTED:
+        if hasattr(error, name):
+            setattr(error, name, _as_written(getattr(error, name)))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Enhanced main entry point with production features and comprehensive error handling"""
     # First, before anything can start a subprocess: read the store token
@@ -344,6 +363,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     switch_off_dotenv_loading()
     cli = ProductionCLI()
+    if "fluid_build._written_places" in sys.modules:  # a new command: no contract is read yet
+        sys.modules["fluid_build._written_places"].forget()
 
     try:
         # Setup production environment first
@@ -505,6 +526,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         except FluidCLIError as e:
             # Handle known CLI errors with enhanced formatting
+            _say_as_written(e)
             e.format_for_user(context.console)
             cli.logger.log_safe(
                 "error",
@@ -524,6 +546,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             # active subcommand); otherwise render the rich five-field
             # panel to stderr. Exit code 1 = user error per the catalog
             # contract (0/1/2/3/4 in CHANGELOG).
+            _say_as_written(e)
             if getattr(args, "json", False):
                 sys.stdout.write(e.as_json() + "\n")
             else:
@@ -544,6 +567,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             # same surface as FluidCLIError (stable slug tag + catalog-driven
             # suggestions + docs link) so users get actionable guidance no
             # matter which error class a command raised.
+            _say_as_written(e)
             slug = getattr(e, "error_slug", None)
             cli.logger.log_safe(
                 "error",
@@ -646,15 +670,16 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             # Structured catch for provider errors (before generic Exception)
             if ProviderError is not None and isinstance(e, ProviderError):
+                said = _as_written(str(e))
                 context.console.print(
-                    literal_text(_redact_error_str(f"❌ Provider error: {e}"), "red")
+                    literal_text(_redact_error_str(f"❌ Provider error: {said}"), "red")
                 )
                 cli.logger.log_safe(
                     "error",
                     "Provider error",
                     extra={
                         "cmd": getattr(args, "cmd", None),
-                        "error": str(e),
+                        "error": said,
                         "type": type(e).__name__,
                     },
                 )
@@ -667,15 +692,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 1
 
             # Handle unexpected errors with enhanced context
+            said = _as_written(str(e))
             context.console.print(
-                literal_text(_redact_error_str(f"❌ Unexpected error: {e}"), "red")
+                literal_text(_redact_error_str(f"❌ Unexpected error: {said}"), "red")
             )
             cli.logger.log_safe(
                 "error",
                 "CLI unhandled exception",
                 extra={
                     "cmd": getattr(args, "cmd", "unknown"),
-                    "error": str(e),
+                    "error": said,
                     "type": type(e).__name__,
                 },
             )
@@ -685,7 +711,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 import traceback
 
                 context.console.print("\n[red]Debug traceback:[/red]")
-                context.console.print(literal_text(_redact_error_str(traceback.format_exc())))
+                trace = _as_written(traceback.format_exc())
+                context.console.print(literal_text(_redact_error_str(trace)))
 
             # Provide helpful guidance
             context.console.print("\n[yellow]💡 This appears to be an unexpected error.[/yellow]")

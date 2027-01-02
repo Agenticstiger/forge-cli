@@ -164,9 +164,11 @@ def anchor(document: Any, *parts: Any) -> str:
 def build_issues(result: Any) -> List[Dict[str, Any]]:
     """Every error, warning and note of ``result`` as an ``issues[]`` entry, in that order."""
     from fluid_build import _error_catalog as catalog
+    from fluid_build._written_places import text
 
     meta: Mapping[str, Tuple[str, str, str]] = getattr(result, "issue_meta", None) or {}
     note_parts: Mapping[str, Any] = getattr(result, "note_parts", None) or {}
+    engines = getattr(result, "read_for_engines", None)
     issues: List[Dict[str, Any]] = []
     for severity, attribute in _SEVERITIES:
         for message in getattr(result, attribute, None) or []:
@@ -174,6 +176,9 @@ def build_issues(result: Any) -> List[Dict[str, Any]]:
             # The code is the check's own; advice comes from the generic entry only
             # when that check has none in the catalog (a test keeps that from happening).
             advice = event if catalog.is_catalogued(event) else GENERIC_EVENT
+            advised = catalog.fix_for(advice)
+            if engines is not None:  # the catalog names the places of 0.7.7
+                advised = text(advised, engines)
             issues.append(
                 {
                     "severity": severity,
@@ -181,7 +186,7 @@ def build_issues(result: Any) -> List[Dict[str, Any]]:
                     "pointer": pointer,
                     "message": message,
                     # The check's own fix for this place, when it has one, beats the catalog's.
-                    "fix": fix or catalog.fix_for(advice),
+                    "fix": fix or advised,
                     "example": catalog.example_for(advice, pointer),
                     "docs_url": catalog.docs_url_for(advice),
                 }
