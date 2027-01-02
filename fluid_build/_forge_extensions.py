@@ -956,7 +956,7 @@ def _of_a_sibling(said: str) -> bool:
     """Whether ``said``, a name that is none of Forge's (:func:`_own_topic`), is of another
     product of the same owner, such as ``io.github.agenticstiger.flux.masking``. One that has
     Forge's name in its owner too is a slip, such as ``com.github.agenticstiger.forge.privacy``."""
-    *owner, _topic = said.split(".")
+    owner = said.split(".")[:-1]
     _io, _github, ours, product = _FAMILY.split(".")
     return ours in owner and product not in owner
 
