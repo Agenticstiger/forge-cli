@@ -101,3 +101,36 @@ def parts_of(tree: Tree) -> List[Tuple[str, Tree]]:
     if tree[0] == "STRUCT":
         return list(tree[1].items())
     return [(str(number), part) for number, part in enumerate(tree[1:])]
+
+
+def field_name(name: str) -> str:
+    """The name of a field, as DuckDB gives it in a type: in quotes where it needs them."""
+    return name if name.startswith('"') else f'"{name}"'
+
+
+def field_of(value: str, name: str) -> str:
+    return f"({value}).{field_name(name)}"
+
+
+def converted(value: str, said: Tree, kept: Tree, depth: int = 0) -> str:
+    """``value``, of the type ``said``, as one of ``kept``, which has the same lists and objects, or
+    fewer fields. Only a part that is another one is cast, and a part of ``JSON`` is made of its
+    value: a cast would read a text as JSON, and the way over JSON cuts the digits of a decimal
+    beside it."""
+    if said == kept:
+        return value
+    if kept == NO_VALUE:
+        return "NULL"
+    if kept == "JSON":
+        return f"to_json({value})"
+    if isinstance(said, str) or isinstance(kept, str) or said[0] != kept[0] or said[0] == "MAP":
+        return f"CAST({value} AS {text_of(kept)})"
+    there = dict(parts_of(said))
+    if kept[0] == "[]":
+        each = f"x{depth}"
+        return f"[{converted(each, there['0'], kept[1], depth + 1)} FOR {each} IN {value}]"
+    fields = ", ".join(
+        f"{field_name(name)} := {converted(field_of(value, name), there[name], part, depth)}"
+        for name, part in parts_of(kept)
+    )
+    return f"CASE WHEN {value} IS NOT NULL THEN struct_pack({fields}) END"

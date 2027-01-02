@@ -1308,7 +1308,7 @@ def _union_select(
     else:
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
-        old, new = _declared_types.beside_json(con, old, new, declared_columns)
+        old, new = _declared_types.beside_json(con, old, new, declared_columns, newer)
         _declared_types.refuse_changing_append(con, old, new, declared_columns, stops, newer)
     return f"{old} UNION ALL BY NAME {new}"
 
@@ -1384,6 +1384,7 @@ def _union_rewrite(
     run_id: Optional[str] = None,
     lock_dir: Optional[str] = None,
     stops: bool = True,
+    newer: bool = True,
 ) -> None:
     """Rewrite ``out_path`` as its rows plus those of ``new_relation`` (a table or view).
 
@@ -1391,7 +1392,9 @@ def _union_rewrite(
     :func:`_commit_select`, with the target locked from the first read of the old file
     to the rename: concurrent rewrites of one file run one at a time and lose no row."""
     with _target_lock(out_path, lock_dir):
-        union = _union_select(con, out_path, fmt, new_relation, json_columns, stops=stops)
+        union = _union_select(
+            con, out_path, fmt, new_relation, json_columns, stops=stops, newer=newer
+        )
         _commit_select(con, out_path, fmt, union, run_id)
 
 
@@ -2615,6 +2618,7 @@ def _enforce_late_arrival_split(
                         ctx.run_id,
                         lock_dir,
                         stops=_declared_types.stops_at_a_changed_value(ctx),
+                        newer=from_08_on(ctx.contract.get("fluidVersion")),
                     )
                 elif fmt in _SINK_READERS and not _is_remote_uri(str(late_path_obj)):
                     # Temp file, fsync, rename: a crash never leaves a partial side file.

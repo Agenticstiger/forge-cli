@@ -54,6 +54,8 @@ from fluid_build.providers._duckdb_compat import (
 from fluid_build.providers._duckdb_types import (
     NO_VALUE,
     Tree,
+    field_name,
+    field_of,
     parts_of,
     quoted,
     text_of,
@@ -587,7 +589,7 @@ def _lost(was: str, now: str, first: Tree, every: Tree, ends: Sequence[str] = ()
         return f"TRY_CAST({was} AS {both}) IS DISTINCT FROM TRY_CAST({now} AS {both})"
     had = dict(parts_of(first))
     asked = (
-        _lost(_field(was, name), _field(now, name), had.get(name, NO_VALUE), part, ends)
+        _lost(field_of(was, name), field_of(now, name), had.get(name, NO_VALUE), part, ends)
         for name, part in parts_of(every)
     )
     return "(" + " OR ".join(asked) + ")"
@@ -618,19 +620,10 @@ def _value(
     for name, part in parts_of(kept):
         value = f"CAST(NULL AS {text_of(part)})"  # a field that only the table has
         if name in there:
-            before, after = _field(was, name), _field(now, name)
+            before, after = field_of(was, name), field_of(now, name)
             value = _value(before, after, had.get(name, NO_VALUE), there[name], part, ends)
-        fields.append(f"{_field_name(name)} := {value}")
+        fields.append(f"{field_name(name)} := {value}")
     return f"CASE WHEN {now} IS NOT NULL THEN struct_pack({', '.join(fields)}) END"
-
-
-def _field_name(name: str) -> str:
-    """The name of a field, as DuckDB gives it in a type: in quotes where it needs them."""
-    return name if name.startswith('"') else f'"{name}"'
-
-
-def _field(value: str, name: str) -> str:
-    return f"({value}).{_field_name(name)}"
 
 
 def beside(

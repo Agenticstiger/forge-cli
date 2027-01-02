@@ -8,6 +8,7 @@ FLUID 0.8 on it stops, and before that it says so."""
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -268,10 +269,78 @@ def test_a_column_of_json_takes_a_later_value_of_any_kind(
     work: Path, caplog: Any, later: str, version: str
 ) -> None:
     """DuckDB reads a file with texts alone as text, and then ``"7"`` was 7 as ``JSON``, and a word
-    ended the load."""
+    ended the load. An earlier contract still lands 7, and is told so."""
     first = '{"id": 1, "v": 5}\n{"id": 2, "v": "x"}'
     assert _appended(work, version, first, f'{{"id": 3, "v": {later}}}') == 0
-    assert [row[1] for row in landed()[1]] == ["5", '"x"', later] and _told(caplog) == []
+    lands = "7" if (later, version) == ('"7"', BEFORE) else later
+    assert [row[1] for row in landed()[1]] == ["5", '"x"', lands]
+    assert len(_told(caplog)) == (lands != later)
+
+
+#: The values of a column in each run, where DuckDB 1.5 has the first ones as JSON, or any version.
+KINDS = {
+    "a number, then an object": ("null", "5", '{"a": 1}'),
+    "an object, then a number": ("null", '{"a": 1}', "5"),
+    "a date, then a number": ("null", '"2026-01-05"', "5"),
+    "true, then a number": ("null", "true", "5"),
+    "a large number, then a fraction": ("null", LARGE, "2.5"),
+    "a list of numbers, then one of objects": ("[]", "[5]", '[{"a": 1}]'),
+    "a field of an object": ('{"b": null}', '{"b": 5}', '{"b": {"c": 1}}'),
+}
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("declared", [None, "json"])
+@pytest.mark.parametrize("kinds", KINDS)
+def test_a_column_that_begins_without_a_value_takes_every_kind(
+    work: Path, caplog: Any, kinds: str, declared: Optional[str], version: str
+) -> None:
+    """DuckDB 1.5 writes it as JSON, which holds the values of each later run as they are. The
+    type of the second run is none that the third one has to fit, also where the contract declares
+    the column then."""
+    values = KINDS[kinds]
+    if duckdb.__version__ >= "2" and values[0] != "[]":
+        pytest.skip("it has no JSON for a column of nulls")
+    if declared and values[0] != "null":
+        pytest.skip("a list or an object is another declared type")
+    for number, value in enumerate(values, 1):
+        month(number, "json", value)
+        document = product(version, "json", declared if number == 3 else None)
+        assert load(document, work) == 0, records(work)
+    held = [json.loads(row[1]) for row in _as_json()]
+    assert held == [json.loads(value) for value in values] and _told(caplog) == []
+
+
+def _as_json() -> List[Any]:
+    asked = "SELECT id, to_json(v) FROM 'out/loans.parquet' ORDER BY id"
+    return [(number, said or "null") for number, said in duckdb.sql(asked).fetchall()]
+
+
+@pytest.mark.skipif(duckdb.__version__ >= "2", reason="it has no JSON for a column of nulls")
+@pytest.mark.parametrize("value", ["5", '"2026-01-05"', '[{"z": 1}]'])
+def test_before_08_a_run_of_nulls_alone_makes_json_of_a_column_as_it_did(
+    work: Path, value: str
+) -> None:
+    for number, later in enumerate((value, "null", '{"a": 1}'), 1):
+        month(number, "json", later)
+        assert load(product(BEFORE, "json"), work) == 0
+    assert landed()[0]["v"] == "JSON"
+    assert [json.loads(row[1]) for row in _as_json()] == [json.loads(value), None, {"a": 1}]
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_a_decimal_beside_json_in_an_object_keeps_its_digits(work: Path, version: str) -> None:
+    """The word ended the load. Over JSON the whole object went through a double in DuckDB 1.5."""
+    digits = "12345678901234567.123456789"
+    for number, text in ((1, "'5'::JSON"), (2, "'x'")):
+        value = f"{{'a': {text}, 'd': {digits}::DECIMAL(38, 9), 'l': [{text}]}}"
+        duckdb.sql(f"SELECT {number}::BIGINT AS id, {value} AS v").write_parquet("in.parquet")
+        assert load(product(version, "parquet"), work) == 0, records(work)
+    rows = duckdb.sql("SELECT v.a, v.d, v.l FROM 'out/loans.parquet' ORDER BY id").fetchall()
+    assert [(a, str(d), each) for a, d, each in rows] == [
+        ("5", digits, ["5"]),
+        ('"x"', digits, ['"x"']),
+    ]
 
 
 @pytest.mark.parametrize("version", VERSIONS)

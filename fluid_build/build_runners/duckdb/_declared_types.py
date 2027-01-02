@@ -38,6 +38,7 @@ from fluid_build.providers._duckdb_compat import (
 from fluid_build.providers._duckdb_types import (
     NO_VALUE,
     Tree,
+    converted,
     parts_of,
     quoted,
     text_of,
@@ -1299,11 +1300,19 @@ def structures(con: Any, select_sql: str, names: Sequence[str]) -> Dict[str, Any
     return {n: json.loads(said) if said else "NULL" for n, said in zip(names, found, strict=True)}
 
 
-def beside_json(con: Any, old_sql: str, new_sql: str, declared: Sequence[str]) -> Tuple[str, str]:
+def beside_json(
+    con: Any, old_sql: str, new_sql: str, declared: Sequence[str], newer: bool = True
+) -> Tuple[str, str]:
     """``old_sql``, the rows of a Parquet file, and ``new_sql``, those that are added, with one type
-    for a column that one of them has as JSON, or for a part of it. A side that has no value of it
-    yet gets the type of the other one. Where the file has one, each new value is written as JSON,
-    but for a column of ``declared``, which has a type of its own."""
+    for a column that one of them has as JSON, or for a part of it.
+
+    JSON holds every kind of value, so what the file has as JSON stays it, also where it has no
+    value yet, and each new value is written as JSON. New rows without a value get the type of the
+    file. A column of ``declared`` has a type of its own, and a file without a value of it takes
+    that one.
+
+    Without ``newer``, for a contract before FLUID 0.8, this is only for a column at which the plain
+    ``UNION ALL`` ends: each other one gets the type that it always got."""
     old = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {old_sql}").fetchall()}
     new = {str(r[0]): str(r[1]) for r in con.execute(f"DESCRIBE {new_sql}").fetchall()}
     called = {name.lower(): name for name in new}
@@ -1314,19 +1323,24 @@ def beside_json(con: Any, old_sql: str, new_sql: str, declared: Sequence[str]) -
         if "JSON" in was + new[called[name.lower()]] and not has_no_value(was)
         if not has_no_value(new[called[name.lower()]])
     }
+    if not newer:
+        joined = {name: _joined_type(con, old[name], new[there]) for name, there in both.items()}
+        ends = {name for name, said in joined.items() if not said}
+        ends.update(_ending_casts(con, old_sql, {n: joined[n] for n in both if n not in ends}))
+        rows = {there: joined[name] for name, there in both.items() if name not in ends}
+        ended = set(_ending_casts(con, new_sql, rows))
+        both = {name: there for name, there in both.items() if name in ends or there in ended}
     held = structures(con, old_sql, list(both))
     added = structures(con, new_sql, list(both.values()))
     own = {name.lower() for name in declared}
     of_file, of_rows = [], []
     for name, there in both.items():
-        was, now = tree_of(old[name]), tree_of(new[there])
-        in_file, in_rows = _beside(was, now, held[name], added[there])
+        was, now, is_own = tree_of(old[name]), tree_of(new[there]), name.lower() in own
+        in_file, in_rows = _beside(was, now, held[name], added[there], is_own)
         if in_file != was:
-            of_file.append(f"CAST({quoted(name)} AS {text_of(in_file)}) AS {quoted(name)}")
-        if in_rows != now and (name.lower() not in own or added[there] == "NULL"):
-            of_rows.append(
-                f"CAST(to_json({quoted(there)}) AS {text_of(in_rows)}) AS {quoted(there)}"
-            )
+            of_file.append(f"{converted(quoted(name), was, in_file)} AS {quoted(name)}")
+        if in_rows != now and (not is_own or added[there] == "NULL"):
+            of_rows.append(f"{converted(quoted(there), now, in_rows)} AS {quoted(there)}")
     if of_file:
         old_sql = f"SELECT * REPLACE ({', '.join(of_file)}) FROM ({old_sql})"  # nosec B608
     if of_rows:
@@ -1334,10 +1348,25 @@ def beside_json(con: Any, old_sql: str, new_sql: str, declared: Sequence[str]) -
     return old_sql, new_sql
 
 
-def _beside(was: Tree, now: Tree, held: Any, added: Any) -> Tuple[Tree, Tree]:
+def _ending_casts(con: Any, select_sql: str, types: Mapping[str, str]) -> List[str]:
+    """The columns of ``types`` at which a cast of ``select_sql`` to their type ends."""
+
+    def ends(names: Sequence[str]) -> bool:
+        listed = ", ".join(f"max(hash(CAST({quoted(n)} AS {types[n]})))" for n in names)
+        try:
+            con.execute(f"SELECT {listed} FROM ({select_sql})").fetchall()  # nosec B608
+        except Exception:  # noqa: BLE001 - its text can hold a value
+            return True
+        return False
+
+    return [name for name in types if ends([name])] if types and ends(list(types)) else []
+
+
+def _beside(was: Tree, now: Tree, held: Any, added: Any, own: bool) -> Tuple[Tree, Tree]:
     """The types that a column gets in the file, which has it as ``was``, and in the new rows, which
-    have it as ``now``. ``held`` and ``added`` are what :func:`structures` says of both."""
-    if held == "NULL" and "HUGEINT" not in text_of(now):  # a Parquet file would round it
+    have it as ``now``. ``held`` and ``added`` are what :func:`structures` says of both, and an
+    ``own`` column is read as declared."""
+    if held == "NULL" and (own or was != "JSON"):
         return now, now
     if "NULL" in (held, added) or was == "JSON":
         return was, was
@@ -1346,7 +1375,7 @@ def _beside(was: Tree, now: Tree, held: Any, added: Any) -> Tuple[Tree, Tree]:
     parts, there = dict(parts_of(was)), dict(parts_of(now))
     for name in parts.keys() & there.keys():
         sides = _inside(was, name, held), _inside(now, name, added)
-        parts[name], there[name] = _beside(parts[name], there[name], *sides)
+        parts[name], there[name] = _beside(parts[name], there[name], *sides, own)
     if was[0] == "STRUCT":
         return ("STRUCT", parts), ("STRUCT", there)
     return (was[0], *parts.values()), (was[0], *there.values())
