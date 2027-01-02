@@ -26,10 +26,11 @@ from fluid_build.util.ref_confinement import format_pointer as json_pointer
 _LISTS = ("errors", "warnings", "notes")
 #: ``exposes[orders].contract.dq.rules[late]``, ``builds[load].properties.stream``, and
 #: ``/exposes/0/contract/dq/rules/1``.
-_DOTTED = re.compile(r"(?:exposes|builds)\[[^\]\s]+\](?:\.[A-Za-z_][\w-]*|\[[^\]\s]*\])*")
+_DOTTED = re.compile(r"(?:exposes|builds|consumers)\[[^\]\s]+\](?:\.[A-Za-z_][\w-]*|\[[^\]\s]*\])*")
 #: The parts of the contract itself; a URL that holds one of these words is no pointer.
 _POINTER = re.compile(
-    r"(?:/(?:exposes|builds)/\d+|(?<![\w.~%/-])/(?:alerts|orchestration))(?:/[\w~.-]*[\w~-])*"
+    r"(?:/(?:exposes|builds|consumers)/\d+"
+    r"|(?<![\w.~%/-])/(?:alerts|orchestration|privacy(?!\w|-|\.\w)))(?:/[\w~.-]*[\w~-])*"
 )
 _SEGMENT = re.compile(r"\[([^\]]*)\]|\.?([A-Za-z_][\w-]*)")
 #: A place of 0.7.7 that a message names without saying which expose or build: its extension,
@@ -59,6 +60,13 @@ _BARE = {
     "iceberg.maintenance": ("OPERATIONS", "icebergMaintenance"),
     "execution.runtime.resources.computeClass": ("SNOWFLAKE", "computeClass"),
     "resources.computeClass": ("SNOWFLAKE", "computeClass"),
+    "policy.privacy.contributorKey": ("PRIVACY", "contributorKey"),
+    "policy.privacy.sensitiveSums": ("PRIVACY", "sensitiveSums"),
+    "policy.privacy.perturbation": ("PRIVACY", "perturbation"),
+    **{
+        f"privacy.{member}": ("PRIVACY", f"privacy.{member}")
+        for member in ("unit", "maxRho", "formalDpRequired", "minimumCell", "sensitiveColumns")
+    },
 }
 #: One of them on its own, or behind the ``builds[].`` of a hint.
 _HINT = re.compile(

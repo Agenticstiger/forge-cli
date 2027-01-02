@@ -40,7 +40,9 @@ from . import _schema_versions, _spec_results, _tool_parts, _written_places
 from ._forge_extensions import (
     ExtensionNotRead,
     as_written,
+    at_old_places_only,
     for_findings,
+    misnamed,
     no_place,
     shown_pointer,
     unlisted,
@@ -1129,14 +1131,21 @@ def _check_forge_extensions(
 ) -> Tuple[Dict[str, Any], bool]:
     """Forge's extensions of ``contract``, a written one: an error for each thing their
     schemas refuse, at its JSON Pointer, and else for what cannot be read. Gives the form
-    for the engines (``contract`` itself when it cannot be read) and whether there was no
-    error."""
+    for the engines (``contract`` without these extensions when one cannot be read, for the
+    checks of the rest) and whether there was no error."""
     if not _schema_versions.from_08_on(contract.get("fluidVersion")):
         return contract, True
     for path, said in unread(contract):
         result.add_warning(
             f"{shown_pointer(path)}: {said}",
             event="contract_extension_unread",
+            pointer=json_pointer(list(path)),
+        )
+    wrong = misnamed(contract)
+    for path, said in wrong:
+        result.add_error(
+            f"{shown_pointer(path)}: {said}",
+            event="contract_extension_not_read",
             pointer=json_pointer(list(path)),
         )
     # The root ``then`` of a schema asks for requiredExtensions; that is said in plain words.
@@ -1156,11 +1165,11 @@ def _check_forge_extensions(
         )
     missing = _add_required_extension_errors(contract, result)
     try:
-        return for_findings(contract), not found and not missing
+        return for_findings(contract), not (found or missing or wrong)
     except ExtensionNotRead as exc:
         if not found:  # else the schema has said it
             result.add_error(str(exc), event="contract_extension_not_read", pointer=exc.pointer)
-        return contract, False
+        return at_old_places_only(contract), False
 
 
 class FluidSchemaManager:

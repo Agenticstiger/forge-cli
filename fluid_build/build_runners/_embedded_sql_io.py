@@ -1151,7 +1151,10 @@ def _landed_exposes(
 
 def refuse_unapplied_masking(contract: Mapping[str, Any], build: Mapping[str, Any]) -> None:
     """Raise :class:`MaskingNotAppliedError` when a landed expose declares masking."""
+    from fluid_build._forge_extensions import refuse_unread
+
     for expose in _landed_exposes(contract, build):
+        refuse_unread(expose)
         policy = expose.get("policy") if isinstance(expose.get("policy"), Mapping) else {}
         privacy = policy.get("privacy") if isinstance(policy.get("privacy"), Mapping) else {}
         masking = privacy.get("masking") if isinstance(privacy, Mapping) else None

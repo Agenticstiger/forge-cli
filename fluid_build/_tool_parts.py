@@ -172,7 +172,7 @@ def pointer(path: Path) -> str:
 
 def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
     """What a person reads about one part: where it stands, why it is refused, what to do."""
-    from ._forge_extensions import TASK_RUNNER_OF_A_BUILD, place_in_extension
+    from ._forge_extensions import TASK_RUNNER_OF_A_BUILD, core_value, place_in_extension
 
     if path == ("orchestration", "airflow", "taskRunner"):
         return f"{pointer(path)}: {TASK_RUNNER_OF_A_BUILD}."
@@ -180,9 +180,11 @@ def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
     stands = place_in_extension(contract, path)
     if stands is not None:
         extension, place = stands
+        core = core_value(contract, path)
+        beside = f", and the contract says {core!r} here" if core is not None else ""
         return (
             f"{pointer(path)}: in fluidVersion {version} this part ({name}) stands in the "
-            f"extension {extension}, at {pointer(place)}."
+            f"extension {extension}, at {pointer(place)}{beside}."
         )
     return (
         f"{pointer(path)}: this part ({name}) has no place here in fluidVersion {version}. It "

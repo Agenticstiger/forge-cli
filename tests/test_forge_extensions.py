@@ -42,6 +42,8 @@ def _column(rng: random.Random, name: str, depth: int = 0) -> Dict[str, Any]:
         column["extensions"] = {"com.example.costs": {"note": name}}
     if rng.random() < 0.3:
         column["protobuf"] = {"field": rng.randint(1, 99)}
+    if rng.random() < 0.3:
+        column["placeholders"] = {"values": [f"TBD_{name}"], "mustBe": rng.randint(0, 3)}
     if depth < 2 and rng.random() < 0.3:
         column["fields"] = [_column(rng, f"{name}_{i}", depth + 1) for i in _some(rng, 3)]
     if depth < 2 and rng.random() < 0.2:
@@ -80,7 +82,53 @@ def _expose(rng: random.Random, name: str) -> Dict[str, Any]:
             if rng.random() < 0.5:
                 tie["minChildren"] = rng.randint(0, 2)
         expose["semantics"] = {"entities": entities, "relationships": ties}
+    if rng.random() < 0.7:
+        expose["policy"] = _policy(rng)
+    if rng.random() < 0.2:
+        expose["producer"] = {"kind": "external", "system": name}
+    if rng.random() < 0.2:
+        expose["kind"] = "data_profile"
+        expose["profile"] = {"source": name, "disclosure": {"minCellSize": rng.randint(5, 50)}}
     return expose
+
+
+def _mask(rng: random.Random, number: int) -> Dict[str, Any]:
+    """A mask of the core, or one that distorts."""
+    strategy = rng.choice(["hash", "mask", "encrypt", "scale", "shift", "permute"])
+    mask: Dict[str, Any] = {"column": f"c{number}", "strategy": strategy}
+    if strategy in ("scale", "shift", "permute") and rng.random() < 0.6:
+        mask["params"] = {"family": f"f{number}", "secretEnv": "FLUID_DISTORTION_EXAMPLE"}
+    return mask
+
+
+def _policy(rng: random.Random) -> Dict[str, Any]:
+    """A policy with some masks and the parts beside them, or without a ``privacy``."""
+    policy: Dict[str, Any] = {}
+    if rng.random() < 0.3:
+        policy["classification"] = "Confidential"
+    privacy: Dict[str, Any] = {}
+    masks = [_mask(rng, i) for i in _some(rng, 5)]
+    if masks:
+        privacy["masking"] = masks
+    if rng.random() < 0.4:
+        privacy["contributorKey"] = ["c0"]
+    if rng.random() < 0.3:
+        privacy["sensitiveSums"] = "perturb"
+        privacy["perturbation"] = {"groupBy": ["c1"], "basePercent": 12}
+    if rng.random() < 0.2:
+        privacy["rowLevelPolicy"] = "c0 = 'x'"
+    if privacy:
+        policy["privacy"] = privacy
+    return policy
+
+
+def _consumer(rng: random.Random, number: int) -> Dict[str, Any]:
+    consumer: Dict[str, Any] = {"name": f"reader_{number}", "type": "application"}
+    if rng.random() < 0.6:
+        consumer["audience"] = rng.choice(["internal", "external"])
+    if rng.random() < 0.6:
+        consumer["clearance"] = rng.choice(["public", "internal", "confidential", "restricted"])
+    return consumer
 
 
 def _binding(rng: random.Random, name: str) -> Dict[str, Any]:
@@ -176,13 +224,17 @@ def _operate(contract: Dict[str, Any], rng: random.Random) -> Dict[str, Any]:
 def _old(seed: int) -> Dict[str, Any]:
     """A contract of 0.7.7 with the parts of every extension wherever it takes them."""
     rng = random.Random(seed)
-    contract = {
+    contract: Dict[str, Any] = {
         "fluidVersion": "0.7.7",
         "kind": "DataProduct",
         "id": "library.loans",
         "builds": [_build(rng, i) for i in _some(rng, 3)],
         "exposes": [_expose(rng, f"out_{i}") for i in range(rng.randint(1, 3))],
     }
+    if rng.random() < 0.3:
+        contract["privacy"] = {"minimumCellSize": rng.randint(10, 90)}
+    if rng.random() < 0.5:
+        contract["consumers"] = [_consumer(rng, i) for i in _some(rng, 3)]
     return _operate(contract, random.Random(f"operations {seed}"))
 
 
@@ -282,24 +334,30 @@ def test_each_value_is_found_where_its_author_wrote_it(seed: int) -> None:
 
 
 def _in_any_order(new: Dict[str, Any], rng: random.Random) -> int:
-    """Write the conditions of each output in another order, each with its place among the rules:
-    the same contract for the engines. How many outputs have an order that does not rise."""
+    """Write the conditions and the masks of each output in another order, each with its place
+    among the others: the same contract for the engines. How many lists have an order that does
+    not rise."""
     found = 0
     for expose in new["exposes"]:
-        held = expose.get("extensions", {}).get(RULES, {})
-        conditions = held.get("conditions", [])
-        rest = len(_at(expose, ("contract",)).get("dq", {}).get("rules", []))
-        places = held.get("conditionPositions") or [rest + i for i in range(len(conditions))]
-        pairs = list(zip(places, conditions, strict=True))
-        rng.shuffle(pairs)
-        if pairs:
-            held["conditionPositions"] = [place for place, _rule in pairs]
-            held["conditions"] = [rule for _place, rule in pairs]
-            found += held["conditionPositions"] != sorted(places)
+        rules = _at(expose, ("contract",)).get("dq", {}).get("rules", [])
+        masks = expose.get("policy", {}).get("privacy", {}).get("masking", [])
+        for name, member, positions, core in (
+            (RULES, "conditions", "conditionPositions", rules),
+            (ext.PRIVACY, "masking", "maskingPositions", masks),
+        ):
+            held = expose.get("extensions", {}).get(name, {})
+            ours = held.get(member, [])
+            places = held.get(positions) or [len(core) + i for i in range(len(ours))]
+            pairs = list(zip(places, ours, strict=True))
+            rng.shuffle(pairs)
+            if pairs:
+                held[positions] = [place for place, _entry in pairs]
+                held[member] = [entry for _place, entry in pairs]
+                found += held[positions] != sorted(places)
     return found
 
 
-def test_the_conditions_may_stand_in_any_order() -> None:
+def test_the_conditions_and_masks_may_stand_in_any_order() -> None:
     shuffled = 0
     for seed in range(120):
         new = _new(seed)
@@ -364,6 +422,61 @@ def test_a_name_of_forge_that_it_does_not_read_is_told(name: str, meant: str) ->
     assert said.endswith(f"so it has no effect. {meant}")
     assert ext.for_engines(new) is new
     assert ext.unread({**new, "fluidVersion": "0.7.7"}) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "meant"),
+    [
+        ("io.github.agenticstiger.forge.privcy", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.Privacy", ext.PRIVACY),
+        ("IO.github.agenticstiger.forge.privacy", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.privacy-rules", ext.PRIVACY),
+        ("io.github.agenticstiger.forgeprivacy", ext.PRIVACY),
+        ("io.github.agenticstiger.privacy", ext.PRIVACY),
+        ("io.github.agenticstigr.forge.privacy", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.privacy ", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.profile", ext.PROFILES),
+        ("io.github.agenticstigerforge.profiles", ext.PROFILES),
+    ],
+)
+@pytest.mark.parametrize("where", ["contract", "consumer", "output", "environment"])
+def test_a_name_that_is_nearly_one_that_protects_is_refused(
+    name: str, meant: str, where: str
+) -> None:
+    held = {"extensions": {name: {"masking": []}}}
+    places: Dict[str, Tuple[Dict[str, Any], Tuple[Any, ...]]] = {
+        "contract": (_contract({}, **held), ()),
+        "consumer": (_contract({}, consumers=[held]), ("consumers", 0)),
+        "output": (_contract(held), ("exposes", 0)),
+        "environment": (_contract({}, environments={"prod": held}), ("environments", "prod")),
+    }
+    new, owner = places[where]
+
+    ((path, said),) = ext.misnamed(new)
+
+    assert path == (*owner, "extensions", name) and said.endswith(f"Write {meant}.")
+    assert ext.unread(new) == [], "said once"
+    assert said in _refused(new)
+    assert ext.for_findings(new) is new, "a check that only reports says it itself"
+    assert ext.for_engines({**new, "fluidVersion": "0.7.7"}) == {**new, "fluidVersion": "0.7.7"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "io.github.agenticstiger.forge.producer",
+        "io.github.agenticstiger.forge.placeholder",
+        "io.github.agenticstiger.forge.data-rule",
+        "io.github.agenticstiger.costs",
+        "com.example.privacy",
+        "org.example.forge.profiles",
+    ],
+)
+def test_another_name_is_passed_over_as_fluid_lets_a_tool_do(name: str) -> None:
+    new = _contract({"extensions": {name: {}}})
+
+    assert ext.misnamed(new) == []
+    assert ext.for_engines(new) is new
 
 
 def test_a_refusal_cuts_a_name_that_is_too_long_to_read() -> None:

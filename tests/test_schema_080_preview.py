@@ -20,6 +20,10 @@ from fluid_build._forge_extensions import (
     DATA_RULES,
     KAFKA,
     OPERATIONS,
+    PLACEHOLDERS,
+    PRIVACY,
+    PRODUCERS,
+    PROFILES,
     SNOWFLAKE,
     SPARK,
     STREAMS,
@@ -234,6 +238,17 @@ _HELD = {
     "builds/*/execution/orchestration/airflow/taskRunner": OPERATIONS,
     "exposes/*/iceberg/maintenance": OPERATIONS,
     "builds/*/execution/runtime/resources/computeClass": SNOWFLAKE,
+    "privacy": PRIVACY,
+    "consumers/*/audience": PRIVACY,
+    "consumers/*/clearance": PRIVACY,
+    "exposes/*/policy/privacy/contributorKey": PRIVACY,
+    "exposes/*/policy/privacy/masking/*/strategy": PRIVACY,
+    "exposes/*/policy/privacy/perturbation": PRIVACY,
+    "exposes/*/policy/privacy/sensitiveSums": PRIVACY,
+    "exposes/*/contract/schema/*/placeholders": PLACEHOLDERS,
+    "exposes/*/kind": PROFILES,
+    "exposes/*/profile": PROFILES,
+    "exposes/*/producer": PRODUCERS,
 }
 
 
@@ -257,8 +272,8 @@ def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
     if place == _OF_A_BUILD:
         assert "a task runner is not read at the contract" in errors[0]
     elif place in _HELD:  # a part Forge reads: where it stands now
-        owners = {"builds": "/builds/0/", "exposes": "/exposes/0/"}
-        owner = owners.get(place.split("/")[0], "/")
+        holder = place.partition("/")[0]
+        owner = f"/{holder}/0/" if holder in ("builds", "consumers", "exposes") else "/"
         assert f"stands in the extension {_HELD[place]}, at {owner}" in errors[0]
     else:
         assert "comes back as an extension of Forge" in errors[0]

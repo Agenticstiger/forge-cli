@@ -1,0 +1,630 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "group": "io.github.agenticstiger.forge.producers",
+  "description": "An output that something outside the product writes.",
+  "cases": [
+    {
+      "description": "an external producer",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external",
+                  "system": "billing"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "without a system",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "two outputs",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external",
+                  "system": "billing"
+                }
+              }
+            }
+          },
+          {
+            "exposeId": "stations",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/stations.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external",
+                  "system": "billing"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "moved from 0.7.7, contract-facts: an output that something else writes",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external",
+                  "system": "station controllers",
+                  "description": "One record per trip."
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "without requiredExtensions",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external",
+                  "system": "billing"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "",
+          "keyword": "required",
+          "detail": "requiredExtensions"
+        }
+      ]
+    },
+    {
+      "description": "at the contract",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "extensions": {
+          "io.github.agenticstiger.forge.producers": {
+            "producer": {
+              "kind": "external",
+              "system": "billing"
+            }
+          }
+        },
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/extensions/io.github.agenticstiger.forge.producers",
+          "keyword": "not"
+        }
+      ]
+    },
+    {
+      "description": "empty",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {}
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.producers",
+          "keyword": "minProperties"
+        }
+      ]
+    },
+    {
+      "description": "another kind",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "internal"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.producers/producer/kind",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "description": "unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "produser": {}
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.producers",
+          "keyword": "additionalProperties",
+          "detail": "produser"
+        }
+      ]
+    },
+    {
+      "description": "in an environment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "topic",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {
+                "producer": {
+                  "kind": "external",
+                  "system": "billing"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.producers"
+        ],
+        "environments": {
+          "prod": {
+            "extensions": {
+              "io.github.agenticstiger.forge.producers": {}
+            }
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/environments/prod/extensions/io.github.agenticstiger.forge.producers",
+          "keyword": "not"
+        }
+      ]
+    }
+  ]
+}

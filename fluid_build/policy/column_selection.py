@@ -28,7 +28,8 @@ are not a list of tag words while a tag selects) raises :class:`ColumnSelectionE
 reader refuses: it never reads such an entry as covering no column. An entry that holds both ``columns`` and ``tag``, which the schema and ``fluid apply``
 refuse, covers both here, so a reader that meets one anyway restricts more, never less.
 
-This module imports nothing from ``fluid_build``, so light readers stay light.
+This module imports nothing from ``fluid_build`` before an expose has an extension, so light
+readers stay light.
 """
 
 from __future__ import annotations
@@ -323,6 +324,10 @@ def restricted_columns(exposure: Any) -> Dict[str, str]:
         for column in (name, *covered):
             found.setdefault(column, at)
 
+    if isinstance(exposure, Mapping) and exposure.get("extensions"):
+        from fluid_build._forge_extensions import refuse_unread  # only where there is one
+
+        refuse_unread(exposure)
     policy = (exposure.get("policy") if isinstance(exposure, Mapping) else None) or {}
     authz = (policy.get("authz") if isinstance(policy, Mapping) else None) or {}
     for at, block in (("policy", policy), ("policy.authz", authz)):

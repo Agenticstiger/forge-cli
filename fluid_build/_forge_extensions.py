@@ -56,6 +56,14 @@ KAFKA = "io.github.agenticstiger.forge.kafka"
 OPERATIONS = "io.github.agenticstiger.forge.operations"
 #: The extension of the compute class of a Snowflake build.
 SNOWFLAKE = "io.github.agenticstiger.forge.snowflake"
+#: The extension of the owner's rules for releases, of who a consumer is, and of distorting masks.
+PRIVACY = "io.github.agenticstiger.forge.privacy"
+#: The extension of stand-ins for values that are not known yet.
+PLACEHOLDERS = "io.github.agenticstiger.forge.placeholders"
+#: The extension of an output that is a data profile.
+PROFILES = "io.github.agenticstiger.forge.profiles"
+#: The extension of an output that something outside the product writes.
+PRODUCERS = "io.github.agenticstiger.forge.producers"
 
 #: What to say of a task runner that the contract itself has: no version reads one there.
 TASK_RUNNER_OF_A_BUILD = (
@@ -236,7 +244,7 @@ def _without(node: Mapping[str, Any], path: Tuple[str, ...]) -> Dict[str, Any]:
     return {**node, step: _without(below, rest)} if isinstance(below, Mapping) else dict(node)
 
 
-# ── the three kinds of a part ─────────────────────────────────────────────────
+# ── the kinds of a part ─────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -253,6 +261,8 @@ class _Member:
     #: What FLUID 0.7.7 asked the object to say beside the part, so that it means something:
     #: the place of the engine of an ``orchestration``.
     needs: Tuple[str, ...] = ()
+    #: Whether an export, a catalog entry and a page say it, as they do of 0.7.7.
+    told: bool = False
 
     @property
     def members(self) -> Tuple[str, ...]:
@@ -286,6 +296,10 @@ class _Member:
     def take(self, node: Any, read: "_Read") -> Any:
         """``node`` without the part at its old place."""
         return _without(node, self.old)
+
+    def tell(self, node: Any, read: "_Read") -> Any:
+        """``node`` with what others may learn of the part at its old place, and no more."""
+        return node if self.told else self.take(node, read)
 
     def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
         """Where ``path`` stands in the extension; ``None`` when it is not in this part."""
@@ -323,6 +337,8 @@ class _Entries:
     #: Each member that tells them from the others, with the values that do.
     where: Mapping[str, Tuple[str, ...]]
     positions: str
+    #: The members of an entry that an export, a catalog entry and a page say.
+    told: Tuple[str, ...] = ()
 
     @property
     def members(self) -> Tuple[str, ...]:
@@ -382,8 +398,20 @@ class _Entries:
             return node
         return _with(node, self.old, [entry for entry in entries if not self.is_one(entry)])
 
+    def tell(self, node: Any, read: "_Read") -> Any:
+        entries = _get(node, self.old)
+        if not self.told or not isinstance(entries, list):
+            return self.take(node, read)
+        said = [
+            {key: entry[key] for key in self.told if key in entry} if self.is_one(entry) else entry
+            for entry in entries
+        ]
+        return _with(node, self.old, said)
+
     def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
         end, places = len(self.old), read.put.get(self.new, [])
+        if path == self.old and "/".join(self.old) in read.made:
+            return (self.new,)  # the whole list stands in the extension
         if path[:end] != self.old or len(path) == end or not isinstance(path[end], int):
             return None
         index, below = path[end], path[end + 1 :]
@@ -404,9 +432,10 @@ class _Entries:
             return node
         rest = [entry for entry in entries if not self.is_one(entry)]
         node = _with(node, self.old, rest)
-        for end in range(len(self.old), 1, -1):  # what held nothing else goes
-            if not _get(node, self.old[:end]):
-                node = _without(node, self.old[:end])
+        for end in range(len(self.old), 0, -1):  # what held nothing else goes
+            if self.old[:end] == ("contract",) or _get(node, self.old[:end]):
+                break
+            node = _without(node, self.old[:end])
         node = _with(node, ("extensions", name, self.new), [entries[i] for i in places])
         if places[0] >= len(rest):  # they stood at the end
             return node
@@ -463,6 +492,9 @@ class _Named:
         ]
         return _with(node, self.holder, entries) if entries else node
 
+    def tell(self, node: Any, read: "_Read") -> Any:
+        return self.take(node, read)
+
     def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
         end, places = len(self.holder), read.put.get(self.new, [])
         if path[:end] != self.holder or path[end + 1 : end + 2] != (self.member,):
@@ -502,7 +534,56 @@ class _Named:
         return _with(node, self.holder, entries) if entries else node
 
 
-_Part = Union[_Member, _Entries, _Named]
+@dataclass(frozen=True)
+class _Value:
+    """A value that the core does not have. The core says ``core`` at that place, which stands for
+    what the extension says."""
+
+    old: Tuple[str, ...]
+    new: str
+    values: Tuple[str, ...]
+    core: str
+
+    @property
+    def members(self) -> Tuple[str, ...]:
+        return (self.new,)
+
+    def present(self, content: Mapping[str, Any]) -> bool:
+        return self.new in content
+
+    def put(self, node: Any, content: Mapping[str, Any], here: Steps, read: "_Read") -> Any:
+        where, place = (*here, self.new), ".".join(self.old)
+        if content[self.new] not in self.values:
+            raise ExtensionNotRead(where, f"this is {' or '.join(self.values)}.")
+        if _get(node, self.old) != self.core:
+            raise ExtensionNotRead(
+                where,
+                f"beside this extension the contract says {place}: {self.core}, so that a tool "
+                "without the extension takes it for nothing else.",
+            )
+        return _with(node, self.old, content[self.new])
+
+    def take(self, node: Any, read: "_Read") -> Any:
+        return _with(node, self.old, self.core)
+
+    def tell(self, node: Any, read: "_Read") -> Any:
+        return node  # the core's word alone would say that the output is something else
+
+    def written(self, path: Steps, read: "_Read") -> Optional[Steps]:
+        return (self.new,) if self.new in read.content and path == self.old else None
+
+    def moves(self, node: Any) -> Iterator[Tuple[Steps, Steps]]:
+        if _get(node, self.old) in self.values:
+            yield self.old, (self.new,)
+
+    def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
+        value = _get(node, self.old)
+        if value not in self.values:
+            return node
+        return _with(_with(node, self.old, self.core), ("extensions", name, self.new), value)
+
+
+_Part = Union[_Member, _Entries, _Named, _Value]
 
 #: In front of a path that stays at its place, and only has another number in a list.
 _ABOVE: Any = object()
@@ -527,14 +608,17 @@ def _room(node: Any, place: Tuple[str, ...], kind: type, where: Steps, made: Lis
 def _part(row: Mapping[str, Any]) -> _Part:
     """One row of the table."""
     old, new = tuple(row["old"].split("/")), tuple(row["new"].split("/"))
+    told = row.get("told", ())
+    if "core" in row:
+        return _Value(old, new[0], tuple(row["values"]), row["core"])
     if "where" in row:
         where = {key: tuple(values) for key, values in row["where"].items()}
-        return _Entries(old[:-1], new[0], where, row["positions"])
+        return _Entries(old[:-1], new[0], where, row["positions"], tuple(told))
     if "*" in old:
         return _Named(old[: old.index("*")], old[-1], new[0])
     of = {key: tuple(values) for key, values in row.get("of", {}).items()}
     needs = tuple(row["needs"].split("/")) if "needs" in row else ()
-    return _Member(old, new, of, needs)
+    return _Member(old, new, of, needs, bool(told))
 
 
 @lru_cache(maxsize=1)
@@ -582,6 +666,11 @@ class ForgeExtension:
     #: ``when it says so``.
     required: str
     description: str
+
+
+def protecting() -> FrozenSet[str]:
+    """The extensions whose parts can limit access or hide values."""
+    return frozenset(name for name, row in _entries().items() if row["protects"])
 
 
 def forge_extensions() -> Tuple[ForgeExtension, ...]:
@@ -650,6 +739,11 @@ def unlisted(contract: Any) -> List[Tuple[str, Steps]]:
 
 def why_required(name: str) -> str:
     """What to say at the place for which ``requiredExtensions`` has to list ``name``."""
+    if name in protecting():
+        return (
+            f"add {name} to requiredExtensions: a tool that does not know this extension would "
+            "build, serve or share the data without what it protects."
+        )
     return (
         f"add {name} to requiredExtensions: a tool that does not know this extension would "
         "build something else without this part."
@@ -722,6 +816,72 @@ def refuse_read(contract: Any) -> None:
             raise ExtensionNotRead(path, "this has the form for the engines already.")
 
 
+def refuse_unread(node: Any, *more: str) -> None:
+    """Refuse ``node``, a contract, an output or a consumer that an engine is about to act on, when
+    an extension in it that protects, or one of ``more``, was not read: its part is not at the
+    place where the engine looks, so the engine would take the data for unprotected.
+
+    Raises:
+        ExtensionNotRead: with the place below ``node``.
+    """
+    extensions = _get(node, ("extensions",))
+    if not isinstance(extensions, Mapping):
+        return
+    for name, content in extensions.items():
+        if (name in protecting() or name in more) and not _marked(content):
+            raise ExtensionNotRead(
+                ("extensions", name),
+                "this has the written form, in which no engine reads what the extension "
+                "says. fluid_build.api.expand_extensions gives the form for the engines.",
+            )
+
+
+#: How like the name of an extension another name is when it is taken for a slip of the pen.
+_NEAR, _NEAR_WHOLE = 0.6, 0.8
+
+
+def _nearest(said: str, known: Mapping[str, str], least: float) -> Optional[str]:
+    """The extension whose text in ``known`` (``{text: name}``) is most like ``said``."""
+    from difflib import get_close_matches
+
+    near = get_close_matches(said[:200], known, 1, least)
+    return known[near[0]] if near else None
+
+
+def _protecting_meant(name: str) -> Optional[str]:
+    """The extension that protects whose name ``name``, one that Forge does not read, nearly is."""
+    said, every, guards = name.casefold(), sorted(names()), protecting()
+    topics = {each[len(_FAMILY) + 1 :]: each for each in every}
+    if said.startswith(_FAMILY) or _FAMILY.split(".")[2] in said:
+        topic = said[len(_FAMILY) :] if said.startswith(_FAMILY) else said.rsplit(".", 1)[-1]
+        topic = topic.strip(" .-_/")
+        for text, each in topics.items():
+            if each in guards and text in topic:
+                return each
+        meant = _nearest(topic, topics, _NEAR)
+    else:
+        meant = _nearest(said, {each: each for each in every}, _NEAR_WHOLE)
+    return meant if meant in guards else None
+
+
+def misnamed(contract: Any) -> List[Tuple[Steps, str]]:
+    """``(its path, what to say)`` of each extension in a contract of 0.8.0 whose name is nearly
+    that of one of Forge that protects. FLUID lets a tool pass over a name that it does not know;
+    here that would pass over what the author wanted hidden, so Forge refuses the name."""
+    if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
+        return []
+    found: List[Tuple[Steps, str]] = []
+    for path, _content in _extensions(contract):
+        meant = None if path[-1] in names() else _protecting_meant(str(path[-1]))
+        if meant is not None:
+            said = (
+                "this version of Forge reads no extension of this name, and it is nearly the name "
+                f"of one that protects data. Write {meant}."
+            )
+            found.append((path, said))
+    return found
+
+
 def _topics_of_no_topic(contract: Any) -> List[Tuple[Steps, str]]:
     """``(its path, what to say)`` of each topic in the Kafka extension of a binding that is no
     Kafka topic, where nothing reads it."""
@@ -753,23 +913,19 @@ def unread(contract: Any) -> List[Tuple[Steps, str]]:
     """``(its path, what to say)`` of what a contract of 0.8.0 says in an extension of Forge and
     nothing reads: an extension of a name that this version does not know (a slip of the pen, or
     one of a later version; FLUID lets a tool pass over one that the contract does not require),
-    and a topic of a binding that is no Kafka topic."""
+    and a topic of a binding that is no Kafka topic. What is refused is not here (:func:`misnamed`).
+    """
     if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
         return []
-    from difflib import get_close_matches
-
     found = _topics_of_no_topic(contract)
     topics = {name[len(_FAMILY) :]: name for name in sorted(names())}
+    refused = {path for path, _said in misnamed(contract)}
     for path, _content in _extensions(contract):
         name = str(path[-1]).casefold()
-        if path[-1] in names() or not name.startswith(_FAMILY):
+        if path[-1] in names() or not name.startswith(_FAMILY) or path in refused:
             continue
-        near = get_close_matches(name[len(_FAMILY) :], topics, 1)
-        meant = (
-            f"Did you mean {topics[near[0]]}?"
-            if near
-            else f"It reads {', '.join(topics.values())}."
-        )
+        near = _nearest(name[len(_FAMILY) :], topics, _NEAR)
+        meant = f"Did you mean {near}?" if near else f"It reads {', '.join(topics.values())}."
         said = (
             f"this version of Forge reads no extension of this name, so it has no effect. {meant}"
         )
@@ -787,8 +943,11 @@ def for_engines(contract: Any) -> Any:
         ExtensionNotRead: an extension of Forge stands where it does not belong, holds a member
             that is not its own or a part that the old place has too, equal or not, names
             something that the contract does not have, or has to stand in
-            ``requiredExtensions`` and does not.
+            ``requiredExtensions`` and does not; or an extension is nearly named as one of Forge
+            that protects (:func:`misnamed`).
     """
+    for path, said in misnamed(contract):
+        raise ExtensionNotRead(path, said)
     read = _put_back(contract)
     for name, path in unlisted(read):
         raise ExtensionNotRead(path, why_required(name))
@@ -798,7 +957,8 @@ def for_engines(contract: Any) -> Any:
 @_bounded
 def for_findings(contract: Any) -> Any:
     """:func:`for_engines` for a check that only reports, and that says itself what
-    ``requiredExtensions`` lacks (:func:`unlisted`): the parts are read all the same, so that
+    ``requiredExtensions`` lacks (:func:`unlisted`) and what has a wrong name
+    (:func:`misnamed`): the parts are read all the same, so that
     the check does not report them as missing too. Never for a command that acts."""
     return _put_back(contract)
 
@@ -829,7 +989,10 @@ def _read(kind: str, node: Any, path: Steps) -> Any:
             raise ExtensionNotRead(here, "an extension is an object.")
         if _marked(content):
             continue
+        if not content and name in protecting():
+            raise ExtensionNotRead(here, "this extension is empty, so it protects nothing.")
         _refuse_unknown_members(content, parts, here)
+        _together(name, kind, content, here)
         done = _Read(content, parts, made=[], put={})
         for part in parts:
             if part.present(content):
@@ -861,6 +1024,15 @@ def _refuse_unknown_members(content: Mapping[str, Any], parts: List[_Part], here
                 why = f"this extension has no such member here. It has {', '.join(inside)}."
                 why = _ELSEWHERE.get((here[-1], member, name), why)
                 raise ExtensionNotRead((*here, member, name), why)
+
+
+def _together(name: str, kind: str, content: Mapping[str, Any], here: Steps) -> None:
+    """Refuse a member of the extension ``name`` without another one that it says nothing without."""
+    for row in _entries()[name]["moves"]:
+        if row["at"] == kind and row["new"] in content:
+            for other in row.get("with", ()):
+                if other not in content:
+                    raise ExtensionNotRead((*here, row["new"]), f"{other} has to stand beside it.")
 
 
 @dataclass(frozen=True)
@@ -897,19 +1069,39 @@ def as_written(value: Any) -> Any:
     return _written(value, {})
 
 
-def _written(value: Any, done: Dict[int, Any]) -> Any:
-    """:func:`as_written` of ``value``; ``done`` holds what was made of each object and list, so
-    that one a YAML alias repeats is walked once."""
+@_bounded
+def as_told(value: Any) -> Any:
+    """``value``, a contract in the form for the engines or any piece of one, without the
+    extensions of Forge, for a text about it that somebody else reads: an export, a catalog
+    entry, a page. What such a text says of a contract of 0.7.7 stands at its old place: that a
+    column is masked and how, that an output is a data profile, who else writes one. No setting
+    of it does. It is no contract to act on."""
+    return _written(value, {}, told=True)
+
+
+def told_entry(value: Any) -> Any:
+    """``value`` with the members that others may learn, when it is an entry of a list that an
+    extension of Forge holds and that stands by itself, as in a step of a plan; else ``value``."""
+    for kinds in _table().values():
+        for part in (each for parts in kinds.values() for each in parts):
+            if isinstance(part, _Entries) and part.told and part.is_one(value):
+                return {key: value[key] for key in part.told if key in value}
+    return value
+
+
+def _written(value: Any, done: Dict[int, Any], told: bool = False) -> Any:
+    """:func:`as_written` of ``value``, or :func:`as_told`; ``done`` holds what was made of each
+    object and list, so that one a YAML alias repeats is walked once."""
     if not isinstance(value, (Mapping, list)):
         return value
     if id(value) in done:
         return done[id(value)]
     if isinstance(value, list):
-        items = [_written(item, done) for item in value]
+        items = [_written(item, done, told) for item in value]
         changed = any(a is not b for a, b in zip(items, value, strict=True))
         done[id(value)] = items if changed else value
         return done[id(value)]
-    out: Any = {key: _written(item, done) for key, item in value.items()}
+    out: Any = {key: _written(item, done, told) for key, item in value.items()}
     changed = any(out[key] is not value[key] for key in value)
     extensions = value.get("extensions")
     held = extensions if isinstance(extensions, Mapping) else {}
@@ -918,7 +1110,7 @@ def _written(value: Any, done: Dict[int, Any]) -> Any:
         changed = True
         for part in read.parts:
             if part.present(read.content):
-                out = part.take(out, read)
+                out = (part.tell if told else part.take)(out, read)
     # Only now: one extension may have made the object that another one put a part into.
     made = {place for _name, read in reads for place in read.made}
     for place in sorted(made, key=lambda each: each.count("/"), reverse=True):
@@ -926,7 +1118,10 @@ def _written(value: Any, done: Dict[int, Any]) -> Any:
         if _get(out, steps, _NOTHING) in ({}, []):
             out = _without(out, steps)
     for name, read in reads:
-        out = _with(out, ("extensions", name), read.content)
+        place = ("extensions", name)
+        out = _without(out, place) if told else _with(out, place, read.content)
+    if told and reads and not out["extensions"]:
+        out = _without(out, ("extensions",))
     done[id(value)] = out if changed else value
     return done[id(value)]
 
@@ -998,6 +1193,8 @@ def _kind(path: Steps) -> Optional[str]:
     """Which kind of object takes an extension at ``path``; ``None`` for no such object."""
     if not path:
         return "contract"
+    if path[:1] == ("consumers",) and len(path) == 2:
+        return "consumers/*"
     if path[:1] == ("build",) and len(path) == 1:  # a legacy ``build:``
         return "builds/*"
     if path[:1] == ("builds",) and len(path) == 2:
@@ -1028,6 +1225,19 @@ def place_in_extension(contract: Any, path: Steps) -> Optional[Tuple[str, Steps]
                     if path[end : end + len(source)] == source:
                         below = path[end + len(source) :]
                         return name, (*path[:end], "extensions", name, *target, *below)
+    return None
+
+
+def core_value(contract: Any, path: Steps) -> Optional[str]:
+    """What the core says at ``path``, a place of 0.7.7 in ``contract``, instead of a value that stands in an
+    extension of Forge; ``None`` for a part that leaves nothing behind."""
+    node, kind = contract, _kind(tuple(path)[:-1])
+    for step in path[:-1]:
+        node = node[step]
+    for kinds in _table().values():
+        for part in kinds.get(kind or "", []):
+            if isinstance(part, _Value) and part.old == tuple(path[-1:]) and any(part.moves(node)):
+                return part.core
     return None
 
 

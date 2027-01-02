@@ -2148,15 +2148,16 @@ def _run_contract_rules(
 
 
 def _for_the_rules(contract: Any, validation_result: ValidationResult) -> Tuple[Any, Any]:
-    """``contract``, a written one, as the engines read it (itself when it cannot be), and what
+    """``contract``, a written one, as the engines read it (without the extensions of Forge when
+    one of them cannot be read), and what
     :func:`_written_places.as_the_author_wrote` needs to name the written places afterwards."""
     from fluid_build import _written_places
-    from fluid_build._forge_extensions import ExtensionNotRead, for_findings
+    from fluid_build._forge_extensions import ExtensionNotRead, at_old_places_only, for_findings
 
     try:
         contract = for_findings(contract)  # check_whole_contract says what is not listed
-    except ExtensionNotRead:
-        pass
+    except ExtensionNotRead:  # an error of its own already: the rest is judged without it
+        contract = at_old_places_only(contract)
     return contract, _written_places.so_far(validation_result)
 
 
@@ -2396,11 +2397,15 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
     rule a landing would refuse as written: a band that narrows the default one, a bound out of
     range, a secret named wrongly (outside ``FLUID_DISTORTION_`` or ``FLUID_PII_``). Each rule is
     read by the parser the landing uses, one at a time."""
-    from fluid_build.build_runners._masking import MaskingPolicyError, masking_rules
+    from fluid_build.build_runners._masking import (
+        MaskingPolicyError,
+        masking_rules,
+        rules_place,
+    )
 
     errors: List[str] = []
     for expose in _dict_exposes(contract):
-        for rule in _masking_rule_list(expose):
+        for index, rule in enumerate(_masking_rule_list(expose)):
             if not isinstance(rule, dict) or rule.get("strategy") not in (
                 *_DISTORTIONS,
                 *_STRING_SECRET_STRATEGIES,
@@ -2413,11 +2418,12 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
                 rule = _secret_name_only(rule)
                 if rule is None:
                     continue
-            single = {**expose, "policy": {"privacy": {"masking": [rule]}}}
+            single = {**expose, "policy": {"privacy": {"masking": [rule]}}, "extensions": {}}
             try:
                 masking_rules(single)
             except MaskingPolicyError as exc:
-                errors.append(str(exc))
+                place = rules_place(expose, index)  # of the rule in the contract, not in ``single``
+                errors.append(str(exc).replace("policy.privacy.masking", place, 1))
     if errors:
         _add_findings(
             validation_result,

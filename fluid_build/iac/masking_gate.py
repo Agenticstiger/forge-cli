@@ -447,6 +447,9 @@ def declared_masking_columns(exposure: Mapping[str, Any]) -> Optional[List[str]]
     Names only, never values. A declaration that names no column (a malformed one) comes back
     as an empty list: it is declared, so it is not nothing.
     """
+    from .._forge_extensions import refuse_unread
+
+    refuse_unread(exposure)
     policy = exposure.get("policy")
     privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
     masking = privacy.get("masking") if isinstance(privacy, Mapping) else None

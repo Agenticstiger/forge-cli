@@ -1,0 +1,410 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.placeholders, edition 1",
+  "description": "Stand-ins for values that are not known yet. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.placeholders": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.placeholders": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.placeholders": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.placeholders": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.placeholders": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.placeholders": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.placeholders": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.placeholders": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.placeholders": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.placeholders": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "if": {
+    "anyOf": [
+      {
+        "required": [
+          "exposes"
+        ],
+        "properties": {
+          "exposes": {
+            "contains": {
+              "required": [
+                "contract"
+              ],
+              "properties": {
+                "contract": {
+                  "required": [
+                    "schema"
+                  ],
+                  "properties": {
+                    "schema": {
+                      "contains": {
+                        "$ref": "#/$defs/holds"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "then": {
+    "required": [
+      "requiredExtensions"
+    ],
+    "properties": {
+      "requiredExtensions": {
+        "contains": {
+          "const": "io.github.agenticstiger.forge.placeholders"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.placeholders": {
+              "$ref": "#/$defs/ofColumn"
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.placeholders": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "holds": {
+      "anyOf": [
+        {
+          "required": [
+            "extensions"
+          ],
+          "properties": {
+            "extensions": {
+              "required": [
+                "io.github.agenticstiger.forge.placeholders"
+              ]
+            }
+          }
+        },
+        {
+          "required": [
+            "fields"
+          ],
+          "properties": {
+            "fields": {
+              "contains": {
+                "$ref": "#/$defs/holds"
+              }
+            }
+          }
+        },
+        {
+          "required": [
+            "element"
+          ],
+          "properties": {
+            "element": {
+              "$ref": "#/$defs/holds"
+            }
+          }
+        },
+        {
+          "required": [
+            "key"
+          ],
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/holds"
+            }
+          }
+        },
+        {
+          "required": [
+            "value"
+          ],
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/holds"
+            }
+          }
+        }
+      ]
+    },
+    "ofColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The placeholder values of a column.",
+      "properties": {
+        "placeholders": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Placeholder values of this string column: stand-ins for a real value that is not known yet, such as TBD_0042 (RFC-data-rules.md section 4). A value is a placeholder when it equals one of values or starts with one of prefixes, case-sensitively; NULL never is. A placeholder is exempt from the column's own value checks (identifierFormat, validationRules, its enum) and an ordinary value everywhere else. One mustBe* operator with unit bounds the placeholder rows; without one they are declared and reported, never failed. A sentinel that stands for no value (UNKNOWN for NULL) is a quality[] missingValues rule instead.",
+          "properties": {
+            "values": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "Whole values that are placeholders."
+            },
+            "prefixes": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "A value that starts with one of these is a placeholder."
+            },
+            "mustBe": {
+              "$ref": "#/$defs/violationBound",
+              "description": "Exactly this many placeholder rows."
+            },
+            "mustBeLessThan": {
+              "$ref": "#/$defs/violationBound",
+              "description": "Fewer placeholder rows than this."
+            },
+            "mustBeLessOrEqualTo": {
+              "$ref": "#/$defs/violationBound",
+              "description": "At most this many placeholder rows."
+            },
+            "mustBeGreaterThan": {
+              "$ref": "#/$defs/violationBound",
+              "description": "More placeholder rows than this."
+            },
+            "mustBeGreaterOrEqualTo": {
+              "$ref": "#/$defs/violationBound",
+              "description": "At least this many placeholder rows."
+            },
+            "mustBeBetween": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "$ref": "#/$defs/violationBound"
+              },
+              "description": "From lo to hi placeholder rows, both included, with lo below hi."
+            },
+            "unit": {
+              "type": "string",
+              "enum": [
+                "rows",
+                "percent"
+              ],
+              "default": "rows",
+              "description": "rows counts placeholder rows; percent counts them per 100 rows of the expose."
+            }
+          },
+          "examples": [
+            {
+              "values": [
+                "XXXXX"
+              ],
+              "prefixes": [
+                "TBD_"
+              ],
+              "mustBeLessOrEqualTo": 1,
+              "unit": "percent"
+            }
+          ]
+        }
+      }
+    },
+    "violationBound": {
+      "type": "number",
+      "minimum": 0,
+      "description": "A number of rows, or a percentage (unit), read as an exact decimal from its text: at most 15 significant digits, so the text survives a round trip through a double."
+    }
+  }
+}

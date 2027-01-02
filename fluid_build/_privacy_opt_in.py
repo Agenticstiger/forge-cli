@@ -25,6 +25,9 @@ OPT_IN = "perturb"
 
 def privacy(expose: Mapping[str, Any]) -> Mapping[str, Any]:
     """The ``policy.privacy`` block of an expose, or an empty one if it is not a mapping."""
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     return mapping_at(expose, "policy", "privacy")
 
 
