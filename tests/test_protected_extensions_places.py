@@ -382,6 +382,63 @@ def test_one_object_with_the_wrong_name_is_enough(
     assert "org.example.privacy" in said, "named, as it may be somebody's own"
 
 
+def _without_its_entry(product: Dict[str, Any], name: str) -> None:
+    product["requiredExtensions"].remove(name)
+
+
+def _holders(node: Any, name: str) -> List[Dict[str, Any]]:
+    """Each ``extensions`` of a product that holds the extension ``name``."""
+    below = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+    found = [held for each in below for held in _holders(each, name)]
+    held = node.get("extensions") if isinstance(node, dict) else None
+    return [*found, held] if isinstance(held, dict) and name in held else found
+
+
+def _under_no_object(product: Dict[str, Any], name: str) -> None:
+    for held in _holders(product, name):
+        del held[name]
+
+
+def _under_a_near_name(product: Dict[str, Any], name: str) -> None:
+    for held in _holders(product, name):
+        held[f"{name}s"] = held.pop(name)
+
+
+def _with_a_wrong_member(product: Dict[str, Any], name: str) -> None:
+    for held in _holders(product, name):
+        held[name]["nothingReadsThis"] = 1
+
+
+def _with_no_object_of_extensions(product: Dict[str, Any], name: str) -> None:
+    product["consumers"][0]["extensions"] = None
+
+
+@pytest.mark.parametrize("name", [ext.PRIVACY, ext.PROFILES, ext.PRODUCERS, ext.PLACEHOLDERS])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _without_its_entry,
+        _under_no_object,
+        _under_a_near_name,
+        _with_a_wrong_member,
+        _with_no_object_of_extensions,
+    ],
+)
+def test_validate_says_why_it_cannot_read_a_contract_and_no_check_repeats_it(
+    work: Path, capsys: Any, edit: Any, name: str
+) -> None:
+    """A check that meets the same reason has nothing to add: it is an error already."""
+    product = new_product()
+    edit(product, name)
+    write(work, product)
+
+    assert main("validate contract.fluid.yaml --report report.json".split()) != 0
+
+    said = "".join(capsys.readouterr()) + Path("report.json").read_text(encoding="utf-8")
+    assert "could not run" not in said and "ExtensionNotRead" not in said
+    assert "NOT checked" not in said and ext.READ_MARK not in said
+
+
 def _written_to_the_engines() -> Dict[str, Callable[[Dict[str, Any]], Any]]:
     """Entries that take a contract, or a piece of it, that nobody has read."""
     from fluid_build.build_runners._masking import masking_rules

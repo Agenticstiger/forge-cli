@@ -875,8 +875,10 @@ def refuse_read(contract: Any) -> None:
     """Refuse the form for the engines where a written contract is asked for.
 
     Raises:
-        ExtensionNotRead: at an extension that is read already.
+        ExtensionNotRead: at an extension that is read already, or for the whole contract.
     """
+    if _marked(contract):
+        raise ExtensionNotRead((), "this has the form for the engines already.")
     for path, content in _ours(contract):
         if _marked(content):
             raise ExtensionNotRead(path, "this has the form for the engines already.")
@@ -1121,20 +1123,34 @@ def for_findings(contract: Any) -> Any:
     ``requiredExtensions`` lacks (:func:`unlisted`) or lists for nothing (:func:`unused`), and
     what has a wrong name (:func:`misnamed`): the parts are read all the same, so that
     the check does not report them as missing too. Never for a command that acts."""
-    return _judged(_put_back(contract))
+    return _as_judged(_put_back(contract))
+
+
+def without_what_cannot_be_read(contract: Any) -> Any:
+    """``contract`` for a check that only reports, where :func:`for_findings` refuses it and the
+    check has said so: without the extensions of Forge, for the rules about the rest."""
+    return _as_judged(at_old_places_only(contract))
+
+
+def _as_judged(read: Any) -> Any:
+    """``read`` with the mark of a contract that was judged: :func:`for_engines` takes it as it
+    is, so a rule that asks for the form for the engines does not meet what was said already."""
+    if not isinstance(read, Mapping) or READ_MARK in read:
+        return read
+    if not at_least(read.get("fluidVersion"), SINCE):
+        return read
+    return {**read, READ_MARK: {"by": _BY_FORGE}}
 
 
 def _judged(read: Any) -> Any:
     """``read``, in the form for the engines, with a mark of its own when ``requiredExtensions``
     lists an extension of Forge: the list was judged, for the whole contract."""
-    if not isinstance(read, Mapping) or READ_MARK in read:
-        return read
-    if not at_least(read.get("fluidVersion"), SINCE):
+    if not isinstance(read, Mapping):
         return read
     required = read.get("requiredExtensions")
     listed = required if isinstance(required, list) else []
     if any(isinstance(each, str) and each in names() for each in listed):
-        return {**read, READ_MARK: {"by": _BY_FORGE}}
+        return _as_judged(read)
     return read
 
 

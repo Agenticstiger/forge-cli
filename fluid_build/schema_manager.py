@@ -40,7 +40,6 @@ from . import _schema_versions, _spec_results, _tool_parts, _written_places
 from ._forge_extensions import (
     ExtensionNotRead,
     as_written,
-    at_old_places_only,
     for_findings,
     misnamed,
     no_place,
@@ -50,6 +49,7 @@ from ._forge_extensions import (
     unused,
     used,
     why_required,
+    without_what_cannot_be_read,
 )
 from ._linear_patterns import linear_equivalent
 from ._schema_versions import SCHEMA_FILE_PATTERN
@@ -1211,7 +1211,7 @@ def _check_forge_extensions(
     except ExtensionNotRead as exc:
         if not found:  # else the schema has said it
             result.add_error(str(exc), event="contract_extension_not_read", pointer=exc.pointer)
-        return at_old_places_only(contract), False
+        return without_what_cannot_be_read(contract), False
 
 
 class FluidSchemaManager:

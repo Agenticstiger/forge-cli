@@ -2152,12 +2152,16 @@ def _for_the_rules(contract: Any, validation_result: ValidationResult) -> Tuple[
     one of them cannot be read), and what
     :func:`_written_places.as_the_author_wrote` needs to name the written places afterwards."""
     from fluid_build import _written_places
-    from fluid_build._forge_extensions import ExtensionNotRead, at_old_places_only, for_findings
+    from fluid_build._forge_extensions import (
+        ExtensionNotRead,
+        for_findings,
+        without_what_cannot_be_read,
+    )
 
     try:
         contract = for_findings(contract)  # check_whole_contract says what is not listed
     except ExtensionNotRead:  # an error of its own already: the rest is judged without it
-        contract = at_old_places_only(contract)
+        contract = without_what_cannot_be_read(contract)
     return contract, _written_places.so_far(validation_result)
 
 
