@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict
 
@@ -2022,6 +2023,82 @@ class TestFilesThatStandBesideContracts:
         assert _run("c.fluid.yaml", "--write") == 1
 
         assert "env notes" in capsys.readouterr().err and _tree(folder) == before
+
+
+_HEAD = CONTRACT[: CONTRACT.index("    contract:\n")]
+_SHAPE = "    contract:\n      schema:\n        - {name: loan_id, type: integer}  # the key\n"
+_UPKEEP = (
+    "      maintenance:  # the upkeep\n"
+    "        backend: glue\n"
+    "        roleArn: arn:aws:iam::000000000000:role/upkeep\n"
+    "        expireSnapshots: {olderThan: P7D, retainLast: 5}  # a week\n"
+)
+_BUILD = (
+    "builds:\n"
+    "  - id: load\n"
+    "    pattern: embedded-logic\n"
+    "    engine: {engine}\n"
+    "    properties:\n"
+    "      sql: SELECT 1 AS loan_id\n"
+    "      parameters:\n"
+)
+
+
+class TestAPartThatGetsAnotherName:
+    """``maintenance`` is ``icebergMaintenance`` in its extension, ``spark`` is ``parameters``:
+    the lines move, and the key alone is renamed."""
+
+    @pytest.mark.parametrize(
+        "text, said",
+        [
+            (
+                _HEAD + "    iceberg:\n" + _UPKEEP + _SHAPE,
+                [
+                    "icebergMaintenance:  # the upkeep\n",
+                    "{olderThan: P7D, retainLast: 5}  # a week",
+                ],
+            ),
+            (
+                CONTRACT.replace(
+                    "  - exposeId: loans   # one row per loan\n    kind: table\n",
+                    "  - iceberg:\n" + _UPKEEP + "    exposeId: loans\n    kind: table\n",
+                ),
+                ["icebergMaintenance:  # the upkeep\n", "\n  -\n    exposeId: loans\n"],
+            ),
+            (
+                _HEAD
+                + _SHAPE
+                + _BUILD.format(engine="spark")
+                + "        spark:  # where Spark runs\n          runtime: local  # on a desk\n",
+                ["parameters:  # where Spark runs\n", "runtime: local  # on a desk\n"],
+            ),
+        ],
+        ids=["maintenance", "after-a-dash", "spark"],
+    )
+    def test_its_lines_move_and_are_not_written_anew(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], text: str, said: "list[str]"
+    ) -> None:
+        path = _put(folder, "c.fluid.yaml", text)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        written = path.read_text(encoding="utf-8")
+        assert "written anew" not in err and "not kept" not in err
+        assert not [line for line in said if line not in written]
+
+    def test_the_management_of_a_flink_job_moves_as_lines(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The repository's own example, as a contract of 0.7.7."""
+        example = Path(__file__).parents[2] / "examples/flink-iceberg/contract.fluid.yaml"
+        text = re.sub(r"fluidVersion: .*", 'fluidVersion: "0.7.7"', example.read_text("utf-8"))
+        path = _put(folder, "c.fluid.yaml", text)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert "written anew" not in capsys.readouterr().err
+        assert "flinkManagement: operator\n" in path.read_text(encoding="utf-8")
 
 
 # ── what protects data ────────────────────────────────────────────────────────

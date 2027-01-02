@@ -525,10 +525,20 @@ class _Lines:
             after = value_at(self.new, path)
             node, key = find_node(self.tree, path)
             if after is _NOTHING:
-                if key is None or self.lines[key.start_mark.line][: key.start_mark.column].strip():
+                if key is None:
+                    raise SpliceRefused("an item of a list empties")
+                column, line_of_key = key.start_mark.column, key.start_mark.line
+                before = self.lines[line_of_key][:column]
+                # "- iceberg:": the first member of an item of a list, whose dash stays.
+                after_dash = before.strip() == "-" and before.endswith("- ")
+                if before.strip() and not after_dash:
                     raise SpliceRefused("what empties does not start its line")
-                column = key.start_mark.column
-                first = self._comments_above(key.start_mark.line, column)
+                if after_dash:
+                    first = line_of_key
+                    dash = [" " * (column - 2) + "-" + self.newline]
+                    self.put.setdefault(line_of_key, []).append(((1, 0), dash))
+                else:
+                    first = self._comments_above(line_of_key, column)
                 found = carried.setdefault(path, [])
                 for number in range(first, self._last_line(node) + 1):
                     if number in moved or number in done:
@@ -625,8 +635,9 @@ class _Lines:
             block.append(self._line(column, f"{yaml_string(member)}:"))
         for move in moves:
             part = parts[move]
-            if single:
-                block += self._shifted(part, column, None)
+            if single:  # ``maintenance`` is ``icebergMaintenance`` in its extension
+                other = part.key is not None and move.source[-1] != member
+                block += self._shifted(part, column, yaml_string(member) if other else None)
             elif part.key is None:  # an item of a list
                 offset = max(part.column - part.list_column, 0)
                 block += self._shifted(part, column + offset, None)
