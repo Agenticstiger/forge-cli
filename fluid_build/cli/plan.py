@@ -714,6 +714,11 @@ def run(args, logger: logging.Logger) -> int:
             logger.warning("attribution: %s", untagged)
         if bundle_path is None:
             _bind_dbt_projects_of_checkout(plan, contract, args.contract, logger)
+        # plan.json holds the contract as written, and so does each step that repeats a piece
+        # of it. Once, before the digests are made.
+        from fluid_build._forge_extensions import as_written
+
+        plan = as_written(plan)
         try:
             plan = inject_digests(plan, bundle_path=bundle_path)
         except FileNotFoundError as exc:

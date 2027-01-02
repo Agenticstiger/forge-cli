@@ -19,8 +19,10 @@ import yaml
 
 pytest.importorskip("mcp")
 
+from fluid_build import _forge_extensions as ext  # noqa: E402
 from fluid_build.output_ports.mcp._handlers import tool_describe  # noqa: E402
 from fluid_build.output_ports.mcp.server import _read_resource_payload  # noqa: E402
+from tests.data_rules_product import MARKS, new_product  # noqa: E402
 from tests.output_ports._serve_harness import serve_runner  # noqa: E402
 from tests.test_extension_content import NAME, PREVIEW, contract  # noqa: E402
 
@@ -111,3 +113,14 @@ def test_the_start_says_once_what_was_left_out(
     (line,) = [r.getMessage() for r in caplog.records if r.name == "fluid.extensions"]
     assert line.startswith(f"The MCP gateway left out the content of the extension(s) {NAME} (at ")
     assert "MARKER-" not in line
+
+
+def test_no_payload_holds_a_part_of_forges_extension() -> None:
+    """The gateway holds the form for the engines, with each part at its place of 0.7.7."""
+    for position in range(3):
+        document = ext.for_engines(new_product())
+        document["exposes"] = [document["exposes"][position]]
+
+        for name, text in _payloads(document).items():
+            found = [mark for mark in (*MARKS, ext.READ_MARK) if mark in text]
+            assert found == [], f"{name}: {found}"

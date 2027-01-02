@@ -3,11 +3,11 @@
 
 """The parts of FLUID 0.7.7 that are tools, where a 0.8.0 contract still writes them.
 
-In 0.8.0 such a part belongs into an extension, and this package reads none yet. Most of the
-old places are refused by the 0.8.0 schema. A few stand in objects that take any member, so the
-schema accepts them and Forge would act on them. Both kinds are refused here, in the same words.
-Standard library only, as :mod:`fluid_build._schema_versions`, which asks this module for a
-contract of 0.8.0.
+In 0.8.0 such a part belongs into an extension; this package reads those of
+:mod:`fluid_build._forge_extensions`. Most of the old places are refused by the 0.8.0 schema. A
+few stand in objects that take any member, so the schema accepts them and Forge would act on
+them. Both kinds are refused here, in the same words. Standard library only, as
+:mod:`fluid_build._schema_versions`, which asks this module for a contract of 0.8.0.
 """
 
 from __future__ import annotations
@@ -186,7 +186,16 @@ def pointer(path: Path) -> str:
 
 def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
     """What a person reads about one part: where it stands, why it is refused, what to do."""
+    from ._forge_extensions import place_in_extension
+
     version = str(contract.get("fluidVersion"))[:64]
+    stands = place_in_extension(contract, path)
+    if stands is not None:
+        extension, place = stands
+        return (
+            f"{pointer(path)}: in fluidVersion {version} this part ({name}) stands in the "
+            f"extension {extension}, at {pointer(place)}."
+        )
     what = f"this part ({name}) has no place here in fluidVersion {version}"
     if _is_changes(path):
         # One text for a sink that names ``changes`` and for one that needs it and cannot:

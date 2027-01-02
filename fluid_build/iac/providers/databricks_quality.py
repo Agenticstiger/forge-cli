@@ -39,6 +39,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Protocol, Sequence, Tuple
 
+from ..._written_places import place
 from ..naming import TofuExpr
 from .databricks_retention import DAY, iso_duration_seconds
 
@@ -99,7 +100,8 @@ def monitoring_request(exposure: Mapping[str, Any]) -> Tuple[str, ...]:
     rules = _dq(exposure).get("rules")
     for index, rule in enumerate(rules if isinstance(rules, list) else []):
         if isinstance(rule, Mapping) and rule.get("type") in _RULE_TYPES:
-            asks.append(f"contract.dq.rules[{index}] ({rule['type']})")
+            where = place(exposure, "contract", "dq", "rules", index)
+            asks.append(f"{where} ({rule['type']})")
     return tuple(asks)
 
 

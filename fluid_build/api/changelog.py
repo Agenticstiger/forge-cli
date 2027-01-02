@@ -26,6 +26,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
 from .._schema_versions import older_than, why_not_act
 from .changelog_expose_rules import diff_expose_fields, version_beside_a_break
+from .changelog_extension_rules import name_written_places, side
 from .changelog_policy_rules import diff_agent_policy, diff_sovereignty
 from .changelog_rules import (
     diff_columns,
@@ -75,6 +76,10 @@ def compare_contracts(
     the repeat is diffed against the contract that has it. ``validate=False``
     diffs whatever it is given, for an advisory diff of a contract still being
     repaired, and reports a repeated expose id too.
+
+    What an extension of Forge in a 0.8 contract says is compared at its place of
+    FLUID 0.7.7, and a change names the place in the extension
+    (:mod:`.changelog_extension_rules`).
     """
     report = ChangelogReport()
 
@@ -86,6 +91,8 @@ def compare_contracts(
 
     if validate:
         _require_valid({"baseline": baseline, "new": new})
+    sides = side(baseline), side(new)
+    baseline, new = sides[0].compared, sides[1].compared
 
     # A different product id: the first thing a reader of the report needs, since
     # every other line then compares two products.
@@ -160,6 +167,7 @@ def compare_contracts(
     if report.has_breaking and None not in versions and baseline.get("id") == new.get("id"):
         report.extend(version_beside_a_break("version", "the contract", *versions))
 
+    name_written_places(report, *sides)
     return report
 
 

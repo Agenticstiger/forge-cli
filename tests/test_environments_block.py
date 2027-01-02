@@ -265,6 +265,7 @@ class TestWhichEnvironment:
         assert (stations, trips) == ("out/stations.parquet", "prod/trips.parquet")
 
 
+@pytest.mark.own_version
 class TestBefore08:
     def test_nothing_is_applied_and_the_warning_says_so(self, tmp_path, caplog):
         contract = _contract(OLD, prod=PROD)

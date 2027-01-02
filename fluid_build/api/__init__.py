@@ -22,9 +22,16 @@ A ``fluid verify --out`` report is judged by :func:`report_verdict` from ``.veri
 (added in 1.4), the check ``fluid runs receipt record`` makes.
 ``ReleaseVerification.bundle_digest`` (added in 1.5) is the digest of the bundle the
 release sealed.
+
+What an extension of Forge in a 0.8 contract says is read with :func:`expand_extensions` from
+``.extensions``, which :func:`written_contract` and :func:`written_path` go back from; a refusal
+is :class:`ExtensionNotRead`, and :func:`forge_extensions` lists what this version reads (all
+added in 1.6). They are loaded when first asked for.
 """
 
 from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from .catalog import CatalogRegistrar, RegistrationResult
 from .contract import (
@@ -54,7 +61,36 @@ from .source import (
 from .state import Cursor, RunLock, StateStore, Watermark
 from .verify_report import report_verdict
 
+if TYPE_CHECKING:
+    from .extensions import (
+        ExtensionNotRead,
+        ForgeExtension,
+        expand_extensions,
+        forge_extensions,
+        written_contract,
+        written_path,
+    )
+
 __api_version__ = "1.6"
+
+#: The names of ``.extensions``, which ``fluid --help`` does not load.
+_EXTENSIONS = (
+    "ExtensionNotRead",
+    "ForgeExtension",
+    "expand_extensions",
+    "forge_extensions",
+    "written_contract",
+    "written_path",
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _EXTENSIONS:
+        from . import extensions
+
+        return getattr(extensions, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "__api_version__",
@@ -120,4 +156,11 @@ __all__ = [
     "verify_release",
     # verify report verdict (1.4)
     "report_verdict",
+    # Forge's extensions of a 0.8 contract (added in 1.6)
+    "ExtensionNotRead",
+    "ForgeExtension",
+    "expand_extensions",
+    "forge_extensions",
+    "written_contract",
+    "written_path",
 ]

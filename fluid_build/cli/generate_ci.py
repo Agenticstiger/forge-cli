@@ -476,7 +476,7 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
     Only ``fluid generate ci`` asks. The readers below, which ``fluid ship`` uses too, fall back to
     their defaults, and so does this command for a file that cannot be read for another reason.
     """
-    from fluid_build._contract_loader import refuse_unknown_contract
+    from fluid_build._contract_loader import contract_for_engines
     from fluid_build.loader import (
         RefResolutionError,
         available_environments,
@@ -495,7 +495,7 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
             raise
         except Exception:  # noqa: BLE001 - unreadable: the default, as below
             continue
-        refuse_unknown_contract(document)
+        contract_for_engines(document)
 
 
 def _composed_contract(contract_path: str) -> Dict[str, Any]:

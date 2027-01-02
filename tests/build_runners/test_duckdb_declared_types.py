@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+import re
 import sqlite3
 import threading
 from functools import partial
@@ -1092,7 +1093,8 @@ class TestAnAppendOntoGuessedRows:
         assert "column 'zip' is read as VARCHAR, as declared, but the file holds it as BIGINT" in (
             text
         )
-        assert "70173" not in text
+        # As a number of its own: the seconds of a run can hold the same digits.
+        assert not re.search(r"(?<!\d)70173(?!\d)", text)
 
     @pytest.mark.parametrize("kind", ["json", "sqlite"])
     def test_of_0_8_too(self, work: Path, capsys, caplog, kind: str) -> None:

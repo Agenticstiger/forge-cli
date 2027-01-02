@@ -878,8 +878,15 @@ def _engine_post_load_effects(source: str = _ENGINE_SOURCE) -> Tuple[List[str], 
 # without it), then runs the rewrites.
 #: ``refuse_unknown_contract`` is handed the contract and changes nothing: a check of the
 #: commands that act, which these forms, that only read, do not make.
-_EXPECTED_STEPS = [*contract_api._ENGINE_REWRITES, "refuse_unknown_contract"]
-_EXPECTED_WRITES = ["load_with_overlay", "load_contract", *contract_api._ENGINE_REWRITES]
+# ``contract_for_engines`` checks and gives the form for the engines, which these forms do not
+# replay: they give the contract as written (``expand_extensions`` is the other one).
+_EXPECTED_STEPS = [*contract_api._ENGINE_REWRITES, "contract_for_engines"]
+_EXPECTED_WRITES = [
+    "load_with_overlay",
+    "load_contract",
+    *contract_api._ENGINE_REWRITES,
+    "contract_for_engines",
+]
 
 
 def test_in_memory_forms_replay_every_engine_loader_step() -> None:

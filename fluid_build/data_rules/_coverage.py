@@ -93,10 +93,12 @@ def _verdict(row: RuleCoverage, dialect: str) -> Verdict:
     return row.engines.get(dialect) or Verdict(UNSUPPORTED_STATUS, "not compiled for it")
 
 
-def render_table(rows: Sequence[RuleCoverage], fluid_version: Any = None) -> str:
+def render_table(
+    rows: Sequence[RuleCoverage], fluid_version: Any = None, contract: Any = None
+) -> str:
     """A plain-text table: one row per rule, one column per engine, then each reason once."""
     if not rows:
-        if not has_invariants(fluid_version):
+        if not has_invariants(fluid_version, contract):
             return (
                 "A contract of FLUID 0.8.0 declares no rules about valid data. Its quality "
                 "rules are under exposes[].contract.dq.rules[]."

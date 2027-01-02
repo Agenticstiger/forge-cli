@@ -324,6 +324,7 @@ _YAML_ERRORS: List[Case] = [
         ("diff", C),
         ("bundle", C),
         ("contract", "digest", C),
+        ("contract", "upgrade", C),
         ("secrets", "check", C),
         ("policy", "check", C),
         ("generate", "iac", C),
@@ -376,6 +377,7 @@ _REFUSED_REFS: List[Case] = [
     _case("ref-ship", "refused-ref", "ship", C, "--yes", "--until", "validate"),
     _case("ref-generate-iac", "refused-ref", "generate", "iac", C),
     _case("ref-compute-resolve", "refused-ref", "compute", "resolve", C),
+    _case("ref-contract-upgrade", "refused-ref", "contract", "upgrade", C),
 ]
 
 #: Output that still carries the password, each with where it comes from. Strict: a case
@@ -728,6 +730,7 @@ _REPORT_OPTIONS_NOT_DRIVEN = {
     "policy-compile --out": "writes bindings from the contract",
     "marketplace instantiate --output": "writes a contract from a template",
     "validate-artifacts --report": "reads emitted artifacts, not a contract",
+    "contract upgrade --out": "writes the upgraded contract, which is the contract",
     "schedule-sync --report": "needs a scheduler",
 }
 

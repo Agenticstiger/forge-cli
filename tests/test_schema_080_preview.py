@@ -16,6 +16,7 @@ import pytest
 
 from fluid_build import _schema_versions, _tool_parts
 from fluid_build._contract_loader import refuse_unknown_contract
+from fluid_build._forge_extensions import DATA_RULES
 from fluid_build.api.contract import load_contract_from_dict
 from fluid_build.build_runners._sink_changes import change_errors
 from fluid_build.cli import main
@@ -200,6 +201,17 @@ def test_the_base_contract_is_right(manager: FluidSchemaManager, version: str) -
     assert _schema_versions.why_not_act(_contract(version)) is None
 
 
+#: The parts the data-rules extension holds.
+_IN_DATA_RULES = (
+    "exposes/*/contract/dq/rules/*/type",
+    "exposes/*/contract/invariants",
+    "exposes/*/contract/schema/*/identifierFormat",
+    "exposes/*/contract/schema/*/sharedAttribute",
+    "exposes/*/semantics/entities/*/lifecycle",
+    "exposes/*/semantics/relationships/*/minChildren",
+)
+
+
 @pytest.mark.parametrize("place", sorted(_PLACES))
 def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
     manager: FluidSchemaManager, place: str
@@ -217,8 +229,11 @@ def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
         errors = [_tool_parts.message(contract, path, name)]
     assert len(errors) == 1, errors
     assert errors[0].startswith(f"{at}: ")
-    assert "comes back as an extension of Forge" in errors[0]
-    assert "keep the contract on fluidVersion 0.7.7" in errors[0]
+    if place in _IN_DATA_RULES:  # a part Forge reads: where it stands now
+        assert f"stands in the extension {DATA_RULES}, at /exposes/0/" in errors[0]
+    else:
+        assert "comes back as an extension of Forge" in errors[0]
+        assert "keep the contract on fluidVersion 0.7.7" in errors[0]
     event, reason = _schema_versions.why_not_act(contract) or ("", "")
     assert event == "contract_tool_part_not_read" and reason == errors[0]
     with pytest.raises(CLIError):

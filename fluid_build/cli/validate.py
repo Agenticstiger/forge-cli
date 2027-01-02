@@ -1376,7 +1376,12 @@ def _run_contract_rules(
     validated: its compute classes are judged by the policy snapshot it carries.
     """
     import fluid_build.cli.validate as _self
+    from fluid_build import _written_places
 
+    if from_08_on(contract.get("fluidVersion")):
+        from fluid_build._forge_extensions import as_written
+
+        contract = as_written(contract)
     _note_that_no_command_acts(validation_result, contract)
     _refuse_advised_tool_part(validation_result, contract)
     _column_type_gate.report(validation_result, contract)
@@ -1389,6 +1394,9 @@ def _run_contract_rules(
             idle.note, event="contract_build_runs_nothing", pointer=idle.pointer
         )
     contract = _tool_parts.without_tool_parts(contract)  # the rules below judge the rest
+    # They read the data rules of Forge's extension at their places of 0.7.7, and their
+    # findings name the places of the file. The schema manager reports what cannot be read.
+    contract, since = _for_the_rules(contract, validation_result)
     # A type DuckDB has none of, on a local file: the cloud checks below say it for theirs.
     from fluid_build.providers.local.column_types import local_type_refusals
 
@@ -2135,6 +2143,20 @@ def _run_contract_rules(
         _authoring_lint_check(validation_result, contract, locate)
 
     _add_specification_results(validation_result, contract)
+    _written_places.as_the_author_wrote(validation_result, contract, since)
+
+
+def _for_the_rules(contract: Any, validation_result: ValidationResult) -> Tuple[Any, Any]:
+    """``contract``, a written one, as the engines read it (itself when it cannot be), and what
+    :func:`_written_places.as_the_author_wrote` needs to name the written places afterwards."""
+    from fluid_build import _written_places
+    from fluid_build._forge_extensions import ExtensionNotRead, for_engines
+
+    try:
+        contract = for_engines(contract)
+    except ExtensionNotRead:
+        pass
+    return contract, _written_places.so_far(validation_result)
 
 
 def _add_specification_results(
@@ -2758,10 +2780,16 @@ def _note_that_no_command_acts(
         )
     # A version nobody knows is the schema's error: from 0.8 on no schema is downloaded.
     elif event == "contract_required_extension_unknown":
+        from fluid_build._forge_extensions import names
+
         required = contract.get("requiredExtensions")
         several = isinstance(required, list)
         for pointer in (
-            [f"/requiredExtensions/{n}" for n in range(len(required))]
+            [
+                f"/requiredExtensions/{n}"
+                for n, name in enumerate(required)
+                if not (isinstance(name, str) and name in names())
+            ]
             if several
             else ["/requiredExtensions"]
         ):
@@ -2810,9 +2838,14 @@ def _data_rules_check(validation_result: ValidationResult, contract: Mapping[str
     """
 
     def produce() -> Sequence[Any]:
+        from fluid_build._forge_extensions import ExtensionNotRead
         from fluid_build.data_rules import lint_contract
+        from fluid_build.data_rules._lint import lint
 
-        return lint_contract(contract)
+        try:
+            return lint_contract(contract)
+        except ExtensionNotRead:  # an error of its own already; what the core has is checked
+            return lint(contract)
 
     _report_findings(
         validation_result,

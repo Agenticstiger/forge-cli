@@ -1793,10 +1793,10 @@ def test_i21_a_rebased_ref_holding_a_character_that_hides_is_written_escaped(cha
     ``allow_unicode``, which PyYAML takes to mean every one of these as it is: a
     Trojan-Source-style line in the fragment. A value that is not all printable
     is escaped whole now; one that is keeps its letters (``é``) as they were."""
-    from fluid_build.cli._split_text import _double_quoted
+    from fluid_build.cli._yaml_text import double_quoted
 
-    hidden = _double_quoted(f"../../a{char}é.yaml")
-    shown = _double_quoted("../../aé.yaml")
+    hidden = double_quoted(f"../../a{char}é.yaml")
+    shown = double_quoted("../../aé.yaml")
 
     assert hidden.isascii()  # every character escaped (\u202E, \xAD, ...)
     assert yaml.safe_load(hidden) == f"../../a{char}é.yaml"
@@ -3512,16 +3512,16 @@ def test_i03_a_header_line_of_blanks_is_read_in_time_linear_in_it(comment: str) 
     tried a match from every blank, time quadratic in the run (about 16 s here);
     it starts only where the run does now. The cost may grow with the run, not faster: a
     ratio, not a time, so a busy machine that slows both runs alike does not fail it."""
-    from fluid_build.cli._split_text import _header_comment
+    from fluid_build.cli._yaml_text import header_comment
 
     def build(size: int) -> Tuple[str, Any]:
         text = f"sql: |{' ' * size}{comment}\n  SELECT 1\n"
         return text, yaml.compose(text).value[0][1]
 
-    assert_linear_growth(build, lambda material: _header_comment(*material), small=6_250, rounds=2)
+    assert_linear_growth(build, lambda material: header_comment(*material), small=6_250, rounds=2)
     # and the answer is the same at the size the header was first written for
     text, node = build(100_000)
-    assert _header_comment(text, node) == (" " * 100_000 + comment if comment else "")
+    assert header_comment(text, node) == (" " * 100_000 + comment if comment else "")
 
 
 @pytest.mark.parametrize(

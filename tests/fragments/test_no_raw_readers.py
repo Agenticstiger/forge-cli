@@ -360,6 +360,12 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
     ),
     **_register(
         LOADER,
+        "contract upgrade looks at the top members of a file beside the contract, to tell "
+        "whether it can be an overlay",
+        *_site("cli/contract_upgrade.py", "_is_overlay"),
+    ),
+    **_register(
+        LOADER,
         "a bundle holds the contract already composed: it parses contract.resolved.* from the "
         "tarball after the MANIFEST check, and there is no $ref left to follow",
         *_site("_contract_loader.py", "_read_bundle_contract"),
@@ -390,6 +396,11 @@ REGISTRY: Dict[Site, Tuple[str, str]] = {
         *_site("build_runners/dbt/runner.py", "_profile_output"),
         # The profiles.yml of the build's dbt project, for the hosts it names.
         *_site("build_runners/dbt/_profile_hosts.py", "_outputs"),
+    ),
+    **_register(
+        NOT_A_CONTRACT,
+        "the JSON Schema of an extension of Forge, a file of the package itself",
+        *_site("schema_manager.py", "extension_errors"),
     ),
     **_register(
         NOT_A_CONTRACT,

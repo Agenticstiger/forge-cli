@@ -441,3 +441,44 @@ def test_the_ids_of_a_real_junit_file_are_the_ids_pytest_takes(tmp_path: Path) -
         "tests/sub/test_ids.py::test_setup",
         "tests/sub/test_broken.py",
     }
+
+
+@pytest.mark.slow
+def test_a_marked_test_and_an_unknown_version_are_read_as_written(tmp_path: Path) -> None:
+    """``own_version`` holds for the marked test alone, and no version is made up."""
+    step = next(
+        step
+        for job in _jobs().values()
+        for step in job["steps"]
+        if "FLUID_TRY_AS" in step.get("env", {})
+    )
+    preview = step["env"]["FLUID_TRY_AS"]
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = own_version: x\n", encoding="utf-8")
+    (tmp_path / "test_reading.py").write_text(
+        "import pytest\n"
+        "from fluid_build.util import safe_yaml\n"
+        "def read(version):\n"
+        "    text = f'{{fluidVersion: \"{version}\", id: library.loans}}'\n"
+        "    return safe_yaml.load_yaml_safe(text)['fluidVersion']\n"
+        "def test_1_is_read_as_the_preview():\n"
+        f"    assert read('0.7.7') == {preview!r}\n"
+        "    assert read('0.7.99') == '0.7.99'\n"
+        "@pytest.mark.own_version\n"
+        "def test_2_keeps_its_version():\n"
+        "    assert read('0.7.7') == '0.7.7'\n"
+        "def test_3_after_it():\n"
+        f"    assert read('0.7.7') == {preview!r}\n",
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", str(tmp_path), "-q", "-p", "no:cacheprovider"]
+        + ["-p", "no:randomly", "-p", "tests._infrastructure.try_preview"],
+        cwd=REPO,
+        env={**os.environ, "FLUID_TRY_AS": preview},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "3 passed" in run.stdout

@@ -1618,7 +1618,7 @@ class _Lint:
                     # A 0.8.0 contract has no invariants to relate two columns with.
                     or_invariant = (
                         ""
-                        if not has_invariants(self.contract.get("fluidVersion"))
+                        if not has_invariants(self.contract.get("fluidVersion"), self.contract)
                         else ", or relate the two with an invariant"
                     )
                     self.note(
@@ -1631,7 +1631,7 @@ class _Lint:
                     )
 
     def quality_notes(self) -> None:
-        if not has_invariants(self.contract.get("fluidVersion")):
+        if not has_invariants(self.contract.get("fluidVersion"), self.contract):
             return  # the note says to move a rule to contract.invariants[], which 0.8.0 has not
         for expose in self.exposes:
             for k, rule in enumerate(as_list(expose.contract.get("quality"))):

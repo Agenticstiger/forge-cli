@@ -1,0 +1,137 @@
+# Copyright 2025 Agentics Transformation Limited
+# SPDX-License-Identifier: Apache-2.0
+
+"""The findings of a check that read the form for the engines, with the places of the file.
+
+A check of the data rules reads a 0.8 contract with each part at its place of 0.7.7
+(:func:`fluid_build._forge_extensions.for_engines`). Its author wrote the part in an extension, so
+each JSON Pointer and each written-out place of a finding goes through
+:func:`fluid_build._forge_extensions.written_path`. Standard library only, and light:
+``fluid validate`` imports it before it needs an extension.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, List, Mapping, Sequence, Tuple
+
+from fluid_build.util.named_items import position_of
+from fluid_build.util.ref_confinement import format_pointer as json_pointer
+
+_LISTS = ("errors", "warnings", "notes")
+#: ``exposes[orders].contract.dq.rules[late]``, and ``/exposes/0/contract/dq/rules/1``.
+_DOTTED = re.compile(r"exposes\[[^\]\s]+\](?:\.[A-Za-z_][\w-]*|\[[^\]\s]*\])*")
+_POINTER = re.compile(r"/exposes/\d+(?:/[\w~.-]*[\w~-])*")
+_SEGMENT = re.compile(r"\[([^\]]*)\]|\.?([A-Za-z_][\w-]*)")
+#: A hint at the old place that names no expose.
+_HINT = re.compile(r"(?<![\w.\]])contract\.invariants(?=\[)")
+
+
+def place(holder: Any, *path: Any) -> str:
+    """``path`` below ``holder``, a contract in the form for the engines or one of its outputs, as
+    a message names it: where its author wrote it, such as ``contract.dq.rules[1]``."""
+    from fluid_build._forge_extensions import written_path
+
+    said = ""
+    for step in written_path(holder, path):
+        said += f"[{step}]" if isinstance(step, int) else f".{step}" if said else str(step)
+    return said
+
+
+def text(message: str, contract: Any) -> str:
+    """``message`` with each place of ``contract``, which has the form for the engines, as its
+    author wrote it. ``message`` itself for a contract without the data rules of Forge."""
+    from fluid_build._forge_extensions import DATA_RULES, used
+
+    return _text(message, contract) if DATA_RULES in used(contract) else message
+
+
+def so_far(result: Any) -> Tuple[int, ...]:
+    """How many errors, warnings and notes ``result`` has: what comes after is translated."""
+    return tuple(len(getattr(result, name)) for name in _LISTS)
+
+
+def as_the_author_wrote(result: Any, engines: Any, since: Sequence[int]) -> None:
+    """Give each finding of ``result`` after ``since``, made on ``engines``, the places of the
+    written contract. Nothing changes for a contract without the data rules of Forge."""
+    from fluid_build._forge_extensions import DATA_RULES, used
+
+    if DATA_RULES not in used(engines):
+        return
+    for name, start in zip(_LISTS, since, strict=True):
+        messages: List[str] = getattr(result, name)
+        for position in range(start, len(messages)):
+            old = messages[position]
+            new = messages[position] = _text(old, engines)
+            if old in result.issue_meta:
+                event, pointer, fix = result.issue_meta.pop(old)
+                moved = _pointer(pointer, engines)
+                result.issue_meta[new] = (event, moved, _text(fix, engines))
+            for tagged in (result.note_parts, result.spec_ids):
+                if old in tagged:
+                    tagged[new] = tagged.pop(old)
+
+
+def _pointer(pointer: str, document: Any) -> str:
+    """``pointer`` into ``document`` as a pointer into the written contract."""
+    from fluid_build._forge_extensions import written_path
+
+    if not pointer.startswith("/"):
+        return pointer
+    node: Any = document
+    path: List[Any] = []
+    for raw in pointer[1:].split("/"):
+        step: Any = raw.replace("~1", "/").replace("~0", "~")
+        if isinstance(node, list) and step.isascii() and step.isdigit():
+            step = int(step)
+        path.append(step)
+        try:
+            node = node[step]
+        except (KeyError, IndexError, TypeError):
+            node = None
+    return json_pointer(written_path(document, tuple(path)))
+
+
+def _text(message: str, document: Any) -> str:
+    message = _DOTTED.sub(lambda found: _dotted(found.group(0), document), message)
+    message = _POINTER.sub(lambda found: _pointer(found.group(0), document), message)
+    from fluid_build._forge_extensions import DATA_RULES
+
+    return _HINT.sub(f"extensions.{DATA_RULES}.invariants", message)
+
+
+def _dotted(place: str, document: Any) -> str:
+    """``place``, written with dots, as the written contract has it, with the names it gave."""
+    from fluid_build._forge_extensions import written_path
+
+    node: Any = document
+    path: List[Any] = []
+    chosen: List[str] = []
+    end = 0
+    for segment in _SEGMENT.finditer(place):
+        selector, key = segment.groups()
+        if key is not None and isinstance(node, Mapping) and key in node:
+            step: Any = key
+        elif selector and isinstance(node, list) and position_of(node, selector) is not None:
+            step = position_of(node, selector)
+            chosen.append(selector)
+        else:
+            break
+        path.append(step)
+        node = node[step]
+        end = segment.end()
+    written = written_path(document, tuple(path))
+    if written == tuple(path):
+        return place
+    # The first list is the exposes; the rest pair up from the end, where an entry of a list
+    # may have become a member named for it.
+    numbers = sum(isinstance(step, int) for step in written)
+    names = [*chosen[:1], *chosen[1:][len(chosen) - numbers :]]
+    said = ""
+    for step in written:
+        if isinstance(step, int):
+            name = names.pop(0) if names else ""
+            said += f"[{step if not name or name.isdigit() else name}]"
+        else:
+            said += f".{step}" if said else str(step)
+    return said + place[end:]

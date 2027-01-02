@@ -42,6 +42,7 @@ SHARDS = ("first", "second", "rest")
 
 #: The directories of ``tests/`` the ``first`` shard runs.
 FIRST_SHARD_DIRS = (
+    "build_runners",
     "fluid_sql",
     "fragments",
     "iac",
@@ -51,10 +52,8 @@ FIRST_SHARD_DIRS = (
 
 #: The directories the ``second`` shard runs. Everything that neither list names is ``rest``.
 SECOND_SHARD_DIRS = (
-    "build_runners",
     "cli",
     "output_ports",
-    "providers",
 )
 
 #: What no shard of the parallel run takes: the perf budgets run on their own, serially, and

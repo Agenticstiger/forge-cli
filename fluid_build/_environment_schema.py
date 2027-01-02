@@ -40,3 +40,19 @@ def entry_problems(version: str, name: str, entry: Any) -> List[str]:
 
     errors = list(_validator(version).iter_errors(entry))
     return describe_schema_errors(errors, prefix=f"environments.{name}")
+
+
+def extension_problems(name: str, entry: Any) -> List[str]:
+    """What the schemas of Forge's own extensions refuse in ``entry``, the environment ``name``:
+    a sentence for each, with no value of it. The merge would put the extension where it belongs
+    in the contract, so nothing that reads the result can see that it came from here."""
+    from fluid_build.schema_manager import (
+        describe_schema_error,
+        extension_errors,
+        schema_error_pointer,
+    )
+
+    return [
+        f"{schema_error_pointer(error)}: {misplaced or describe_schema_error(error) + '.'}"
+        for error, misplaced in extension_errors({"environments": {name: entry}})
+    ]

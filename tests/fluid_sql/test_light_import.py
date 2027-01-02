@@ -16,9 +16,10 @@ import subprocess
 import sys
 
 #: The forge modules the rules path may load: the language, its two leaves, the versions (which
-#: say whether a contract has rules), and the rules.
+#: say whether a contract has rules), the extension that holds the rules from 0.8 on, and the rules.
 ALLOWED = (
     "fluid_build",
+    "fluid_build._forge_extensions",
     "fluid_build._schema_versions",
     "fluid_build.fluid_sql",
     "fluid_build.providers",
@@ -32,6 +33,9 @@ ALLOWED = (
     "fluid_build.forge_datamodel.time_grains",
     "fluid_build.data_rules",
 )
+
+#: What names the place of a rule in the extension, beside those.
+IN_THE_EXTENSION = (*ALLOWED, "fluid_build._written_places", "fluid_build.util.named_items")
 
 _PROBE = """
 import json, sys
@@ -53,6 +57,12 @@ verdict = fs.judge_rules(_Cursor(), {"fluidVersion": "0.7.7", "exposes": [{"expo
 assert verdict == {"r": {"covered": 1, "violating": 0, "holds": True}}, verdict
 assert "fluid_build.data_rules._judge" in sys.modules
 steps["rules"] = set(sys.modules) - before
+name = "io.github.agenticstiger.forge.data-rules"
+found = fs.compile_rules({"fluidVersion": "0.8.0-preview.1", "exposes": [{"exposeId": "e",
+    "binding": {"platform": "local"}, "contract": {"schema": [{"name": "a", "type": "integer"}]},
+    "extensions": {name: {"invariants": [{"id": "r", "check": "a > 0"}]}}}]})
+assert [rule.path for rule in found] == [("exposes", 0, "extensions", name, "invariants", 0)], found
+steps["extension"] = set(sys.modules) - before
 out = {}
 for step, added in steps.items():
     foreign = sorted({m.split(".")[0] for m in added} - {"fluid_build"}
@@ -70,7 +80,7 @@ def _probe() -> dict:
     return json.loads(run.stdout.strip().splitlines()[-1])
 
 
-def _outside(modules: list) -> list:
+def _outside(modules: list, named: tuple = ALLOWED) -> list:
     def allowed(name: str) -> bool:
         return any(
             name == a
@@ -78,7 +88,7 @@ def _outside(modules: list) -> list:
                 a in ("fluid_build.fluid_sql", "fluid_build.data_rules")
                 and name.startswith(a + ".")
             )
-            for a in ALLOWED
+            for a in named
         )
 
     return [m for m in modules if not allowed(m)]
@@ -90,12 +100,14 @@ def test_importing_the_language_loads_no_third_party_module() -> None:
 
 def test_compiling_and_judging_rules_loads_no_third_party_module() -> None:
     assert _probe()["rules"]["foreign"] == []
+    assert _probe()["extension"]["foreign"] == []
 
 
 def test_the_rules_path_loads_only_the_named_forge_modules() -> None:
     probe = _probe()
     assert _outside(probe["import"]["forge"]) == []
     assert _outside(probe["rules"]["forge"]) == []
+    assert _outside(probe["extension"]["forge"], IN_THE_EXTENSION) == []
     # The dbt writer is not on the path: judging rules needs no Jinja.
     assert "fluid_build.data_rules._dbt" not in probe["rules"]["forge"]
 

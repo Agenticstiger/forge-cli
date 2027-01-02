@@ -230,6 +230,7 @@ def test_an_undeclared_env_still_warns_and_says_what_the_base_binds_to(silver, c
     assert "it binds to local, not to 'prod'" in record.getMessage()
 
 
+@pytest.mark.own_version
 def test_the_contract_s_own_environments_block_warns_and_does_not_refuse(silver, caplog):
     """A schema-valid ``environments`` block keeps validating, as on 0.16.5.
 

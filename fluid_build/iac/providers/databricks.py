@@ -3288,8 +3288,10 @@ def _contract_key(contract: Mapping[str, Any]) -> Optional[str]:
     """A stable text of the contract, to tie a decision to the contract it was made for;
     ``None`` for one JSON cannot write (mixed-type or date keys, a cycle), and then no
     decision is ever reused for it: :meth:`plan_notices` works it out again."""
+    from fluid_build._forge_extensions import as_written
+
     try:
-        return json.dumps(contract, sort_keys=True, default=str)
+        return json.dumps(as_written(contract), sort_keys=True, default=str)
     except (TypeError, ValueError):
         return None
 

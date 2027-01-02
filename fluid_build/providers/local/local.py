@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from fluid_build._console import cprint
+from fluid_build._contract_loader import read_extensions
 from fluid_build._errors import user_error_text
 from fluid_build.observability.secret_redactor import redact_secret_text, redact_value
 from fluid_build.providers._duckdb_compat import (
@@ -660,10 +661,12 @@ class LocalProvider(BaseProvider):
                 if isinstance(plan.get("actions"), list):
                     norm_actions = plan["actions"]
                 elif isinstance(plan.get("contract"), dict):
-                    norm_actions = self._derive_actions_from_contract(plan["contract"])
+                    norm_actions = self._derive_actions_from_contract(
+                        read_extensions(plan["contract"])
+                    )
                 else:
                     norm_actions = self._derive_actions_from_contract(
-                        plan
+                        read_extensions(plan)
                     )  # treat plan itself as contract
             else:
                 raise TypeError(
@@ -686,6 +689,7 @@ class LocalProvider(BaseProvider):
                 contract = plan.get("contract")
             if contract is None:
                 contract = kwargs.get("contract")
+            contract = read_extensions(contract)
             if isinstance(contract, dict):
                 self._log_info(
                     "local_fallback_contract_actions", {"reason": "only_unsupported_ops"}
@@ -2016,7 +2020,7 @@ class LocalProvider(BaseProvider):
         found = plan.get("contract") if isinstance(plan, dict) else None
         if found is None and isinstance(plan, dict) and "actions" not in plan:
             found = plan  # the plan is the contract (derived above)
-        return found if found is not None else kwargs.get("contract")
+        return read_extensions(found if found is not None else kwargs.get("contract"))
 
     def _reset_masking(self) -> None:
         """Forget what a run staged: discard the files not put in place, drop the marks."""

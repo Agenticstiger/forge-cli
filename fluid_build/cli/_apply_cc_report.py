@@ -377,11 +377,13 @@ def _contract_facts(contract: Mapping[str, Any]) -> Dict[str, Any]:
         "fluid_version": contract.get("fluidVersion"),
     }
     try:
+        from fluid_build._forge_extensions import as_written
         from fluid_build.providers.catalogs.fluid_cc.provider import command_center_contract_hash
         from fluid_build.providers.catalogs.fluid_cc.sent_contract import sent_text
 
         # Of the text ``fluid publish`` sends, which holds no login.
-        facts["contract_hash"] = command_center_contract_hash(sent_text(dict(contract)))
+        written = as_written(dict(contract))
+        facts["contract_hash"] = command_center_contract_hash(sent_text(written))
     except Exception:  # noqa: BLE001 - a hash is a join key, not required
         pass
     return facts

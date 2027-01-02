@@ -3470,7 +3470,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                 after_copy = _partition_checks(
                     con, ctx, out_path, partitioned, sink_format, layout, masker, landed_sel
                 )
-                copy_template = _build_copy_destination(out_path, sink_format, partitioned)
+                copy_to = out_path
+                if partitioned is not None and not _is_remote_uri(out_path):
+                    copy_to = _named_for_duckdb(out_path)
+                copy_template = _build_copy_destination(copy_to, sink_format, partitioned)
                 # ``replace`` on the first ``{select}``, not ``str.format``: the quoted
                 # path follows it and may hold braces (as ``LocalProvider`` fills it).
                 copy_sql = copy_template.replace("{select}", landed_sel, 1)
@@ -3541,7 +3544,10 @@ def _execute(ctx: RunContext, runner: DuckdbRunner) -> RunResult:
                     found.look()
                     written = first_row(con.execute(copy_sql))
                     if partitioned is not None and partitioned.append and written is not None:
-                        append_info["files"] = list(written[1] or ())
+                        names = [str(name) for name in written[1] or ()]
+                        if copy_to != out_path:
+                            names = [name.replace("/./", "/") for name in names]
+                        append_info["files"] = names
                     copy_written = True
                     found.look(written=True)
                 copy_written = True
@@ -4619,20 +4625,38 @@ def _refused_append(ctx: RunContext, stream: str, known: Optional["Known"] = Non
     return refused_append(_build_expose(ctx) or {}, uri, run_id, partitions=folder)
 
 
-def _cut_by_duckdb(path: str) -> str:
-    """Why DuckDB would write the partitions of ``path`` into another folder, else ``""``. Until
-    2.0 it cuts the name of the folder at the first letter outside of ASCII: ``orders ü`` is
-    written as ``orders ``, where nothing reads the rows."""
+def _duckdb_cuts(folder: str) -> bool:
+    """Whether DuckDB would write the partitions of ``folder`` into another one. Until 2.0 it
+    takes the letters outside of ASCII off the end of the name: ``orders ü`` is written as
+    ``orders ``, where nothing reads the rows. Elsewhere in the path such a letter is fine."""
     import duckdb
 
     from fluid_build.providers._duckdb_sandbox import duckdb_version
 
-    if path.isascii() or duckdb_version(duckdb) >= (2, 0, 0):
+    last = folder.rstrip("/")[-1:]
+    return not last.isascii() and duckdb_version(duckdb) < (2, 0, 0)
+
+
+def _named_for_duckdb(folder: str) -> str:
+    """``folder``, one of this machine, as DuckDB has to be told it: with ``/.`` behind a name
+    that :func:`_duckdb_cuts`, which is the same folder and is not cut. It has to be there."""
+    if not _duckdb_cuts(folder):
+        return folder
+    os.makedirs(folder, exist_ok=True)
+    return f"{folder.rstrip('/')}/."
+
+
+def _cut_by_duckdb(path: str) -> str:
+    """Why the partitions of ``path``, in a bucket, would go into another folder, else ``""``. In a
+    store ``/.`` would be a part of each name."""
+    if not _duckdb_cuts(path):
         return ""
+    import duckdb
+
     return (
-        f"DuckDB {duckdb.__version__} writes the partitions of a folder whose path holds a letter "
-        "such as ü into another folder. Install DuckDB 2.0 or later, or use a path with the "
-        "letters a to z alone."
+        f"DuckDB {duckdb.__version__} writes the partitions of a folder whose name ends in a "
+        "letter such as ü into another folder. Install DuckDB 2.0 or later, or end the path with "
+        "one of the letters a to z or a digit."
     )
 
 
@@ -4672,7 +4696,7 @@ def _refused_partitioned_destination(ctx: RunContext, streams: List[str]) -> str
         )
     path = loc.get("path")
     on_this_machine = bool(path) and not _is_remote_uri(str(path)) and not loc.get("bucket")
-    cut = _cut_by_duckdb(str(Path(ctx.workdir, str(path)) if on_this_machine else path or ""))
+    cut = "" if on_this_machine else _cut_by_duckdb(str(path or ""))
     if cut:
         return f"{where}, and {cut}"
     if on_this_machine:

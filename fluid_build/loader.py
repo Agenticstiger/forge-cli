@@ -516,7 +516,7 @@ def _leave_out_environments(contract: Any, env: str, applied_for: Optional[str])
     if not isinstance(contract, dict):
         return
     if applied_for is not None:
-        from fluid_build._environment_schema import entry_problems
+        from fluid_build._environment_schema import entry_problems, extension_problems
 
         entry = _environments_of(contract, applied_for).get(env)
         problems = entry_problems(applied_for, env, entry)
@@ -525,6 +525,9 @@ def _leave_out_environments(contract: Any, env: str, applied_for: Optional[str])
                 "; ".join(problems) + ". An environment changes only what the schema of FLUID "
                 f"{applied_for} names there. Nothing was applied."
             )
+        problems = extension_problems(env, entry)
+        if problems:
+            raise EnvironmentMergeError(" ".join([*problems, "Nothing was applied."]))
     elif not from_08_on(contract.get("fluidVersion")):
         return
     contract.pop("environments", None)

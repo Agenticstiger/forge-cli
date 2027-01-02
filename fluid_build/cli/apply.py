@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Tuple
 
 from fluid_build._console import literal_error_text
-from fluid_build._contract_loader import refuse_unknown_contract
+from fluid_build._contract_loader import contract_for_engines, read_extensions
 from fluid_build._errors import FluidUserError
 from fluid_build.attribution.keys import environment_scoped, set_environment
 from fluid_build.cli.console import cprint, success, warning
@@ -204,6 +204,7 @@ def _run_apply_hooks(
     """
     import copy
 
+    from fluid_build._forge_extensions import as_written
     from fluid_build.observability.secret_redactor import redact_secret_text
 
     try:
@@ -230,7 +231,8 @@ def _run_apply_hooks(
         # Defense-in-depth: each hook gets its own deep copy. A hook can
         # observe the contract freely but cannot poison the data structure
         # the rest of apply or other hooks rely on.
-        hook_contract = copy.deepcopy(contract)
+        # A hook gets the contract as written: no extension's part at its old place.
+        hook_contract = copy.deepcopy(as_written(contract))
         try:
             hook = ep.load()
             _dispatch_apply_hook(hook, contract_dir, hook_contract, errors, env)
@@ -656,8 +658,7 @@ def _load_apply_source(
                     ),
                 },
             )
-        refuse_unknown_contract(embedded)
-        return embedded
+        return contract_for_engines(embedded)
     logger.info(f"Loading FLUID contract: {args.contract}")
     try:
         return load_contract_with_overlay(args.contract, args.env, logger)
@@ -1333,7 +1334,7 @@ def _verify_plan_digests(
             # when the run returns (_scopes_dbt_binding).
             note_applied_bundle(Path(bundle_path))
             _bind_dbt_projects(
-                plan_data.get("contract") or {},
+                read_extensions(plan_data.get("contract") or {}),
                 Path(bundle_path),
                 lambda: resolve_source_contract(args.contract, plan_data=plan_data),
                 "the plan",
@@ -1414,7 +1415,7 @@ def _bind_plan_dbt_projects(
     from ..forge.core.bundle import merkle_root
     from ..forge.core.plan_digest import DBT_PROJECTS_FIELD, PlanBindingError
 
-    contract = plan_data.get("contract")
+    contract = read_extensions(plan_data.get("contract"))
     builds = {
         build.get("id"): build
         for build in (contract.get("builds") if isinstance(contract, dict) else None) or []
@@ -3856,7 +3857,9 @@ def _run_in_project(args, logger: logging.Logger) -> int:
 
         source_contract = without_managed(source_contract)
         if verified_plan_data is not None:
-            verified_plan_data["contract"] = source_contract
+            from fluid_build._forge_extensions import as_written
+
+            verified_plan_data["contract"] = as_written(source_contract)
     # Simple mode plans its actions from this copy: the contract exactly as
     # the gate above checked it (for a plan.json, its verified embedded
     # contract). ``source_contract`` is shared and can still change before
@@ -3986,7 +3989,7 @@ def _run_in_project(args, logger: logging.Logger) -> int:
             # see it.
             plan_data = verified_plan_data
 
-            contract = plan_data.get("contract", {})
+            contract = read_extensions(plan_data.get("contract", {}))
             # The embedded contract was schema-gated above the engine
             # dispatch (a plan minted by an older fluid, before the plan-time
             # gate existed, is still refused there).

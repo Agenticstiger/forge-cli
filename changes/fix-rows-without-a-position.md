@@ -26,8 +26,10 @@
 - **A late row comes once.** With a late-arrival split, a run without a new row set the position back
   behind a late row with a greater value, and the next run added that row again.
 
-- **Partitions below a folder with a letter such as `ü` are refused with DuckDB before 2.0**, which
-  writes them into another folder.
+- **Partitions go into the folder that the contract names, also when the name ends in a letter such
+  as `ü`.** DuckDB before 2.0 takes that letter off and wrote the partitions of `orders ü` into
+  `orders `, while the run ended with success. In a bucket such a build is refused there before it
+  writes: install DuckDB 2.0 or later, or end the path with one of the letters a to z or a digit.
 
 - **A damaged position file stops a Meltano build instead of loading everything again.** It counted as
   one that was taken away, and the target got the whole source a second time. From FLUID 0.8 on the
