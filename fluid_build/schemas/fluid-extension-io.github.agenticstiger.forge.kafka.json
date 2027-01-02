@@ -1,0 +1,662 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.kafka, edition 1",
+  "description": "Kafka topics, schema registries and Protobuf field numbers. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.kafka": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.kafka": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.kafka": {
+                    "$ref": "#/$defs/ofBinding"
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.kafka": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.kafka": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.kafka": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.kafka": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.kafka": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.kafka": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.kafka": {
+                          "$ref": "#/$defs/ofEnvironmentBinding"
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "$defs": {
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.kafka": {
+              "$ref": "#/$defs/ofColumn"
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.kafka": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "ofBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "A Kafka topic and its registry.",
+      "properties": {
+        "topic": {
+          "type": "object",
+          "description": "The Kafka topic this expose is, on a Kafka binding (platform: kafka, format: kafka_topic). `fluid apply --provider kafka` creates the topic through OpenTofu with these settings, the name being binding.location.topic (else the exposeId). partitions has no default: a topic created with one partition by omission is a production surprise. `lifecycle.retention` becomes the topic's retention.ms only with `lifecycle.expire: true`, the rule that decides when forge deletes data elsewhere. config holds any other topic setting as strings; the settings this block types (partitions, replication.factor, cleanup.policy, retention.ms) are refused there.",
+          "required": [
+            "partitions"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "partitions": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Number of partitions. Raising it updates the topic in place; lowering it replaces the topic, which the data-loss gate stops unless --allow-data-loss."
+            },
+            "replicationFactor": {
+              "type": "integer",
+              "anyOf": [
+                {
+                  "const": -1
+                },
+                {
+                  "minimum": 1
+                }
+              ],
+              "description": "Replicas per partition, or -1 for the broker's default (Kafka 2.4 and later). Unset is -1."
+            },
+            "cleanupPolicy": {
+              "type": "string",
+              "enum": [
+                "delete",
+                "compact",
+                "compact,delete"
+              ],
+              "description": "Cleanup.policy: delete for facts, compact for a change stream keyed by its entity. Unset leaves the broker's default."
+            },
+            "key": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The record key's columns, names from contract.schema. Checked against the schema; a key subject is not registered in this release."
+            },
+            "config": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Further topic settings, name to string value (min.insync.replicas, segment.ms). Not partitions, replication.factor, cleanup.policy or retention.ms."
+            }
+          }
+        },
+        "registry": {
+          "$ref": "#/$defs/schemaRegistry",
+          "description": "The registry a produced topic's subject is registered in, on a Kafka binding (platform: kafka, or platform: confluent with format: kafka_topic). The topic is this product's, so forge registers its value schema, derived from contract.schema, through OpenTofu with this compatibility: aws_glue_schema for kind glue, confluent_schema and confluent_subject_config for kind confluent. On any other platform nothing is registered and fluid validate warns; the value is still checked against this definition."
+        }
+      }
+    },
+    "ofColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "How a column is written as Protobuf.",
+      "properties": {
+        "protobuf": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "field"
+          ],
+          "properties": {
+            "field": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 536870911,
+              "not": {
+                "minimum": 19000,
+                "maximum": 19999
+              },
+              "description": "The column's field number in the .proto forge generates when the topic's value is Protobuf (binding.serialization.value: protobuf). Unique within its message (the top level, or the struct it sits in); 1 to 536870911 except 19000 to 19999, which Protobuf reserves. A field number names the field on the wire, so it never changes once data is written."
+            }
+          },
+          "description": "How this column is written when the topic's value is Protobuf (binding.serialization.value: protobuf). Every column of such an expose, nested struct fields included, needs one."
+        }
+      }
+    },
+    "ofEnvironmentBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "What an environment changes of a topic and its registry. The whole is checked once the environment is applied.",
+      "properties": {
+        "topic": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The Kafka topic this expose is, on a Kafka binding (platform: kafka, format: kafka_topic). `fluid apply --provider kafka` creates the topic through OpenTofu with these settings, the name being binding.location.topic (else the exposeId). partitions has no default: a topic created with one partition by omission is a production surprise. `lifecycle.retention` becomes the topic's retention.ms only with `lifecycle.expire: true`, the rule that decides when forge deletes data elsewhere. config holds any other topic setting as strings; the settings this block types (partitions, replication.factor, cleanup.policy, retention.ms) are refused there.",
+          "properties": {
+            "partitions": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Number of partitions. Raising it updates the topic in place; lowering it replaces the topic, which the data-loss gate stops unless --allow-data-loss."
+            },
+            "replicationFactor": {
+              "type": "integer",
+              "anyOf": [
+                {
+                  "const": -1
+                },
+                {
+                  "minimum": 1
+                }
+              ],
+              "description": "Replicas per partition, or -1 for the broker's default (Kafka 2.4 and later). Unset is -1."
+            },
+            "cleanupPolicy": {
+              "type": "string",
+              "enum": [
+                "delete",
+                "compact",
+                "compact,delete"
+              ],
+              "description": "Cleanup.policy: delete for facts, compact for a change stream keyed by its entity. Unset leaves the broker's default."
+            },
+            "key": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The record key's columns, names from contract.schema. Checked against the schema; a key subject is not registered in this release."
+            },
+            "config": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Further topic settings, name to string value (min.insync.replicas, segment.ms). Not partitions, replication.factor, cleanup.policy or retention.ms."
+            }
+          }
+        },
+        "registry": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The schema registry that holds a topic's record schema, one definition for every engine. kind glue is the AWS Glue Schema Registry (IAM authentication, so no secret); kind confluent is the Confluent Schema Registry or a registry that serves its REST API. Who owns the subject decides what forge does with it: a stream a build reads (streamSource.registry) is the producer's, so its subject is verified against the declared schema and never written; a topic an expose produces has its subject registered with this compatibility. The two older spellings stay valid and read as this definition: an acquisition build's kafka-connect schema_registry {url, auth} is {kind: confluent, url, auth}, and a managed Flink build's parameters.flink.source.schemaRegistryUrl is {kind: confluent, url}.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "glue",
+                "confluent"
+              ],
+              "description": "Glue: AWS Glue Schema Registry. confluent: Confluent Schema Registry REST API."
+            },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?(?![\\s\\S])",
+              "description": "Kind confluent only, and required there: the registry's REST endpoint, http or https, with no credentials, query or fragment in it (credentials go in auth). Sending anything to the host is subject to the operator's egress policy."
+            },
+            "registryName": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_$#.-]{1,255}(?![\\s\\S])",
+              "description": "Kind glue only: the Glue registry's name. Absent: default-registry, the registry Glue uses when none is named."
+            },
+            "subject": {
+              "type": "string",
+              "pattern": "^[^\\u0000-\\u001f\\u007f]{1,255}(?![\\s\\S])",
+              "description": "The subject (confluent) or schema name (glue) that holds the record value's schema. Absent: <topic>-value, the Confluent TopicNameStrategy name, on both kinds."
+            },
+            "version": {
+              "oneOf": [
+                {
+                  "const": "latest"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              ],
+              "default": "latest",
+              "description": "The schema version to verify against or read with: latest, or a version number from 1."
+            },
+            "compatibility": {
+              "enum": [
+                "NONE",
+                "DISABLED",
+                "BACKWARD",
+                "BACKWARD_ALL",
+                "FORWARD",
+                "FORWARD_ALL",
+                "FULL",
+                "FULL_ALL",
+                "BACKWARD_TRANSITIVE",
+                "FORWARD_TRANSITIVE",
+                "FULL_TRANSITIVE"
+              ],
+              "description": "The compatibility mode a produced subject is registered with. Glue accepts NONE, DISABLED, BACKWARD, BACKWARD_ALL, FORWARD, FORWARD_ALL, FULL and FULL_ALL; Confluent accepts NONE, BACKWARD, BACKWARD_TRANSITIVE, FORWARD, FORWARD_TRANSITIVE, FULL and FULL_TRANSITIVE. Absent: backward and transitive, BACKWARD_ALL on Glue and BACKWARD_TRANSITIVE on Confluent. A consumed subject's mode is the producer's, so this is not applied to it."
+            },
+            "auth": {
+              "description": "Kind confluent only: the registry credential, as a secret reference, the same shape as kafka-connect schema_registry.auth. Glue authenticates with the job's IAM role.",
+              "allOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "secretRef": {
+                      "$ref": "#/$defs/secretRef"
+                    }
+                  }
+                }
+              ]
+            },
+            "rules": {
+              "type": "boolean",
+              "default": false,
+              "description": "Kind confluent only, on a subject an expose produces, and Avro only: true registers the expose's error-severity row checks (contract.invariants[] with a check and no mustBe* bound) as Confluent data-contract rules (CEL CONDITION rules in mode WRITE, onFailure ERROR) that Confluent's serializers enforce on every record. Other invariants (derive, aggregate, dependency, a check with a bound, a warning or info check) are reported as not enforced by the registry; a check with no exact CEL form is refused. Needs Confluent Platform Enterprise 7.4+ with the rule set extension, or Confluent Cloud's Stream Governance Advanced package."
+            }
+          }
+        }
+      }
+    },
+    "schemaRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The schema registry that holds a topic's record schema, one definition for every engine. kind glue is the AWS Glue Schema Registry (IAM authentication, so no secret); kind confluent is the Confluent Schema Registry or a registry that serves its REST API. Who owns the subject decides what forge does with it: a stream a build reads (streamSource.registry) is the producer's, so its subject is verified against the declared schema and never written; a topic an expose produces has its subject registered with this compatibility. The two older spellings stay valid and read as this definition: an acquisition build's kafka-connect schema_registry {url, auth} is {kind: confluent, url, auth}, and a managed Flink build's parameters.flink.source.schemaRegistryUrl is {kind: confluent, url}.",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "glue",
+            "confluent"
+          ],
+          "description": "Glue: AWS Glue Schema Registry. confluent: Confluent Schema Registry REST API."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@\\s]+(?:/[^?#\\s]*)?(?![\\s\\S])",
+          "description": "Kind confluent only, and required there: the registry's REST endpoint, http or https, with no credentials, query or fragment in it (credentials go in auth). Sending anything to the host is subject to the operator's egress policy."
+        },
+        "registryName": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_$#.-]{1,255}(?![\\s\\S])",
+          "description": "Kind glue only: the Glue registry's name. Absent: default-registry, the registry Glue uses when none is named."
+        },
+        "subject": {
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001f\\u007f]{1,255}(?![\\s\\S])",
+          "description": "The subject (confluent) or schema name (glue) that holds the record value's schema. Absent: <topic>-value, the Confluent TopicNameStrategy name, on both kinds."
+        },
+        "version": {
+          "oneOf": [
+            {
+              "const": "latest"
+            },
+            {
+              "type": "integer",
+              "minimum": 1
+            }
+          ],
+          "default": "latest",
+          "description": "The schema version to verify against or read with: latest, or a version number from 1."
+        },
+        "compatibility": {
+          "enum": [
+            "NONE",
+            "DISABLED",
+            "BACKWARD",
+            "BACKWARD_ALL",
+            "FORWARD",
+            "FORWARD_ALL",
+            "FULL",
+            "FULL_ALL",
+            "BACKWARD_TRANSITIVE",
+            "FORWARD_TRANSITIVE",
+            "FULL_TRANSITIVE"
+          ],
+          "description": "The compatibility mode a produced subject is registered with. Glue accepts NONE, DISABLED, BACKWARD, BACKWARD_ALL, FORWARD, FORWARD_ALL, FULL and FULL_ALL; Confluent accepts NONE, BACKWARD, BACKWARD_TRANSITIVE, FORWARD, FORWARD_TRANSITIVE, FULL and FULL_TRANSITIVE. Absent: backward and transitive, BACKWARD_ALL on Glue and BACKWARD_TRANSITIVE on Confluent. A consumed subject's mode is the producer's, so this is not applied to it."
+        },
+        "auth": {
+          "description": "Kind confluent only: the registry credential, as a secret reference, the same shape as kafka-connect schema_registry.auth. Glue authenticates with the job's IAM role.",
+          "allOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretRef": {
+                  "$ref": "#/$defs/secretRef"
+                }
+              }
+            }
+          ]
+        },
+        "rules": {
+          "type": "boolean",
+          "default": false,
+          "description": "Kind confluent only, on a subject an expose produces, and Avro only: true registers the expose's error-severity row checks (contract.invariants[] with a check and no mustBe* bound) as Confluent data-contract rules (CEL CONDITION rules in mode WRITE, onFailure ERROR) that Confluent's serializers enforce on every record. Other invariants (derive, aggregate, dependency, a check with a bound, a warning or info check) are reported as not enforced by the registry; a check with no exact CEL form is refused. Needs Confluent Platform Enterprise 7.4+ with the rule set extension, or Confluent Cloud's Stream Governance Advanced package."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "glue"
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "url"
+                  ]
+                },
+                "description": "Url is for kind: confluent; a Glue registry is named by registryName"
+              },
+              {
+                "not": {
+                  "required": [
+                    "auth"
+                  ]
+                },
+                "description": "Auth is for kind: confluent; a Glue registry authenticates with the job's IAM role"
+              },
+              {
+                "not": {
+                  "required": [
+                    "rules"
+                  ]
+                },
+                "description": "Rules is for kind: confluent; Glue has no data-contract rules"
+              },
+              {
+                "properties": {
+                  "subject": {
+                    "pattern": "^[A-Za-z0-9_$#.-]{1,255}(?![\\s\\S])",
+                    "description": "A Glue schema name: letters, digits and _ $ # . - (Glue CreateSchema SchemaName)."
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "compatibility": {
+                    "enum": [
+                      "NONE",
+                      "DISABLED",
+                      "BACKWARD",
+                      "BACKWARD_ALL",
+                      "FORWARD",
+                      "FORWARD_ALL",
+                      "FULL",
+                      "FULL_ALL"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "confluent"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "url"
+            ],
+            "allOf": [
+              {
+                "not": {
+                  "required": [
+                    "registryName"
+                  ]
+                },
+                "description": "RegistryName is for kind: glue; a Confluent registry is addressed by url"
+              },
+              {
+                "properties": {
+                  "compatibility": {
+                    "enum": [
+                      "NONE",
+                      "BACKWARD",
+                      "BACKWARD_TRANSITIVE",
+                      "FORWARD",
+                      "FORWARD_TRANSITIVE",
+                      "FULL",
+                      "FULL_TRANSITIVE"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "secretRef": {
+      "type": "string",
+      "description": "A reference to a secret held in a store, never the secret itself: a contract names a secret and never carries one. Grammar: <scheme>://<locator>[#field][?version=n]. Schemes: env, file, vault, aws-sm, gcp-sm, azure-kv; aliases openbao (vault), aws (aws-sm), gcp (gcp-sm) and azure (azure-kv) are accepted; any other lower-case scheme (such as op://) is passed to the pack that resolves it. #field picks one key of a secret that holds several; ?version= pins a version where the store keeps them.",
+      "anyOf": [
+        {
+          "title": "env",
+          "pattern": "^env://[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        {
+          "title": "file",
+          "pattern": "^file://(/(?!\\.{1,2}(/|$))[^/\\s#?\\x00-\\x1f\\x7f-\\x9f]+)+$"
+        },
+        {
+          "title": "vault",
+          "pattern": "^(vault|openbao)://[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_@=+-][A-Za-z0-9_.@=+-]*)+#[A-Za-z0-9_.@-]+(\\?version=[1-9][0-9]*)?$"
+        },
+        {
+          "title": "aws-sm",
+          "pattern": "^(aws-sm|aws)://(arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+|[A-Za-z0-9/_+=.@-]{1,512})(#[A-Za-z0-9_.@-]+)?(\\?version=[A-Za-z0-9-]{32,64})?$"
+        },
+        {
+          "title": "gcp-sm",
+          "pattern": "^(gcp-sm|gcp)://projects/[a-z0-9-]+/secrets/[A-Za-z0-9_-]{1,255}(/versions/([1-9][0-9]*|latest))?$"
+        },
+        {
+          "title": "azure-kv",
+          "pattern": "^(azure-kv|azure)://[A-Za-z0-9-]{3,24}/[A-Za-z0-9-]{1,127}(\\?version=[0-9a-f]{32})?$"
+        },
+        {
+          "title": "pack",
+          "pattern": "^(?!(env|file|vault|openbao|aws-sm|aws|gcp-sm|gcp|azure-kv|azure)://)[a-z][a-z0-9+.-]*://(?![^/#?]*:[^/#?]*@)[^\\s#?\\x00-\\x1f\\x7f-\\x9f]+(#[A-Za-z0-9_.@-]+)?(\\?version=[A-Za-z0-9._-]+)?$"
+        }
+      ]
+    }
+  }
+}

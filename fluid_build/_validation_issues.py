@@ -51,7 +51,7 @@ _SEVERITIES = (("error", "errors"), ("warning", "warnings"), ("note", "notes"))
 #: ``fragments/x.yaml:21 (exposes[0].binding): ...``: the path inside the parentheses.
 _LOCATED = re.compile(r"^\S+:\d+ \((?P<path>[^)]*)\)")
 #: A path a message starts with: ``exposes[0].contract.schema[1].type``, ``exposes[orders]``.
-_LEADING_PATH = re.compile(r"^(?P<path>[A-Za-z_][\w-]*(?:\[[^\]\s]+\]|\.[A-Za-z_][\w-]*)*)")
+_LEADING_PATH = re.compile(r"^(?P<path>[A-Za-z_][\w-]*(?:\[[^\]\s]+\]|\.\w[\w-]*)*)")
 _SEGMENT = re.compile(r"\[(?P<selector>[^\]]+)\]|\.?(?P<key>[A-Za-z_][\w-]*)")
 #: ``expose 'orders'``, ``exposes[orders]``, ``build "ingest"`` anywhere in a message.
 _NAMED_ITEM = re.compile(
@@ -63,21 +63,41 @@ def _resolve(document: Mapping[str, Any], path: str) -> List[Any]:
     """The parts of ``path`` that exist in ``document``, from the root, as far as they go."""
     node: Any = document
     parts: List[Any] = []
-    for match in _SEGMENT.finditer(path):
-        selector, key = match.group("selector"), match.group("key")
-        token = selector if selector is not None else key
-        if isinstance(node, Mapping) and token in node:
-            node = node[token]
-            parts.append(token)
-        elif isinstance(node, list):
-            position = _index(node, token)
-            if position is None:
-                break
-            node = node[position]
-            parts.append(position)
-        else:
+    at = 0
+    while at < len(path):
+        segment = _SEGMENT.match(path, at)
+        key = _key_at(node, path, at + (path[at] == ".")) if path[at] != "[" else None
+        if key is not None:
+            part, at = key, at + (path[at] == ".") + len(str(key))
+        elif segment is None:
             break
+        else:
+            token, at = segment.group("selector") or segment.group("key"), segment.end()
+            part = token if isinstance(node, Mapping) and token in node else None
+            if isinstance(node, list):
+                part = _index(node, token)
+            if part is None:
+                break
+        node = node[part]
+        parts.append(part)
     return parts
+
+
+def _key_at(node: Any, path: str, at: int) -> Any:
+    """The key of ``node`` that stands at ``at`` of ``path``, the longest when several do: a key
+    may have dots of its own, as the name of an extension has. ``None`` when none does."""
+    keys = node if isinstance(node, Mapping) else ()
+    found = [
+        key
+        for key in keys
+        if path.startswith(str(key), at) and path[at + len(str(key)) :][:1] in ("", ".", "[")
+    ]
+    return max(found, key=lambda key: len(str(key)), default=None)
+
+
+def path_pointer(path: str, document: Mapping[str, Any]) -> str:
+    """``exposes[0].binding.format``, a path into ``document``, as a JSON pointer."""
+    return json_pointer(_resolve(document, path))
 
 
 def message_pointer(message: str, document: Any, default: str = "") -> str:
@@ -164,9 +184,11 @@ def anchor(document: Any, *parts: Any) -> str:
 def build_issues(result: Any) -> List[Dict[str, Any]]:
     """Every error, warning and note of ``result`` as an ``issues[]`` entry, in that order."""
     from fluid_build import _error_catalog as catalog
+    from fluid_build._written_places import text
 
     meta: Mapping[str, Tuple[str, str, str]] = getattr(result, "issue_meta", None) or {}
     note_parts: Mapping[str, Any] = getattr(result, "note_parts", None) or {}
+    engines = getattr(result, "read_for_engines", None)
     issues: List[Dict[str, Any]] = []
     for severity, attribute in _SEVERITIES:
         for message in getattr(result, attribute, None) or []:
@@ -174,6 +196,9 @@ def build_issues(result: Any) -> List[Dict[str, Any]]:
             # The code is the check's own; advice comes from the generic entry only
             # when that check has none in the catalog (a test keeps that from happening).
             advice = event if catalog.is_catalogued(event) else GENERIC_EVENT
+            advised = catalog.fix_for(advice)
+            if engines is not None:  # the catalog names the places of 0.7.7
+                advised = text(advised, engines)
             issues.append(
                 {
                     "severity": severity,
@@ -181,7 +206,7 @@ def build_issues(result: Any) -> List[Dict[str, Any]]:
                     "pointer": pointer,
                     "message": message,
                     # The check's own fix for this place, when it has one, beats the catalog's.
-                    "fix": fix or catalog.fix_for(advice),
+                    "fix": fix or advised,
                     "example": catalog.example_for(advice, pointer),
                     "docs_url": catalog.docs_url_for(advice),
                 }

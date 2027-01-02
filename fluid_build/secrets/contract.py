@@ -38,6 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set
 
+from .._read_once import read_once
 from .errors import SecretError
 from .policy import (
     allows_any_host,
@@ -147,6 +148,7 @@ def _other_sites(value: Any, pointer: str, seen: Set[str]) -> Iterator[RefSite]:
 
 def secret_ref_sites(contract: Mapping[str, Any]) -> List[RefSite]:
     """Every ``secretRef`` in ``contract``, the resolved ones first."""
+    contract = read_once(contract)
     known = list(_known_sites(contract))
     seen = {site.pointer for site in known}
     return known + list(_other_sites(dict(contract), "", seen))

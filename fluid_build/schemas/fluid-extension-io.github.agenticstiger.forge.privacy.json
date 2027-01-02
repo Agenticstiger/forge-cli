@@ -1,0 +1,772 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.privacy, edition 1",
+  "description": "The owner's rules for releases, who a consumer is, and masks that distort. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.privacy": {
+          "$ref": "#/$defs/ofContract"
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.privacy": {
+                "$ref": "#/$defs/ofOutput"
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.privacy": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.privacy": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.privacy": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.privacy": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.privacy": {
+                "$ref": "#/$defs/ofConsumer"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.privacy": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.privacy": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.privacy": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "if": {
+    "anyOf": [
+      {
+        "required": [
+          "extensions"
+        ],
+        "properties": {
+          "extensions": {
+            "required": [
+              "io.github.agenticstiger.forge.privacy"
+            ]
+          }
+        }
+      },
+      {
+        "required": [
+          "exposes"
+        ],
+        "properties": {
+          "exposes": {
+            "contains": {
+              "required": [
+                "extensions"
+              ],
+              "properties": {
+                "extensions": {
+                  "required": [
+                    "io.github.agenticstiger.forge.privacy"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "required": [
+          "consumers"
+        ],
+        "properties": {
+          "consumers": {
+            "contains": {
+              "required": [
+                "extensions"
+              ],
+              "properties": {
+                "extensions": {
+                  "required": [
+                    "io.github.agenticstiger.forge.privacy"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "then": {
+    "required": [
+      "requiredExtensions"
+    ],
+    "properties": {
+      "requiredExtensions": {
+        "contains": {
+          "const": "io.github.agenticstiger.forge.privacy"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.privacy": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.privacy": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]*[A-Za-z0-9_]$|^[A-Za-z0-9_]$",
+      "description": "Unified identifier pattern: starts/ends with alphanumeric or underscore, allows dots and hyphens in middle. Both casing conventions accepted (snake_case / dotted lowercase / PascalCase / UPPER) so existing catalog ids round-trip unchanged."
+    },
+    "labels": {
+      "type": "object",
+      "description": "Key-value labels for structured metadata and automation. Consistent pattern used throughout FLUID objects.",
+      "additionalProperties": {
+        "type": "string",
+        "description": "Label values are always strings for consistency and tooling compatibility."
+      },
+      "examples": [
+        {
+          "team": "customer-analytics",
+          "criticality": "high",
+          "cost-center": "engineering",
+          "retention": "7-years",
+          "region": "us-central1",
+          "business-name": "Customer Profiles",
+          "data-category": "analytical"
+        }
+      ]
+    },
+    "ofConsumer": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Who a consumer is, and what it is cleared to read.",
+      "properties": {
+        "audience": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "external"
+          ],
+          "description": "Who the consumer is relative to the organisation that owns the data. An external consumer is never served a sensitive column at full fidelity or left unmoved by a distorted tier, nor any tier of a Restricted expose. Absent = internal."
+        },
+        "clearance": {
+          "type": "string",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "description": "The highest classification the consumer is cleared to read (lower case, as metadata.classification spells them). An expose above it is refused at full fidelity; a coarse tier serves a Confidential expose as Internal and a Restricted one as Confidential, and a distorted tier alone does so only when the masking rules (scale, shift, permute) move every sensitive column of it. Absent = no limit from clearance."
+        }
+      }
+    },
+    "ofContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The owner's privacy rules for releases.",
+      "properties": {
+        "privacy": {
+          "$ref": "#/$defs/privacyPolicy",
+          "description": "The owner's rules for any release of this product's records: the privacy unit, the most total privacy loss a release may state, whether a release must hold a formal differential privacy guarantee, the smallest cell an output-checked release may publish, and the columns no release may publish outside the formal guarantee. Every rule only tightens forge's own defaults, except `formalDpRequired: false`, the owner's explicit opt-in to an output-checked release. An ABSENT block leaves the defaults in force."
+        }
+      }
+    },
+    "ofOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Masks that distort a column, and the key of a contributor.",
+      "properties": {
+        "contributorKey": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "description": "Columns of this expose that name the party a record belongs to. A scale rule draws one factor per contributor and a shift rule one offset per contributor, so every record of a contributor moves the same way and its trend over time survives while its level is hidden.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sensitiveSums": {
+          "type": "string",
+          "enum": [
+            "suppress",
+            "perturb"
+          ],
+          "default": "suppress",
+          "description": "How a sum of a sensitive number column (one declared confidential or restricted, or in a table classified so) is released when dominance would withhold it. suppress withholds it. perturb releases it with keyed noise instead (cell perturbation), the cells of the grouping that perturbation.groupBy names and their total together; it needs contributorKey and perturbation.groupBy, and a column that cannot be perturbed is withheld as under suppress. Off by default."
+        },
+        "perturbation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Only with sensitiveSums: perturb. The grouping of a cell perturbation, its noise and the secret that keys it.",
+          "required": [
+            "groupBy"
+          ],
+          "properties": {
+            "groupBy": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "The columns of this expose whose values form the groups of a cell perturbation. Every run forms this grouping from the records, whether or not a grouped mean publishes it, and the released sum of a sensitive column is always the sum of this grouping's released cells. A grouped mean of the column by this one column is written from those cells."
+            },
+            "basePercent": {
+              "type": "number",
+              "minimum": 10,
+              "maximum": 100,
+              "default": 10,
+              "description": "The share of the largest contributor every cell moves by at most, in percent. It may widen and never narrow: at least 10."
+            },
+            "secretEnv": {
+              "type": "string",
+              "pattern": "^FLUID_DISTORTION_[A-Z0-9_]{1,100}$",
+              "default": "FLUID_DISTORTION_SECRET",
+              "description": "The environment variable holding the secret, at least 32 bytes. The name must start with FLUID_DISTORTION_ (for example FLUID_DISTORTION_GYM); any other variable is refused, since the environment also holds the operator's other credentials. Unset, empty or too short, the run is refused, and the refusal does not say which. Not with secretKeyring."
+            },
+            "secretKeyring": {
+              "type": "string",
+              "pattern": "^distortion\\.[A-Za-z0-9_.:-]{1,117}$",
+              "description": "The name of an entry of the fluid-cli OS keyring service that holds the secret. The name must start with distortion. (for example distortion.gym); any other entry is refused, since the service also holds stored credentials. Not with secretEnv."
+            }
+          },
+          "allOf": [
+            {
+              "not": {
+                "required": [
+                  "secretEnv",
+                  "secretKeyring"
+                ]
+              },
+              "description": "The secret is read from one place: secretEnv or secretKeyring, not both."
+            }
+          ]
+        },
+        "masking": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "column",
+              "strategy"
+            ],
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "strategy": {
+                "type": "string",
+                "description": "scale: a number (an integer, a decimal of at most 28 digits or a float) multiplied by a factor drawn from the secret, which moves it by 5 % to 15 % before rounding to the column's scale; a value whose change is below the column's rounding unit stays as it is (small integers); the type is kept. Threat model: this protects against casual reading, not against analysis of structured data. Whole-thousand values reveal the factor, and every ratio within a family survives; a contributorKey and a wider band make it stronger. shift: a date or a timestamp without a time zone moved by a number of whole days drawn from the secret (a timestamp with a time zone is refused: its local clock would show the offset); when any date or timestamp column of an expose is shifted, every one of that expose is, by the same offset (a contributor's own offset with policy.privacy.contributorKey); the type is kept. Threat model: this protects against casual reading, not against analysis of structured data. Calendar patterns (month ends, business days) reveal the offset, and every interval within an expose survives; a contributorKey and a wider band make it stronger. permute: the column's declared levels (an enum type's or a validationRules enum's) relabelled by a permutation drawn from the secret; the type is kept. Threat model: this protects against casual reading, not against analysis of structured data. Level frequencies survive, so the frequency rank inverts it; a permute has no band and no contributor key, so it is no stronger than its levels are many and evenly used. Each distortion is keyed by a secret read from params.secretEnv or params.secretKeyring, shares one parameter with the columns the contract's rules relate to it (its family, or the one params.family names), and recomputes the derived columns and summaries it forces. Nothing records a parameter: a run records the strategy, the column and the family. Every parameter is drawn from the secret and the product id: the id is NFC-normalised, a distortion refuses a contract whose id is missing, empty or not a string, changing the id's case or spelling re-keys every parameter, and two products that state the same id share their parameters by design.",
+                "enum": [
+                  "scale",
+                  "shift",
+                  "permute"
+                ]
+              },
+              "params": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "Settings of the mask. No secret stands here: a contract is published with the plan and the bundle, so a secret comes from the environment or the keyring.",
+                "properties": {
+                  "family": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]{0,62}$",
+                    "description": "Scale, shift and permute only. A name that gives the columns carrying it one parameter, where no rule relates them. Columns the contract's rules relate already share one; two names in one such family are refused. Name the family to keep its parameters across edits of the contract: a family left unnamed takes its key from its smallest distorted column, which a rule added or removed elsewhere can change."
+                  },
+                  "secretEnv": {
+                    "type": "string",
+                    "pattern": "^FLUID_DISTORTION_[A-Z0-9_]{1,100}$",
+                    "default": "FLUID_DISTORTION_SECRET",
+                    "description": "Scale, shift and permute only. The environment variable holding the secret, at least 32 bytes. The name must start with FLUID_DISTORTION_ (for example FLUID_DISTORTION_GYM); any other variable is refused, since the environment also holds the operator's other credentials. Unset, empty or too short, the run is refused. Not with secretKeyring."
+                  },
+                  "secretKeyring": {
+                    "type": "string",
+                    "pattern": "^distortion\\.[A-Za-z0-9_.:-]{1,117}$",
+                    "description": "Scale, shift and permute only. The name of an entry of the fluid-cli OS keyring service that holds the secret. The name must start with distortion. (for example distortion.gym); any other entry is refused, since the service also holds stored credentials. Not with secretEnv."
+                  },
+                  "minPercent": {
+                    "type": "number",
+                    "minimum": 5,
+                    "maximum": 99,
+                    "default": 5,
+                    "description": "scale only. The least a value moves, in percent. The band may widen and never narrow: this is at least 5, maxPercent is at least 15, and maxPercent minus minPercent is at least 10 percentage points."
+                  },
+                  "maxPercent": {
+                    "type": "number",
+                    "minimum": 15,
+                    "exclusiveMaximum": 100,
+                    "default": 15,
+                    "description": "scale only. The most a value moves, in percent. The band may widen and never narrow: this is at least 15, and maxPercent minus minPercent is at least 10 percentage points."
+                  },
+                  "minDays": {
+                    "type": "integer",
+                    "minimum": 3,
+                    "maximum": 3649,
+                    "default": 3,
+                    "description": "shift only. The fewest days a date moves. The band may widen and never narrow: this is at least 3, maxDays is at least 60, and maxDays minus minDays is at least 57 days."
+                  },
+                  "maxDays": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 3650,
+                    "default": 60,
+                    "description": "shift only. The most days a date moves. The band may widen and never narrow: this is at least 60, and maxDays minus minDays is at least 57 days."
+                  }
+                },
+                "allOf": [
+                  {
+                    "not": {
+                      "required": [
+                        "secretEnv",
+                        "secretKeyring"
+                      ]
+                    },
+                    "description": "The secret is read from one place: secretEnv or secretKeyring, not both."
+                  }
+                ]
+              },
+              "tags": {
+                "$ref": "#/$defs/tags",
+                "description": "Privacy masking rule tags."
+              },
+              "labels": {
+                "$ref": "#/$defs/labels",
+                "description": "Privacy masking rule labels."
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "required": [
+                    "strategy"
+                  ],
+                  "properties": {
+                    "strategy": {
+                      "const": "scale"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "allOf": [
+                        {
+                          "not": {
+                            "required": [
+                              "minDays"
+                            ]
+                          }
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "maxDays"
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "strategy"
+                  ],
+                  "properties": {
+                    "strategy": {
+                      "const": "shift"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "allOf": [
+                        {
+                          "not": {
+                            "required": [
+                              "minPercent"
+                            ]
+                          }
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "maxPercent"
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "strategy"
+                  ],
+                  "properties": {
+                    "strategy": {
+                      "const": "permute"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "params": {
+                      "allOf": [
+                        {
+                          "not": {
+                            "required": [
+                              "minPercent"
+                            ]
+                          }
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "maxPercent"
+                            ]
+                          }
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "minDays"
+                            ]
+                          }
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "maxDays"
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "description": "The masks that distort a column: scale, shift and permute. The other strategies stay at `policy.privacy.masking` of the output. Forge reads both as one list, and a column has one mask."
+        },
+        "maskingPositions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Where each entry of `masking` stands in the whole list of masks, counted from 0. Without it, the entries stand at the end."
+        }
+      },
+      "dependentRequired": {
+        "maskingPositions": [
+          "masking"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "perturbation"
+            ]
+          },
+          "then": {
+            "required": [
+              "sensitiveSums"
+            ],
+            "properties": {
+              "sensitiveSums": {
+                "const": "perturb"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "sensitiveSums"
+            ],
+            "properties": {
+              "sensitiveSums": {
+                "const": "perturb"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "perturbation"
+            ]
+          }
+        }
+      ]
+    },
+    "privacyColumn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expose",
+        "column"
+      ],
+      "properties": {
+        "expose": {
+          "$ref": "#/$defs/identifier",
+          "description": "The exposeId of the expose that holds the column."
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A column the expose's contract.schema declares."
+        }
+      }
+    },
+    "privacyPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The owner's privacy rules for releases of this product's records. Each member tightens a default, except `formalDpRequired: false`, which opts in to an output-checked release. The rules name exposes and columns only, never a count of records. fluid validate checks the exposes and columns the block names. fluid profile enforces it, refusing a release that breaks a rule before any record is read, and fluid privacy-audit holds an audit of the product to its default thresholds or stricter.",
+      "properties": {
+        "unit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "expose"
+          ],
+          "description": "The privacy unit, the entity whose presence a release hides. One row of `expose` is one entity; with `key`, an entity owns every row that holds its value of that column. A private release names this unit.",
+          "properties": {
+            "expose": {
+              "$ref": "#/$defs/identifier",
+              "description": "The exposeId of the expose whose one row is one entity."
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A column of `expose` that identifies the entity, when one entity spans several rows."
+            }
+          }
+        },
+        "maxRho": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "description": "The most total privacy loss, zero-concentrated (rho), that one release may state. Above 0 and at most 1, the ceiling forge applies to every release; 0.25 or less is usual. Absent: the ceiling of 1."
+        },
+        "formalDpRequired": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether every release must hold a formal differential privacy guarantee. True (the default) refuses an output-checked release, which holds none. False lets the owner opt in to one, and its record and statement then say so."
+        },
+        "minimumCell": {
+          "type": "integer",
+          "minimum": 10,
+          "default": 10,
+          "description": "The fewest records a cell of an output-checked release may hold and still be published. At least 10, the default output check's threshold."
+        },
+        "sensitiveColumns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/privacyColumn"
+          },
+          "description": "Columns that leave only under the formal guarantee: an output-checked release publishes nothing about them, and a table that holds one is never copied whole. Each column is listed once."
+        }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "description": "Simple string tags for categorization, discovery, and automation. Consistent pattern used throughout FLUID objects.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]*[a-z0-9]$|^[a-z0-9]$",
+        "description": "Tag format: lowercase alphanumeric with hyphens, e.g., 'customer-data', 'pii', 'real-time'"
+      },
+      "uniqueItems": true
+    }
+  }
+}

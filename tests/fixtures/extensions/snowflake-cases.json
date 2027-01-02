@@ -1,0 +1,307 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "group": "io.github.agenticstiger.forge.snowflake",
+  "description": "Compute classes of a Snowflake build.",
+  "cases": [
+    {
+      "description": "a compute class",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "computeClass": "small"
+              }
+            }
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "at an output column",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "station_id",
+                  "type": "string",
+                  "extensions": {
+                    "io.github.agenticstiger.forge.snowflake": {
+                      "computeClass": "small"
+                    }
+                  }
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/contract/schema/0/extensions/io.github.agenticstiger.forge.snowflake",
+          "keyword": "not"
+        }
+      ]
+    },
+    {
+      "description": "empty",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.snowflake": {}
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.snowflake",
+          "keyword": "minProperties"
+        }
+      ]
+    },
+    {
+      "description": "unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "computClass": "s"
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.snowflake",
+          "keyword": "additionalProperties",
+          "detail": "computClass"
+        }
+      ]
+    },
+    {
+      "description": "a compute class that is a number",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "computeClass": 1
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.snowflake/computeClass",
+          "keyword": "type"
+        }
+      ]
+    }
+  ]
+}

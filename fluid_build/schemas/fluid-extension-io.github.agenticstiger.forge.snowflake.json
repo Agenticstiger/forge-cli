@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.snowflake, edition 1",
+  "description": "Compute classes of a Snowflake build. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.snowflake": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.snowflake": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.snowflake": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "$ref": "#/$defs/ofBuild"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.snowflake": {
+              "$ref": "#/$defs/ofBuild"
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.snowflake": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.snowflake": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.snowflake": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "$defs": {
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.snowflake": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.snowflake": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "ofBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The compute class of a Snowflake build.",
+      "properties": {
+        "computeClass": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,62}$",
+          "not": {
+            "pattern": "\\n"
+          },
+          "description": "Snowflake builds: the compute class the build runs in, a name defined in fluid.compute.yaml at the workspace root (the platform team's mapping of classes to warehouses, per environment). Not used together with resources.warehouse."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,674 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.spark, edition 1",
+  "description": "Where and how a Spark build runs. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.spark": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.spark": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.spark": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.spark": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.spark": {
+                "$ref": "#/$defs/ofBuild"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        },
+        "allOf": [
+          {
+            "$ref": "#/$defs/buildRules"
+          }
+        ]
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.spark": {
+              "$ref": "#/$defs/ofBuild"
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/buildRules"
+        }
+      ]
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.spark": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.spark": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.spark": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.spark": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "$defs": {
+    "buildRules": {
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "extensions"
+            ],
+            "properties": {
+              "extensions": {
+                "required": [
+                  "io.github.agenticstiger.forge.spark"
+                ],
+                "properties": {
+                  "io.github.agenticstiger.forge.spark": {}
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pattern"
+            ],
+            "properties": {
+              "pattern": {
+                "const": "embedded-logic",
+                "description": "Spark settings belong to an embedded-logic build."
+              }
+            }
+          }
+        },
+        {
+          "$comment": "Settings alone do not stand in for sql; a stream with a mapping or a package does, which the schema of the streams extension judges.",
+          "if": {
+            "allOf": [
+              {
+                "required": [
+                  "pattern"
+                ],
+                "properties": {
+                  "pattern": {
+                    "const": "embedded-logic"
+                  }
+                }
+              },
+              {
+                "required": [
+                  "extensions"
+                ],
+                "properties": {
+                  "extensions": {
+                    "required": [
+                      "io.github.agenticstiger.forge.spark"
+                    ],
+                    "properties": {
+                      "io.github.agenticstiger.forge.spark": {}
+                    }
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "properties": {
+                    "not": {
+                      "required": [
+                        "sql"
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "not": {
+                  "required": [
+                    "extensions"
+                  ],
+                  "properties": {
+                    "extensions": {
+                      "required": [
+                        "io.github.agenticstiger.forge.streams"
+                      ],
+                      "properties": {
+                        "io.github.agenticstiger.forge.streams": {}
+                      }
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "required": [
+              "properties"
+            ],
+            "properties": {
+              "properties": {
+                "required": [
+                  "sql"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.spark": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.spark": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "ofBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Where and how a Spark build runs. At the build.",
+      "properties": {
+        "parameters": {
+          "$ref": "#/$defs/sparkParameters"
+        }
+      }
+    },
+    "sparkParameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where and how a Spark build runs, at builds[].extensions.io.github.agenticstiger.forge.spark.parameters of an embedded-logic build with engine: spark. forge runs one versioned PySpark runner with a generated job config; the build declares what it computes: a stream with a mapping, properties.sql as Spark SQL, or a package, a prebuilt PySpark package whose output the runner checks and writes. The split with builds[].execution: this block says where Spark runs (runtime, application or cluster, release, role, Spark configuration); execution keeps when the build runs and what happens when it fails (trigger, retries, notifications). execution.runtime is the orchestrator's generic runtime (platform, image, resources) and does not choose a Spark runtime.",
+      "required": [
+        "runtime"
+      ],
+      "properties": {
+        "runtime": {
+          "enum": [
+            "emr-serverless",
+            "emr-ec2",
+            "emr-eks",
+            "glue",
+            "local"
+          ],
+          "description": "Where the job runs: EMR Serverless, EMR on EC2, EMR on EKS, an AWS Glue Spark job, or local, a spark-submit on the machine fluid apply runs on (a laptop, or a lab with an EMR 7.x image). One runner and one job config serve all five. A local run writes a table in an Iceberg REST catalog (location.catalog lakekeeper, rest or polaris) on platform local, which the operator's Spark configuration declares. local ignores the AWS runtimes' keys (applicationId, clusterId, virtualClusterId, releaseLabel, glueVersion, executionRoleArn), so a contract written for AWS switches to local with one overlay line."
+        },
+        "mode": {
+          "enum": [
+            "streaming",
+            "batch"
+          ],
+          "description": "Streaming: a long-running Structured Streaming job. batch: a job that runs to completion. Absent: streaming when the build has a stream, else batch."
+        },
+        "applicationId": {
+          "type": "string",
+          "pattern": "^[0-9a-z]{1,64}(?![\\s\\S])",
+          "description": "Emr-serverless only (runtime local ignores it): an existing EMR Serverless application. Absent: the forge-managed application shared by the product's domain."
+        },
+        "clusterId": {
+          "type": "string",
+          "pattern": "^j-[0-9A-Za-z]{1,254}(?![\\s\\S])",
+          "description": "Emr-ec2 only (runtime local ignores it): a running EMR cluster (j-...). Absent: a transient cluster that ends with the job."
+        },
+        "virtualClusterId": {
+          "type": "string",
+          "pattern": "^[0-9a-z]{1,64}(?![\\s\\S])",
+          "description": "Emr-eks only, and required there (runtime local ignores it): the EMR on EKS virtual cluster."
+        },
+        "glueVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+(?![\\s\\S])",
+          "default": "5.0",
+          "description": "Glue only (runtime local ignores it): the AWS Glue version of the job."
+        },
+        "releaseLabel": {
+          "type": "string",
+          "pattern": "^emr-[0-9]+\\.[0-9]+\\.[0-9]+((-[a-z0-9]+)*-(latest|[0-9]{8}))?(?![\\s\\S])",
+          "default": "emr-7.12.0",
+          "description": "EMR runtimes only (emr-serverless, emr-ec2, emr-eks; runtime local ignores it): the EMR release, in the form the runtime takes. emr-serverless and emr-ec2 name the release (emr-7.12.0, the default); emr-eks names an image of it, emr-X.Y.Z-latest or emr-X.Y.Z-YYYYMMDD (default emr-7.12.0-latest). 7.12 or later writes Iceberg with Lake Formation credentials."
+        },
+        "executionRoleArn": {
+          "type": "string",
+          "pattern": "^arn:aws[a-zA-Z0-9-]*:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]{1,512}(?![\\s\\S])",
+          "description": "The IAM role the job runs as (runtime local ignores it: a local job runs with the credentials of the machine it runs on). Absent: a least-privilege role forge creates for the build."
+        },
+        "maskKeySecretArn": {
+          "type": "string",
+          "pattern": "^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+(?![\\s\\S])",
+          "description": "The AWS Secrets Manager secret holding the HMAC key for maskAtIngest: hash. Required when any mapping column sets maskAtIngest (the cross-field check lives in the Spark compiler)."
+        },
+        "sparkConf": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_.-]{1,256}(?![\\s\\S])"
+          },
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Spark configuration properties for the job, name to string value (spark.sql.shuffle.partitions: \"64\")."
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The Kafka connection a streaming Spark build reads, as parameters.flink.source is for a Flink build. Exactly one of bootstrapServers or mskClusterArn. The schema registry is not here: it is the stream's registry ($defs/schemaRegistry).",
+          "properties": {
+            "bootstrapServers": {
+              "type": "string",
+              "description": "Comma-separated host:port list of Kafka brokers. Same name and shape as parameters.flink.source.bootstrapServers.",
+              "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?(?![\\s\\S])"
+            },
+            "mskClusterArn": {
+              "type": "string",
+              "pattern": "^arn:aws[a-z-]*:kafka:[a-z0-9-]+:[0-9]{12}:cluster/.+(?![\\s\\S])",
+              "description": "An Amazon MSK cluster. OpenTofu resolves its brokers through an MSK data source at plan time."
+            },
+            "auth": {
+              "enum": [
+                "msk-iam",
+                "none"
+              ],
+              "description": "How the job authenticates to the brokers. Absent: msk-iam with mskClusterArn, none with bootstrapServers. SASL/SCRAM is not supported yet."
+            },
+            "groupIdPrefix": {
+              "type": "string",
+              "description": "Prefix for the consumer group ids Spark generates (the Kafka source's groupIdPrefix option). Absent: Spark's default.",
+              "pattern": "^\\S(?:[^\\u0000-\\u001f\\u007f]*\\S)?(?![\\s\\S])",
+              "maxLength": 255
+            }
+          },
+          "allOf": [
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "bootstrapServers"
+                  ]
+                },
+                {
+                  "required": [
+                    "mskClusterArn"
+                  ]
+                }
+              ],
+              "description": "Set bootstrapServers (a host:port list) or mskClusterArn (an Amazon MSK cluster)"
+            },
+            {
+              "if": {
+                "required": [
+                  "bootstrapServers"
+                ]
+              },
+              "then": {
+                "not": {
+                  "required": [
+                    "mskClusterArn"
+                  ]
+                },
+                "description": "Set one of bootstrapServers or mskClusterArn, not both"
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "emr-eks"
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "required": [
+              "virtualClusterId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "runtime": {
+                  "enum": [
+                    "emr-serverless",
+                    "local"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "applicationId"
+              ]
+            },
+            "description": "ApplicationId is only valid with runtime: emr-serverless"
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "runtime": {
+                  "enum": [
+                    "emr-ec2",
+                    "local"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "clusterId"
+              ]
+            },
+            "description": "ClusterId is only valid with runtime: emr-ec2"
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "runtime": {
+                  "enum": [
+                    "emr-eks",
+                    "local"
+                  ]
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "virtualClusterId"
+              ]
+            },
+            "description": "VirtualClusterId is only valid with runtime: emr-eks"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "glue"
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "releaseLabel"
+              ]
+            },
+            "description": "ReleaseLabel is an EMR release; a glue runtime takes glueVersion"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "enum": [
+                  "emr-serverless",
+                  "emr-ec2",
+                  "emr-eks"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "glueVersion"
+              ]
+            },
+            "description": "GlueVersion is only valid with runtime: glue; EMR runtimes take releaseLabel"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "local"
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "properties": {
+              "source": {
+                "not": {
+                  "required": [
+                    "mskClusterArn"
+                  ]
+                },
+                "description": "A local run reads source.bootstrapServers: nothing resolves an MSK cluster's brokers for it"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "emr-eks"
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "properties": {
+              "releaseLabel": {
+                "pattern": "^emr-[0-9]+\\.[0-9]+\\.[0-9]+(-[a-z0-9]+)*-(latest|[0-9]{8})(?![\\s\\S])"
+              }
+            },
+            "description": "EMR on EKS names an image of the release: emr-X.Y.Z-latest or emr-X.Y.Z-YYYYMMDD"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "enum": [
+                  "emr-serverless",
+                  "emr-ec2"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "properties": {
+              "releaseLabel": {
+                "pattern": "^emr-[0-9]+\\.[0-9]+\\.[0-9]+(?![\\s\\S])"
+              }
+            },
+            "description": "EMR Serverless and EMR on EC2 name the release itself: emr-X.Y.Z"
+          }
+        }
+      ]
+    }
+  }
+}

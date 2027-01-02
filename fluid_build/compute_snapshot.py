@@ -68,6 +68,10 @@ def take(
     what ``fluid validate`` says about it. The one file that is left out with a warning is a
     policy above the trusted root, which is not this workspace's, for a contract naming no
     class."""
+    # A bundle holds the contract as written; a compute class stands where its file has it.
+    from fluid_build._contract_loader import contract_for_engines
+
+    contract = contract_for_engines(contract, names=False)
     named = bool(cp.declared_classes(contract))
     if not named and not targets_snowflake(contract):
         return None, []
@@ -96,7 +100,10 @@ def take(
         contract, policy=policy, policy_problem=problem, where=where, environment=env
     )
     if findings:
-        raise cp.ComputePolicyError("compute-class-invalid", " ".join(findings))
+        from fluid_build._written_places import text
+
+        # Said by the caller, which is bundle or verify: name the places of the file here.
+        raise cp.ComputePolicyError("compute-class-invalid", text(" ".join(findings), contract))
     return data, []
 
 

@@ -1,0 +1,778 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.operations, edition 1",
+  "description": "Alerts, Airflow settings and the upkeep of Iceberg tables. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.operations": {
+          "$ref": "#/$defs/ofContract"
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.operations": {
+                "$ref": "#/$defs/ofOutput"
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.operations": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.operations": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.operations": {
+                "$ref": "#/$defs/ofBuild"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.operations": {
+              "$ref": "#/$defs/ofBuild"
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.operations": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.operations": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.operations": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.operations": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "$defs": {
+    "alertRoute": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind"
+      ],
+      "description": "One alert route. A route carries no secret: connection names the scheduler connection that holds it.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$"
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "description": "Email (SmtpNotifier), slack (SlackWebhookNotifier), webhook (HttpNotifier, see format), pagerduty (PagerdutyNotifier), or a kind an installed package registers under the fluid_build.alert_notifiers entry points."
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "failure",
+              "retry",
+              "success",
+              "sla_miss"
+            ]
+          },
+          "default": [
+            "failure"
+          ],
+          "description": "What the route alerts on. success resolves an incident a failure opened (zenduty and opsgenie formats, pagerduty). sla_miss needs alerts.sla."
+        },
+        "connection": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,249}$",
+          "description": "The Airflow connection id that holds the address, URL or key: the scheduler's secrets backend serves it. Required for webhook; email, slack and pagerduty default to smtp_default, slack_default and pagerduty_events_default."
+        },
+        "to": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})+$"
+          },
+          "description": "Email only: the addresses to send to."
+        },
+        "from": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})+$",
+          "description": "Email only: the sender; without it the SMTP connection's from_email (or Airflow 2's [smtp] smtp_mail_from)."
+        },
+        "format": {
+          "enum": [
+            "generic",
+            "zenduty",
+            "opsgenie"
+          ],
+          "description": "Webhook only: the JSON the route posts. generic is forge's own document; zenduty a Zenduty Generic Integration event (the integration URL is the connection's host); opsgenie an Opsgenie Alert API request (the alerts URL is the host, the GenieKey header is in the connection's extra)."
+        },
+        "severity": {
+          "enum": [
+            "critical",
+            "error",
+            "warning",
+            "info"
+          ],
+          "description": "The severity of the route's failure, retry and sla_miss alerts; by default critical for failure and warning for retry and sla_miss."
+        },
+        "options": {
+          "type": "object",
+          "description": "A plugin kind's own settings: JSON values whose strings hold no '{' or '}', no URL and no secret."
+        }
+      }
+    },
+    "alerts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The alert routes of the product's DAGs. The Airflow DAG renderers put each route's notifier on the DAG's callbacks: a task that failed for good (failure) or will retry (retry), a run that succeeded (success) and a run not done in time (sla_miss). An organisation's pack can add default routes; defaults: false leaves them out, and a route of the same name replaces one.",
+      "properties": {
+        "sla": {
+          "type": "string",
+          "pattern": "^P(?=\\d|T\\d)(\\d{1,7}W)?(\\d{1,7}D)?(T(?=\\d)(\\d{1,7}H)?(\\d{1,7}M)?(\\d{1,7}S)?)?$",
+          "description": "How long a run may take before its sla_miss routes alert, as an ISO-8601 duration in weeks, days, hours, minutes and seconds (PT4H, P1DT6H), at most P30D. On Airflow 2 it is every task's sla, measured from the end of the run's data interval (its scheduled start); on Airflow 3.1+, which has no SLAs, a deadline alert that long after the run was queued."
+        },
+        "defaults": {
+          "type": "boolean",
+          "default": true,
+          "description": "Whether the product takes the default routes of the organisation's installed packs (the fluid_build.alert_defaults entry points)."
+        },
+        "routes": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/alertRoute"
+          }
+        }
+      }
+    },
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.operations": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.operations": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "icebergMaintenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "not": {
+        "required": [
+          "build",
+          "runtime"
+        ]
+      },
+      "description": "What keeps the Iceberg table healthy, run on a schedule. backend spark (the default) runs it with forge's Spark runner, on the runtime and as the role of the engine: spark build that writes the table, from the table's maintenance DAG (fluid apply --mode maintain --expose-id <expose>), while that build's stream keeps running; fluid plan binds its job config and the sha256 of each action's statements. A table no forge build writes names its own runtime with runtime instead of build (one or the other, never both): an EMR runtime, or local for a REST-catalog table on platform local. backend glue has fluid apply provision the AWS Glue Data Catalog's table optimizers, which AWS runs. A run takes actions, compaction, rewriteManifests, expireSnapshots and removeOrphanFiles in that order. iceberg.compaction.targetFileSizeMb and iceberg.snapshotRetention are the defaults of the same settings here.",
+      "properties": {
+        "backend": {
+          "type": "string",
+          "enum": [
+            "spark",
+            "glue"
+          ],
+          "default": "spark",
+          "description": "Spark: forge's Spark runner, on the writer build's runtime. glue: the Glue Data Catalog's table optimizers (compaction, retention, orphan file deletion), for a Glue Data Catalog table."
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Backend spark, required: the cron (or Airflow preset) the table's maintenance DAG runs on."
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "default": "UTC",
+          "description": "Backend spark: the IANA zone the schedule is read in."
+        },
+        "build": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Backend spark: the id of the engine: spark build whose output this expose is, when more than one is; its runtime and role run the maintenance."
+        },
+        "runtime": {
+          "$ref": "#/$defs/sparkRuntime"
+        },
+        "roleArn": {
+          "type": "string",
+          "pattern": "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]{1,512}$",
+          "description": "Backend glue, required: the IAM role Glue's optimizers run as."
+        },
+        "runEveryHours": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 168,
+          "default": 24,
+          "description": "Backend glue: the hours between the retention and orphan file deletion optimizers' runs."
+        },
+        "compaction": {
+          "$ref": "#/$defs/icebergMaintenanceCompaction"
+        },
+        "rewriteManifests": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Backend spark: rewrite the table's manifests (Iceberg's rewrite_manifests).",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "False declares the block and runs nothing."
+            }
+          }
+        },
+        "expireSnapshots": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Expire the snapshots older than olderThan, keeping the last retainLast (Iceberg's expire_snapshots, or Glue's retention optimizer).",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "False declares the block and runs nothing."
+            },
+            "olderThan": {
+              "type": "string",
+              "pattern": "^P(?=\\d|T\\d)(\\d{1,7}W)?(\\d{1,7}D)?(T(?=\\d)(\\d{1,7}H)?(\\d{1,7}M)?(\\d{1,7}S)?)?$",
+              "description": "An ISO-8601 duration of at least P1D (whole days on backend glue); default P5D, or iceberg.snapshotRetention.maxSnapshotAgeMs."
+            },
+            "retainLast": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100000,
+              "description": "Snapshots kept whatever their age; default 1, or iceberg.snapshotRetention.minSnapshotsToKeep."
+            },
+            "cleanExpiredFiles": {
+              "type": "boolean",
+              "default": true,
+              "description": "Backend glue: false keeps the files the expired snapshots held. forge's runner always deletes them."
+            }
+          }
+        },
+        "removeOrphanFiles": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Delete the files under the table's location that no snapshot references and that are older than olderThan (Iceberg's remove_orphan_files, or Glue's orphan file deletion optimizer). The location must be the table's alone: fluid validate refuses a bucket root, a location that holds, or sits inside, another expose's, and a '.' or '..' path segment, and it must not hold the files of a table outside the contract either.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "False declares the block and runs nothing."
+            },
+            "olderThan": {
+              "type": "string",
+              "pattern": "^P(?=\\d|T\\d)(\\d{1,7}W)?(\\d{1,7}D)?(T(?=\\d)(\\d{1,7}H)?(\\d{1,7}M)?(\\d{1,7}S)?)?$",
+              "description": "An ISO-8601 duration of at least P1D (whole days on backend glue), default P3D: a file younger than the longest write is not an orphan yet."
+            }
+          }
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Backend spark: a package's maintenance actions (the fluid_build.maintenance_actions entry points), run first.",
+          "items": {
+            "$ref": "#/$defs/icebergMaintenanceAction"
+          }
+        }
+      }
+    },
+    "icebergMaintenanceAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind"
+      ],
+      "description": "One maintenance action of a package's kind, such as a GDPR erasure. When fluid plan compiles the job config, the kind returns its statements (each one DELETE, UPDATE or MERGE on this table), which the plan binds and forge's Spark runner executes.",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$",
+          "description": "The action's name, unique on the table; its commits are stamped with it."
+        },
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+          "description": "The kind's name under the fluid_build.maintenance_actions entry points."
+        },
+        "options": {
+          "type": "object",
+          "description": "JSON values the kind reads. No secret: a kind reads its own."
+        }
+      }
+    },
+    "icebergMaintenanceCompaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Rewrite small files into larger ones (Iceberg's rewrite_data_files with partial progress, or Glue's compaction optimizer).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "False declares the block and runs nothing."
+        },
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "binpack",
+            "sort",
+            "z-order"
+          ],
+          "default": "binpack",
+          "description": "Sort orders by the table's sort order; z-order is backend glue's."
+        },
+        "targetFileSizeMb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576,
+          "description": "Backend spark: the size files are rewritten to; default iceberg.compaction.targetFileSizeMb, else the table's write.target-file-size-bytes."
+        },
+        "minInputFiles": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "The fewest files a group must hold to be rewritten."
+        },
+        "deleteFileThreshold": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "The delete files that make a data file worth rewriting."
+        },
+        "maxCommits": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 10,
+          "description": "Backend spark: the most commits one run makes (Iceberg's partial-progress.max-commits)."
+        },
+        "maxConcurrentRewrites": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Backend spark: the file groups rewritten at once."
+        }
+      }
+    },
+    "ofBuild": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The Airflow settings of a build.",
+      "properties": {
+        "airflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "Settings of Airflow, as `orchestration.airflow` of 0.7.7 had them.",
+          "properties": {
+            "poolPerOutputTable": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, the generated DAG puts each task that writes an output table in a one-slot Airflow pool named after the table (pool_slots 1), so two DAGs that write the same table do not run together. The locking is Airflow's own pool. A build that writes more than one table (a build with no outputs writes every expose) is refused by validate and by the DAG renderer: declare one output per build or split it. `fluid schedule-sync --airflow-url` creates the pools Airflow lacks (and never changes one that exists); without it the generate and sync reports print the `airflow pools set` lines. Off by default: nothing changes in a DAG unless it is set."
+            },
+            "taskRunner": {
+              "type": "object",
+              "description": "Where this build's scheduled `fluid apply` task runs when `fluid generate schedule` (or `generate artifacts --emit schedule`) writes an Airflow DAG: `bash` (default) on the Airflow worker, `container` in a DockerOperator, `kubernetes` in a KubernetesPodOperator. `image` is the image that holds the checkout and `fluid`, pinned by digest (`name@sha256:<64 hex>`); a tag is refused. Read per build, so one DAG file set may mix kinds. A `--task-kind` or `--task-image` flag beats this block, and `--task-kind bash` turns it off. An image named here must be listed in the operator's FLUID_SCHEDULE_IMAGE_ALLOWLIST (deny unless listed); `--task-image` is exempt. The namespace, Secret, service account, user and variable names are never read from the contract: they stay `--task-*` flags, and `kubernetes` still needs `--task-namespace`. Only the Airflow `fluid apply` DAGs read it; generating for another scheduler is refused. An overlay may set a per-environment digest. `release` (container or kubernetes only) is the absolute path, inside the image, of a sealed release folder: the apply task then runs `fluid apply <release>` from that release instead of the project checkout, and a verify task (`fluid runs verify-release <release>`) runs before it; `fluid apply <release>` verifies the release again. How the release gets into the image (baked in, or mounted) is the operator's. A keepalive or maintenance task needs the checkout, so a release with one is refused. `--task-release` overrides it; it is a path, not a secret, and is not covered by the image allowlist.",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "bash",
+                    "container",
+                    "kubernetes"
+                  ],
+                  "default": "bash"
+                },
+                "image": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "pattern": "^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?/)?[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}(?![\\s\\S])",
+                  "description": "The image, by digest: name@sha256:<64 lowercase hex>. The operator's allowlist matches the registry path, not the digest, so whoever can push to a listed path can have a contract run that image. An entry without a registry host, such as acme/tool, names docker.io/acme/tool as Docker reads it; a private registry needs a dot, a port or the name localhost."
+                },
+                "release": {
+                  "type": "string",
+                  "maxLength": 512,
+                  "pattern": "^/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/?(?![\\s\\S])",
+                  "description": "The sealed release folder inside the image, an absolute path whose segments hold only letters, digits, `_`, `.` and `-` and do not start with `.` or `-`. The apply task runs `fluid apply <release>` and a verify task runs first."
+                }
+              },
+              "if": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "image"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "release"
+                    ]
+                  }
+                ]
+              },
+              "then": {
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "container",
+                      "kubernetes"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ofContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The alerts and the Airflow settings of the product.",
+      "properties": {
+        "airflow": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "description": "The settings of Airflow for the product.",
+          "properties": {
+            "poolPerOutputTable": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, the generated DAG puts each task that writes an output table in a one-slot Airflow pool named after the table (pool_slots 1), so two DAGs that write the same table do not run together. The locking is Airflow's own pool. A build that writes more than one table (a build with no outputs writes every expose) is refused by validate and by the DAG renderer: declare one output per build or split it. `fluid schedule-sync --airflow-url` creates the pools Airflow lacks (and never changes one that exists); without it the generate and sync reports print the `airflow pools set` lines. Off by default: nothing changes in a DAG unless it is set."
+            },
+            "taskRunner": {
+              "not": {},
+              "description": "a task runner is not read at the contract: it is a field of a build, builds[].extensions.io.github.agenticstiger.forge.operations.airflow.taskRunner."
+            }
+          }
+        },
+        "alerts": {
+          "$ref": "#/$defs/alerts",
+          "description": "Who hears about the failures, retries, successes and missed SLAs of the DAGs forge generates for this product, and how. Each route names a kind and the scheduler connection that holds the address, URL or key; the secret is never in the contract."
+        }
+      }
+    },
+    "ofOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "The upkeep of the Iceberg table of an output.",
+      "properties": {
+        "icebergMaintenance": {
+          "$ref": "#/$defs/icebergMaintenance",
+          "description": "The table's maintenance: compaction, manifests, snapshot expiry, orphan files and a package's actions, on a schedule (backend spark) or by the Glue Data Catalog's table optimizers (backend glue)."
+        }
+      }
+    },
+    "sparkRuntime": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The runtime that maintains an Iceberg table no forge build writes (exposes[].iceberg.maintenance.runtime, backend spark, in place of build), such as a table whose streams run on its team's own runner: an EMR runtime, or forge's local runtime, which maintains a table in an Iceberg REST catalog on platform local. Its keys are a build's parameters.spark keys, under the same operator lists (FLUID_SPARK_EXECUTION_ROLE_ALLOWLIST, FLUID_SPARK_TARGET_ALLOWLIST, FLUID_SPARK_CONF_ALLOWLIST). fluid apply uploads the runner and the maintenance job config under _fluid/spark/<product>/maintain_<expose>/ in the table's bucket, which the role must be able to read; forge provisions no runtime and no role for it. removeOrphanFiles then needs an explicit olderThan, longer than the writer's longest commit delay, which forge cannot see.",
+      "required": [
+        "runtime"
+      ],
+      "properties": {
+        "runtime": {
+          "enum": [
+            "emr-serverless",
+            "emr-ec2",
+            "emr-eks",
+            "local"
+          ],
+          "description": "The runtime the maintenance runs on: an existing EMR Serverless application (applicationId), a running EMR cluster (clusterId) or an EMR on EKS virtual cluster (virtualClusterId), whichever the team's own runner uses; or local, forge's local Spark runtime (spark-submit on the machine fluid apply runs on) maintaining a table in an Iceberg REST catalog on binding.platform local, which takes no role and no target and ignores the AWS keys."
+        },
+        "applicationId": {
+          "description": "With runtime emr-serverless, required: the EMR Serverless application the team's own runner uses. forge creates none.",
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-z]{1,64}(?![\\s\\S])",
+              "description": "Emr-serverless only (runtime local ignores it): an existing EMR Serverless application. Absent: the forge-managed application shared by the product's domain."
+            }
+          ]
+        },
+        "clusterId": {
+          "description": "With runtime emr-ec2, required: the running EMR cluster (j-...) the maintenance steps go to. forge starts none.",
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^j-[0-9A-Za-z]{1,254}(?![\\s\\S])",
+              "description": "Emr-ec2 only (runtime local ignores it): a running EMR cluster (j-...). Absent: a transient cluster that ends with the job."
+            }
+          ]
+        },
+        "virtualClusterId": {
+          "description": "With runtime emr-eks, required: the EMR on EKS virtual cluster.",
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-z]{1,64}(?![\\s\\S])",
+              "description": "Emr-eks only, and required there (runtime local ignores it): the EMR on EKS virtual cluster."
+            }
+          ]
+        },
+        "releaseLabel": {
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^emr-[0-9]+\\.[0-9]+\\.[0-9]+((-[a-z0-9]+)*-(latest|[0-9]{8}))?(?![\\s\\S])",
+              "default": "emr-7.12.0",
+              "description": "EMR runtimes only (emr-serverless, emr-ec2, emr-eks; runtime local ignores it): the EMR release, in the form the runtime takes. emr-serverless and emr-ec2 name the release (emr-7.12.0, the default); emr-eks names an image of it, emr-X.Y.Z-latest or emr-X.Y.Z-YYYYMMDD (default emr-7.12.0-latest). 7.12 or later writes Iceberg with Lake Formation credentials."
+            }
+          ]
+        },
+        "executionRoleArn": {
+          "description": "With an EMR runtime, required: the IAM role named for the maintenance runs. No forge build writes the table, so there is no build role to derive, and forge creates none. It goes through FLUID_SPARK_EXECUTION_ROLE_ALLOWLIST.",
+          "allOf": [
+            {
+              "type": "string",
+              "pattern": "^arn:aws[a-zA-Z0-9-]*:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]{1,512}(?![\\s\\S])",
+              "description": "The IAM role the job runs as (runtime local ignores it: a local job runs with the credentials of the machine it runs on). Absent: a least-privilege role forge creates for the build."
+            }
+          ]
+        },
+        "sparkConf": {
+          "allOf": [
+            {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z0-9_.-]{1,256}(?![\\s\\S])"
+              },
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Spark configuration properties for the job, name to string value (spark.sql.shuffle.partitions: \"64\")."
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "enum": [
+                  "emr-serverless",
+                  "emr-ec2",
+                  "emr-eks"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "executionRoleArn"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "emr-serverless"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "applicationId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "emr-ec2"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "clusterId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "runtime": {
+                "const": "emr-eks"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "virtualClusterId"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -217,6 +217,9 @@ class ValidationReport:
         documentation_url: Optional[str] = None,
     ) -> None:
         """Add a validation issue to the report."""
+        from .._written_places import said
+
+        message, path, suggestion = said((message, path, suggestion))
         issue = ValidationIssue(
             severity=severity,
             category=category,

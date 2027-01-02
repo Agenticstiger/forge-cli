@@ -49,6 +49,7 @@ from typing import (
 )
 
 from fluid_build import fluid_sql as fs
+from fluid_build._forge_extensions import refuse_unread
 from fluid_build.fluid_sql import _nodes as n
 from fluid_build.providers._duckdb_compat import first_row, one_row
 from fluid_build.providers._sql_safety import quote_identifier_for, quote_string_literal
@@ -1151,6 +1152,7 @@ def _contributors(
     for expose_id, expose in doc.items():
         if only is not None and expose_id not in only:
             continue
+        refuse_unread(expose.raw)
         privacy = _as_dict(_as_dict(expose.raw.get("policy")).get("privacy"))
         raw = privacy.get("contributorKey")
         if raw is None:
@@ -1534,6 +1536,7 @@ def _expose_order(doc: Mapping[str, Any], entries: Mapping[str, List[_Entry]]) -
 def _declares_distortion(contract: Mapping[str, Any], expose_id: str) -> bool:
     for expose in _as_list(contract.get("exposes")):
         if isinstance(expose, Mapping) and str(expose.get("exposeId")) == expose_id:
+            refuse_unread(expose)
             masking = _as_dict(_as_dict(expose.get("policy")).get("privacy")).get("masking")
             return any(
                 isinstance(r, Mapping) and r.get("strategy") in _DISTORTION_NAMES

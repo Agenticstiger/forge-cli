@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Tuple
 
+from .._contract_loader import read_extensions
 from ._common import CLIError, load_contract_with_overlay
 from ._one_consumer import OneConsumer
 
@@ -435,6 +436,9 @@ def _run_serve(args, logger: logging.Logger) -> int:
         )
         sys.stderr.flush()
         return 1
+    # From here on the form for the engines: who a consumer is and which columns are masked may
+    # stand in an extension, which the gate has checked.
+    contract = read_extensions(contract)
     expose = find_expose(contract, getattr(args, "expose_id", None) or None)
     # Only printed and logged below (the server takes ``expose``), so it is masked once here.
     expose_id = mask_name(str(expose.get("exposeId")))

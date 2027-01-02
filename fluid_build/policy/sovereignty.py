@@ -31,6 +31,7 @@ from typing import (
     Tuple,
 )
 
+from .._schema_versions import from_08_on
 from ._common import iter_exposes
 
 if TYPE_CHECKING:
@@ -1097,7 +1098,8 @@ def placement_view(contract: Mapping[str, Any]) -> Dict[str, Any]:
         view[VIEW_KEY] = build_views(contract)
     if _has_flink_parameters(contract):
         view["fluidVersion"] = contract.get("fluidVersion")
-        view["builds"] = [_client_region_view(build) for build in contract["builds"]]
+        opts_in = from_08_on(contract.get("fluidVersion"))
+        view["builds"] = [_client_region_view(build, opts_in) for build in contract["builds"]]
     return view
 
 
@@ -1144,9 +1146,10 @@ def unplaced_bucket_warnings(contract: Mapping[str, Any]) -> List[str]:
     ]
 
 
-def _client_region_view(build: Any) -> Dict[str, Any]:
+def _client_region_view(build: Any, opts_in: bool) -> Dict[str, Any]:
     """What :func:`client_regions` reads of a build. Of ``catalogProperties`` the region alone:
-    the rest of the Flink block may hold a sign-in, and is not to be filled in."""
+    the rest of the Flink block may hold a sign-in, and is not to be filled in. With ``opts_in``,
+    from FLUID 0.8 on, ``management`` stays too: it is what makes the build a managed one."""
     if not isinstance(build, Mapping):
         return {}
     kept = {key: build[key] for key in ("id", "engine", "outputs") if key in build}
@@ -1158,6 +1161,8 @@ def _client_region_view(build: Any) -> Dict[str, Any]:
             given = flink.get("catalogProperties")
             region = given.get("client.region") if isinstance(given, Mapping) else None
             block = {"catalogProperties": {"client.region": region}} if region else {}
+            if opts_in and "management" in flink:
+                block["management"] = flink["management"]
             kept["properties"]["parameters"] = {"flink": block}
     return kept
 

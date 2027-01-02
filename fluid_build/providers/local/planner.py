@@ -1787,6 +1787,9 @@ def _declared_masking(expose: Any) -> Optional[List[Any]]:
     """A copy of the ``policy.privacy.masking`` of a local expose, or ``None``."""
     if not isinstance(expose, Mapping) or not _binding_is_local(expose):
         return None
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     policy = expose.get("policy")
     privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
     declared = privacy.get("masking") if isinstance(privacy, Mapping) else None
@@ -1807,6 +1810,9 @@ def local_masking(
     """
     if not _binding_is_local(expose) or (build is not None and not _writes_locally(build)):
         return None
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     declared = expose.get("policy")
     privacy = declared.get("privacy") if isinstance(declared, Mapping) else None
     if not (privacy.get("masking") if isinstance(privacy, Mapping) else None):

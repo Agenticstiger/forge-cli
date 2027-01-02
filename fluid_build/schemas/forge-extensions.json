@@ -1,5 +1,5 @@
 {
-  "description": "Where each part of FLUID 0.7.7 that belongs to Forge stands in a contract of FLUID 0.8.0: in an extension of Forge. 'at' is the object that takes the extension, 'old' the place below it in 0.7.7, and 'new' the member of the extension. An old place that ends in '*' names the entries of a list that 'where' describes; 'positions' holds their places in that list, and without it they stand at its end. A '{name}' in the new place is the name of the entry that held the member. This version of Forge reads the extensions that are listed here. Of each, 'since' is the first fluidVersion that has it, 'protects' whether it can limit access or hide values, and 'required' whether a contract lists it in requiredExtensions: 'no', 'always' or 'when it says so'.",
+  "description": "Where each part of FLUID 0.7.7 that belongs to Forge stands in a contract of FLUID 0.8.0: in an extension of Forge. 'at' is the object that takes the extension, 'old' the place below it in 0.7.7, and 'new' the member of the extension. An old place that ends in '*' names the entries of a list that 'where' describes; 'positions' holds their places in that list, and without it they stand at its end. A '{name}' in the new place is the name of the entry that held the member, and a '/' in it is an object of the extension. 'needs' is what the object has to say beside the part, as 0.7.7 asked. This version of Forge reads the extensions that are listed here. Of each, 'since' is the first fluidVersion that has it, 'protects' whether it can limit access or hide values, and 'required' whether a contract lists it in requiredExtensions: 'no', 'always' or 'when it says so'. With 'when it says so', a row says what makes it: 'requires' is true for a member that is there at all, or the values of it that do. A row with 'of' names what the object has to say for the old place to be this part; elsewhere the old place is something else and stays. A row with 'core' moves one of its 'values': the core says the value of 'core' at the old place, which stands for what the extension says. With 'with', a row names the members that have to stand beside its own. With 'told', an export, a catalog entry and a page say the part at its old place, or these members of each entry, as they do of a contract of 0.7.7; they say nothing else of an extension, except that an output is a data profile.",
   "from": "0.7.7",
   "extensions": {
     "io.github.agenticstiger.forge.data-rules": {
@@ -24,6 +24,153 @@
         },
         {"at": "column", "old": "identifierFormat", "new": "identifierFormat"},
         {"at": "column", "old": "sharedAttribute", "new": "sharedAttribute"}
+      ]
+    },
+    "io.github.agenticstiger.forge.streams": {
+      "description": "Packages, streams, mappings, change handling and managed Flink of a build.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "when it says so",
+      "moves": [
+        {"at": "builds/*", "old": "properties/package", "new": "package", "requires": true},
+        {"at": "builds/*", "old": "properties/stream", "new": "stream", "requires": true},
+        {"at": "builds/*", "old": "properties/mapping", "new": "mapping", "requires": true},
+        {"at": "builds/*", "old": "properties/sink/changes", "new": "changes", "requires": ["apply"]},
+        {
+          "at": "builds/*",
+          "old": "properties/parameters/flink/management",
+          "new": "flinkManagement",
+          "requires": ["operator", "session"]
+        }
+      ]
+    },
+    "io.github.agenticstiger.forge.spark": {
+      "description": "Where and how a Spark build runs.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "no",
+      "moves": [
+        {"at": "builds/*", "old": "properties/parameters/spark", "new": "parameters"}
+      ]
+    },
+    "io.github.agenticstiger.forge.kafka": {
+      "description": "Kafka topics, schema registries and Protobuf field numbers.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "no",
+      "moves": [
+        {
+          "at": "exposes/*/binding",
+          "old": "properties/topic",
+          "new": "topic",
+          "of": {"platform": ["kafka"], "format": ["kafka_topic"]}
+        },
+        {"at": "exposes/*/binding", "old": "properties/registry", "new": "registry"},
+        {"at": "column", "old": "protobuf", "new": "protobuf"}
+      ]
+    },
+    "io.github.agenticstiger.forge.operations": {
+      "description": "Alerts, Airflow settings and the upkeep of Iceberg tables.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "no",
+      "moves": [
+        {"at": "contract", "old": "alerts", "new": "alerts"},
+        {
+          "at": "contract",
+          "old": "orchestration/airflow/poolPerOutputTable",
+          "new": "airflow/poolPerOutputTable",
+          "needs": "orchestration/engine"
+        },
+        {
+          "at": "builds/*",
+          "old": "execution/orchestration/airflow/poolPerOutputTable",
+          "new": "airflow/poolPerOutputTable",
+          "needs": "execution/orchestration/engine"
+        },
+        {
+          "at": "builds/*",
+          "old": "execution/orchestration/airflow/taskRunner",
+          "new": "airflow/taskRunner",
+          "needs": "execution/orchestration/engine"
+        },
+        {"at": "exposes/*", "old": "iceberg/maintenance", "new": "icebergMaintenance", "requires": false}
+      ]
+    },
+    "io.github.agenticstiger.forge.snowflake": {
+      "description": "Compute classes of a Snowflake build.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "no",
+      "moves": [
+        {"at": "builds/*", "old": "execution/runtime/resources/computeClass", "new": "computeClass"}
+      ]
+    },
+    "io.github.agenticstiger.forge.privacy": {
+      "description": "The owner's rules for releases, who a consumer is, and masks that distort.",
+      "since": "0.8.0-preview.1",
+      "protects": true,
+      "required": "always",
+      "moves": [
+        {"at": "contract", "old": "privacy", "new": "privacy", "told": true},
+        {"at": "consumers/*", "old": "audience", "new": "audience", "told": true},
+        {"at": "consumers/*", "old": "clearance", "new": "clearance", "told": true},
+        {
+          "at": "exposes/*",
+          "old": "policy/privacy/contributorKey",
+          "new": "contributorKey",
+          "told": true
+        },
+        {
+          "at": "exposes/*",
+          "old": "policy/privacy/sensitiveSums",
+          "new": "sensitiveSums",
+          "told": true
+        },
+        {"at": "exposes/*", "old": "policy/privacy/perturbation", "new": "perturbation"},
+        {
+          "at": "exposes/*",
+          "old": "policy/privacy/masking/*",
+          "where": {"strategy": ["scale", "shift", "permute"]},
+          "new": "masking",
+          "positions": "maskingPositions",
+          "told": ["column", "strategy"]
+        }
+      ]
+    },
+    "io.github.agenticstiger.forge.placeholders": {
+      "description": "Stand-ins for values that are not known yet.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "always",
+      "moves": [
+        {"at": "column", "old": "placeholders", "new": "placeholders"}
+      ]
+    },
+    "io.github.agenticstiger.forge.profiles": {
+      "description": "An output that is a data profile.",
+      "since": "0.8.0-preview.1",
+      "protects": true,
+      "required": "always",
+      "moves": [
+        {
+          "at": "exposes/*",
+          "old": "kind",
+          "values": ["data_profile"],
+          "core": "other",
+          "new": "kind",
+          "with": ["profile"]
+        },
+        {"at": "exposes/*", "old": "profile", "new": "profile", "with": ["kind"]}
+      ]
+    },
+    "io.github.agenticstiger.forge.producers": {
+      "description": "An output that something outside the product writes.",
+      "since": "0.8.0-preview.1",
+      "protects": false,
+      "required": "always",
+      "moves": [
+        {"at": "exposes/*", "old": "producer", "new": "producer", "told": true}
       ]
     }
   }

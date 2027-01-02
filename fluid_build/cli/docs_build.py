@@ -480,9 +480,12 @@ def _load_contract_quiet(path: str, logger: logging.Logger) -> tuple[Any, Any]:
     The catalog is published for people to read: the contract keeps its prose and loses
     the password of any URL it holds, and the error is masked as a log record is.
     """
+    from fluid_build._forge_extensions import for_engines
+
     try:
         contract = leave_out_extensions(
-            load_contract_with_overlay(path, None, logger, acts=False), "The catalog"
+            for_engines(load_contract_with_overlay(path, None, logger, acts=False)),
+            "The catalog",
         )
         return mask_url_passwords(contract), None
     except Exception as exc:  # noqa: BLE001 - one bad contract, not the catalog

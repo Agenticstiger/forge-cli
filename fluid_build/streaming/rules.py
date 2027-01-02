@@ -24,9 +24,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from fluid_build._schema_versions import from_08_on
 from fluid_build._written_places import place
 from fluid_build.severity import INFO_SEVERITIES, WARNING_SEVERITIES
-from fluid_build.util.quality_rule_readers import extract_valid_values, parse_range_exact
+from fluid_build.util.quality_rule_readers import (
+    allowed_by_column,
+    extract_valid_values,
+    parse_range_exact,
+    read_enum_constraint,
+)
 
 if TYPE_CHECKING:
     from fluid_build.fluid_sql import _nodes as n
@@ -311,6 +317,7 @@ def plan_rules(
     schema: Any,
     *,
     unroutable: str | None = None,
+    fluid_version: Any = None,
 ) -> RulePlan:
     """Compile each error or critical rule to a check on one row, or say why it cannot be.
 
@@ -343,7 +350,7 @@ def plan_rules(
                 raise flink_sql.Unsupported(
                     f"another rule is named {name!r} too, and a failing row names its rules by id"
                 )
-            node = _predicate_of(rule, model, schema)
+            node = _predicate_of(rule, model, schema, fluid_version)
             compiled.append(CompiledRule(rule, node, flink_sql.print_predicate(node, model), name))
             taken.add(name)
         except (flink_sql.Unsupported, ValueError) as exc:
@@ -351,7 +358,9 @@ def plan_rules(
     return RulePlan(tuple(compiled), tuple(refused))
 
 
-def _predicate_of(rule: DeclaredRule, model: Any, schema: Any) -> "n.Node":
+def _predicate_of(
+    rule: DeclaredRule, model: Any, schema: Any, fluid_version: Any = None
+) -> "n.Node":
     from fluid_build.streaming import flink_sql
 
     item = rule.item
@@ -367,13 +376,13 @@ def _predicate_of(rule: DeclaredRule, model: Any, schema: Any) -> "n.Node":
             return flink_sql.parse_predicate(expression, model)
         raise flink_sql.Unsupported(_shape(item, "an expression"))
     if rule.where == "dq":
-        return _dq_predicate(item, model, schema)
+        return _dq_predicate(item, model, schema, fluid_version)
     if rule.column is None:
         raise flink_sql.Unsupported(
             "it is declared inside a nested type, and the job checks the columns of the output"
         )
     if rule.where == "validation":
-        return _validation_predicate(rule.column, item, model)
+        return _validation_predicate(rule.column, item, model, fluid_version)
     return _library_predicate(rule.column, item)
 
 
@@ -459,10 +468,11 @@ def _library_predicate(column: str, item: Mapping[str, Any]) -> "n.Node":
     )
 
 
-def _validation_predicate(column: str, item: Mapping[str, Any], model: Any) -> "n.Node":
+def _validation_predicate(
+    column: str, item: Mapping[str, Any], model: Any, fluid_version: Any = None
+) -> "n.Node":
     from fluid_build.fluid_sql import _nodes as n
     from fluid_build.streaming import flink_sql
-    from fluid_build.util.column_type import read_enum_list
 
     kind = str(item.get("type") or "").strip().lower()
     constraint = item.get("constraint")
@@ -494,13 +504,16 @@ def _validation_predicate(column: str, item: Mapping[str, Any], model: Any) -> "
     if kind == "regex":
         return flink_sql.or_null(column, flink_sql.regex_match(column, text))
     if kind == "enum":
-        return flink_sql.or_null(column, flink_sql.values_in(column, read_enum_list(text, "|,")))
+        values = read_enum_constraint(text, fluid_version)
+        return flink_sql.or_null(column, flink_sql.values_in(column, values))
     if kind == "custom":
         return flink_sql.parse_predicate(text, model)
     raise flink_sql.Unsupported(_shape(item, "range, regex, enum or custom"))
 
 
-def _dq_predicate(item: Mapping[str, Any], model: Any, schema: Any) -> "n.Node":
+def _dq_predicate(
+    item: Mapping[str, Any], model: Any, schema: Any, fluid_version: Any = None
+) -> "n.Node":
     """The row check of a ``valid_values`` rule. A stream judges each record by itself and a
     share is about a table, so a rule's ``threshold`` is not read here."""
     from fluid_build.streaming import flink_sql
@@ -514,8 +527,35 @@ def _dq_predicate(item: Mapping[str, Any], model: Any, schema: Any) -> "n.Node":
     selector = item.get("selector")
     if not isinstance(selector, str) or selector not in model.columns:
         raise flink_sql.Unsupported("its selector is not one column of the output")
+    if from_08_on(fluid_version):
+        return _all_allowed(selector, model, schema)
     values = extract_valid_values(dict(item), schema if isinstance(schema, list) else None)
     return flink_sql.or_null(selector, flink_sql.values_in(selector, values))
+
+
+def _all_allowed(column: str, model: Any, schema: Any) -> "n.Node":
+    """A row's value against all its column says in a 0.8.0 contract."""
+    from fluid_build.streaming import flink_sql
+
+    allowed = allowed_by_column(schema, column)
+    if allowed.unread:
+        raise flink_sql.Unsupported(f"the job cannot read {' and '.join(allowed.unread)}")
+    if allowed.reference is not None:
+        raise flink_sql.Unsupported(
+            f"its column references {'.'.join(allowed.reference)}, which a check on one row "
+            "cannot look up"
+        )
+    if not allowed.readable:
+        raise flink_sql.Unsupported(f"its column {column!r} does not say what is allowed")
+    parts = [
+        flink_sql.or_null(column, flink_sql.values_in(column, list(values)))
+        for values in allowed.lists
+    ]
+    checks = [("regex", text) for text in allowed.patterns]
+    checks += [("range", text) for text in allowed.ranges]
+    for kind, text in checks:
+        parts.append(_validation_predicate(column, {"type": kind, "constraint": text}, model))
+    return flink_sql.all_of(parts)
 
 
 def parse_dead_letter(spec: Any, where: str) -> DeadLetter | None:

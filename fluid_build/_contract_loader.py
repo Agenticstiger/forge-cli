@@ -390,7 +390,8 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
     Raises:
         CLIError: ``contract_version_unknown``, ``contract_preview_replaced``,
             ``contract_required_extension_unknown``, ``contract_tool_part_not_read``,
-            ``contract_column_type_not_read`` or ``contract_name_unknown``.
+            ``contract_column_type_not_read``, ``contract_name_unknown`` or
+            ``contract_packaging``.
     """
     from fluid_build import _open_names, _schema_versions
 
@@ -407,12 +408,34 @@ def refuse_unknown_contract(contract: Any, *, names: bool = True) -> None:
             "contract_name_unknown",
             {"message": f"{unread} Nothing was built."},
         )
+    if names:
+        refuse_containers(contract)
     from fluid_build._spec_results import warn_of_unreferenced_secrets
 
     # Every command that acts comes this way; ``fluid validate`` shows all the advice itself,
     # and the extensions that are not read.
     warn_of_unreferenced_secrets(contract)
     _warn_of_unread_extensions(contract)
+
+
+def refuse_containers(contract: Any) -> None:
+    """Refuse a 0.8 contract for one of its containers, and warn, once, of each whose kind
+    forge does nothing with (``iac.packaging``). For every command that builds, or packs,
+    what the packaging says.
+
+    Raises:
+        CLIError: ``contract_packaging``.
+    """
+    from fluid_build.iac.packaging import container_notes, container_refusal
+    from fluid_build.loader import _log_warning_once
+
+    refused = container_refusal(contract)
+    if refused is not None:
+        raise _UnknownContract(
+            1, "contract_packaging", {"message": f"{refused} Nothing was built."}
+        )
+    for note in container_notes(contract):
+        _log_warning_once(note, {"event": "contract_packaging"})
 
 
 def _warn_of_unread_extensions(contract: Any) -> None:
@@ -450,22 +473,25 @@ def read_extensions(contract: Any) -> Dict[str, Any]:
     """The form for the engines of a contract that is checked already, or that has this form:
     :func:`_forge_extensions.for_engines`, with its refusal as the commands say it. What is no
     contract comes back as it is."""
-    from fluid_build import _forge_extensions
+    from fluid_build import _forge_extensions, _written_places
 
     try:
-        return cast(Dict[str, Any], _forge_extensions.for_engines(contract))
+        read = cast(Dict[str, Any], _forge_extensions.for_engines(contract))
     except _forge_extensions.ExtensionNotRead as exc:
         raise _extension_refusal(exc) from None
+    _written_places.remember(read)  # what a command says of it names the places of the file
+    return read
 
 
 def _extension_refusal(exc: Any) -> _UnknownContract:
     """The refusal of a contract whose extension of Forge cannot be read, from
     ``_forge_extensions.ExtensionNotRead``."""
     from fluid_build._forge_extensions import shown_pointer
-    from fluid_build.util.masked_values import mask_pointer
+    from fluid_build.util.masked_values import mask_pointer, mask_printed
 
     place = mask_pointer(shown_pointer(exc.path))
-    said = f"{place}: {exc.why}" if place else exc.why
+    why = mask_printed(exc.why)  # it may name an extension of somebody else
+    said = f"{place}: {why}" if place else why
     return _UnknownContract(
         1,
         "contract_extension_not_read",
@@ -936,7 +962,35 @@ def _normalize_map_keys(contract: Dict[str, Any]) -> Dict[str, Any]:
         columns = declared.get("schema") if isinstance(declared, dict) else None
         if isinstance(columns, list):
             declared["schema"] = [with_required_map_keys(column) for column in columns]
+    from fluid_build._forge_extensions import STREAMS
+
+    builds = contract.get("builds")
+    for build in builds if isinstance(builds, list) else []:
+        held = build.get("extensions") if isinstance(build, dict) else None
+        if not isinstance(held, dict):
+            continue
+        streams = held.get(STREAMS)
+        if not isinstance(streams, dict):
+            continue
+        stream = streams.get("stream")
+        if not isinstance(stream, dict):
+            continue
+        filled = _with_map_keys(stream)
+        key = filled.get("key")
+        if isinstance(key, dict):
+            filled = {**filled, "key": _with_map_keys(key)}
+        build["extensions"] = {**held, STREAMS: {**streams, "stream": filled}}
     return contract
+
+
+def _with_map_keys(holder: Dict[str, Any]) -> Dict[str, Any]:
+    """``holder`` with ``required`` on each map key of the columns of its ``schema``."""
+    from fluid_build.streaming.types import with_required_map_keys
+
+    columns = holder.get("schema")
+    if not isinstance(columns, list):
+        return holder
+    return {**holder, "schema": [with_required_map_keys(column) for column in columns]}
 
 
 def resolve_contract_env_templates(value: Any) -> Any:

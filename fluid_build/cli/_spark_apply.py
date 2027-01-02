@@ -265,9 +265,10 @@ def _check_maintenance_actions(planned: List[Mapping[str, Any]], compiled: List[
     if warnings:
         from rich.markup import escape
 
+        from fluid_build._written_places import said
         from fluid_build.cli.console import warning
 
-        for line in warnings:
+        for line in said(warnings):
             warning(escape(line))
             logging.getLogger(__name__).warning("spark_maintenance_action_provenance %s", line)
     if refusals:
@@ -666,7 +667,9 @@ def maintain_only(
             )
     if not any(t.backend == "spark" for t in chosen):
         if not chosen:
-            say("No exposes[].iceberg.maintenance in the contract: nothing to run.")
+            from fluid_build._written_places import said
+
+            say(said("No exposes[].iceberg.maintenance in the contract: nothing to run."))
         return 0
     stamps = _stamps(contract, run_id, refuse_release=False)
     runs = _desired(contract, "apply_spark", maintenance=True, expose_id=expose_id, stamps=stamps)

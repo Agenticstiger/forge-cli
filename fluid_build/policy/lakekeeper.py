@@ -122,6 +122,9 @@ def _unenforced_policy(expose: Mapping[str, Any]) -> List[str]:
     """The expose policy blocks Lakekeeper has no permission for: column-level
     restrictions, masking and row filters. Lakekeeper (OpenFGA) grants whole
     tables; those rules belong to the query engine (Trino's OPA plugin)."""
+    from .._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     policy = expose.get("policy")
     if not isinstance(policy, Mapping):
         return []

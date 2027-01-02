@@ -620,6 +620,9 @@ def _refuse_unapplied_masking(
     refusals: List[UnsupportedBindingError],
 ) -> None:
     """``policy.privacy.masking`` on an expose no DuckDB acquisition build alone writes."""
+    from ..._forge_extensions import refuse_unread
+
+    refuse_unread(exposure)
     policy = exposure.get("policy")
     privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
     if not isinstance(privacy, Mapping) or not _set(privacy.get("masking")):

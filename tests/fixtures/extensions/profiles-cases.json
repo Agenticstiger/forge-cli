@@ -1,0 +1,1517 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "group": "io.github.agenticstiger.forge.profiles",
+  "description": "An output that is a data profile.",
+  "cases": [
+    {
+      "description": "a data profile with every member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips_profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "tumbling",
+                    "column": "started_at",
+                    "length": "P1D"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 10,
+                    "maxDominance": 0.8,
+                    "noise": {
+                      "mechanism": "gaussian",
+                      "epsilon": "1",
+                      "delta": "0.000001",
+                      "budget": {
+                        "epsilon": "4",
+                        "period": "P1M"
+                      },
+                      "maxRowsPerEntity": 3
+                    }
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "a snapshot window needs no column and no length",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips_profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "a profile beside one output",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                },
+                "profil": 1
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1/extensions/io.github.agenticstiger.forge.profiles",
+          "keyword": "additionalProperties",
+          "detail": "profil"
+        }
+      ]
+    },
+    {
+      "description": "at the contract",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "extensions": {
+          "io.github.agenticstiger.forge.profiles": {
+            "kind": "data_profile",
+            "profile": {
+              "source": "trips",
+              "entity": "trip_id",
+              "window": {
+                "mode": "snapshot"
+              },
+              "columns": [
+                {
+                  "name": "minutes",
+                  "domain": "range",
+                  "edges": [
+                    "0",
+                    "10",
+                    "60"
+                  ],
+                  "resolution": "1"
+                },
+                {
+                  "name": "station_id",
+                  "domain": "category"
+                }
+              ],
+              "families": [
+                "histogram",
+                "moments",
+                "quantiles"
+              ],
+              "quantiles": [
+                "0.5",
+                "0.95"
+              ],
+              "pairs": [
+                [
+                  "minutes",
+                  "station_id"
+                ]
+              ],
+              "groupBy": [
+                "station_id"
+              ],
+              "sequence": {
+                "activity": "station_id",
+                "time": "started_at",
+                "dwellEdges": [
+                  "PT1M",
+                  "PT10M"
+                ]
+              },
+              "disclosure": {
+                "minCellSize": 5,
+                "differencing": "accepted"
+              },
+              "announce": "summary"
+            }
+          }
+        },
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/extensions/io.github.agenticstiger.forge.profiles",
+          "keyword": "not"
+        }
+      ]
+    },
+    {
+      "description": "empty",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {}
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1/extensions/io.github.agenticstiger.forge.profiles",
+          "keyword": "minProperties"
+        }
+      ]
+    },
+    {
+      "description": "a kind without a profile",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile"
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1/extensions/io.github.agenticstiger.forge.profiles",
+          "keyword": "dependentRequired"
+        }
+      ]
+    },
+    {
+      "description": "another kind",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "table",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1/extensions/io.github.agenticstiger.forge.profiles/kind",
+          "keyword": "const"
+        }
+      ]
+    },
+    {
+      "description": "in an environment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ],
+        "environments": {
+          "prod": {
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {}
+            }
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/environments/prod/extensions/io.github.agenticstiger.forge.profiles",
+          "keyword": "not"
+        }
+      ]
+    },
+    {
+      "description": "a profile without a kind",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1/extensions/io.github.agenticstiger.forge.profiles",
+          "keyword": "dependentRequired"
+        }
+      ]
+    },
+    {
+      "description": "an output that says another kind",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "table",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            },
+            "contract": {
+              "schema": [
+                {
+                  "name": "a",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1/kind",
+          "keyword": "const"
+        }
+      ]
+    },
+    {
+      "description": "a profile without a version",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.profiles"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/1",
+          "keyword": "required",
+          "detail": "version"
+        }
+      ]
+    },
+    {
+      "description": "without requiredExtensions",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          },
+          {
+            "exposeId": "trips_profile",
+            "kind": "other",
+            "version": "1.0.0",
+            "binding": {
+              "platform": "local",
+              "format": "json",
+              "location": {
+                "path": "out/profile"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.profiles": {
+                "kind": "data_profile",
+                "profile": {
+                  "source": "trips",
+                  "entity": "trip_id",
+                  "window": {
+                    "mode": "snapshot"
+                  },
+                  "columns": [
+                    {
+                      "name": "minutes",
+                      "domain": "range",
+                      "edges": [
+                        "0",
+                        "10",
+                        "60"
+                      ],
+                      "resolution": "1"
+                    },
+                    {
+                      "name": "station_id",
+                      "domain": "category"
+                    }
+                  ],
+                  "families": [
+                    "histogram",
+                    "moments",
+                    "quantiles"
+                  ],
+                  "quantiles": [
+                    "0.5",
+                    "0.95"
+                  ],
+                  "pairs": [
+                    [
+                      "minutes",
+                      "station_id"
+                    ]
+                  ],
+                  "groupBy": [
+                    "station_id"
+                  ],
+                  "sequence": {
+                    "activity": "station_id",
+                    "time": "started_at",
+                    "dwellEdges": [
+                      "PT1M",
+                      "PT10M"
+                    ]
+                  },
+                  "disclosure": {
+                    "minCellSize": 5,
+                    "differencing": "accepted"
+                  },
+                  "announce": "summary"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "",
+          "keyword": "required",
+          "detail": "requiredExtensions"
+        }
+      ]
+    }
+  ]
+}

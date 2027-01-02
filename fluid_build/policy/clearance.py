@@ -199,8 +199,8 @@ def _label(entry: Mapping[str, Any], key: str, allowed: Sequence[str], name: str
     return value
 
 
-def _unknown_keys(entry: Mapping[str, Any], name: str) -> None:
-    unknown = sorted(str(key) for key in entry if key not in KNOWN_KEYS)
+def _unknown_keys(entry: Mapping[str, Any], name: str, known: Sequence[str]) -> None:
+    unknown = sorted(str(key) for key in entry if key not in known)
     if unknown:
         raise _invalid(
             f"consumer {name!r} holds a field the schema does not know ({', '.join(unknown)}): "
@@ -208,8 +208,20 @@ def _unknown_keys(entry: Mapping[str, Any], name: str) -> None:
         )
 
 
-def _entry(entry: Mapping[str, Any], name: str) -> Consumer:
-    _unknown_keys(entry, name)
+def _entry(contract: Mapping[str, Any], entry: Mapping[str, Any], name: str) -> Consumer:
+    """One entry as clearance reads it. From FLUID 0.8 on a consumer may have ``extensions``; who
+    it is then stands in the one of Forge, which has to be read before this."""
+    from fluid_build._forge_extensions import refuse_unread
+    from fluid_build._open_names import reads_open_names
+
+    extensions = ("extensions",) if reads_open_names(contract) else ()
+    _unknown_keys(entry, name, (*KNOWN_KEYS, *extensions))
+    if not isinstance(entry.get("extensions", {}), Mapping):
+        raise _invalid(
+            f"consumer {name!r} states an extensions that is no object, where its audience and "
+            "clearance would stand"
+        )
+    refuse_unread(entry)
     return Consumer(
         name=name,
         audience=_label(entry, "audience", AUDIENCES, name),
@@ -272,7 +284,7 @@ def consumer(contract: Mapping[str, Any], name: str) -> Consumer:
         raise ClearanceError(
             "consumer_unknown", "the contract's consumers name no consumer by the name given"
         )
-    return _entry(named[0], name)
+    return _entry(contract, named[0], name)
 
 
 class _Table(NamedTuple):

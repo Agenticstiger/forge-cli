@@ -15,8 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from fluid_build import compute_policy as cp
 from fluid_build.cli.console import cprint_json, cprint_literal
@@ -193,6 +194,7 @@ def run_resolve(args: argparse.Namespace, logger: logging.Logger) -> int:
         decisions = cp.build_decisions(contract, policy, environment)
     except cp.ComputePolicyError as exc:
         raise _error(exc.kind.replace("-", "_"), str(exc), exc.remediation)
+    decisions = [_in_the_file(d, contract) for d in decisions]
     document = {
         "contract": str(args.contract),
         "policy": _policy_document(policy),
@@ -207,6 +209,19 @@ def run_resolve(args: argparse.Namespace, logger: logging.Logger) -> int:
     for line in _decision_lines(decisions):
         cprint_literal(line)
     return 0
+
+
+def _in_the_file(decision: cp.Decision, contract: Mapping[str, Any]) -> cp.Decision:
+    """``decision`` with the place where the file of ``contract`` has the build's class, or
+    would have it: from FLUID 0.8.0 on in Forge's Snowflake extension. A warehouse that the
+    contract names stands where it did."""
+    from fluid_build._forge_extensions import SNOWFLAKE
+    from fluid_build._schema_versions import from_08_on
+
+    if decision.source == "contract warehouse" or not from_08_on(contract.get("fluidVersion")):
+        return decision
+    build = decision.where.removesuffix(".execution.runtime.resources")
+    return replace(decision, where=f"{build}.extensions.{SNOWFLAKE}.computeClass")
 
 
 def _decision_document(decision: cp.Decision) -> Dict[str, Any]:

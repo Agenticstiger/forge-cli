@@ -677,6 +677,16 @@ def _band_param(
     return value
 
 
+def rules_place(expose: Mapping[str, Any], index: int) -> str:
+    """The list in which the author wrote the rule that is at ``index`` of the expose's masking:
+    ``policy.privacy.masking``, or from FLUID 0.8 on the one of Forge's extension."""
+    if not expose.get("extensions"):
+        return "policy.privacy.masking"
+    from fluid_build._written_places import place
+
+    return place(expose, "policy", "privacy", "masking", index).rsplit("[", 1)[0]
+
+
 def masking_rules(
     expose: Optional[Mapping[str, Any]], *, allow_unsupported: bool = False
 ) -> List[MaskingRule]:
@@ -688,6 +698,9 @@ def masking_rules(
     """
     if not isinstance(expose, Mapping):
         return []
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     policy = expose.get("policy") or {}
     privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
     raw_rules = privacy.get("masking") if isinstance(privacy, Mapping) else None
@@ -698,7 +711,8 @@ def masking_rules(
         raise MaskingPolicyError(f"{where} must be a list of rules")
     rules: List[MaskingRule] = []
     seen: Dict[str, str] = {}
-    for raw in raw_rules:
+    for index, raw in enumerate(raw_rules):
+        where = f"exposes[{_expose_label(expose)}].{rules_place(expose, index)}"
         rule = _parse_rule(raw, where, allow_unsupported=allow_unsupported)
         key = rule.column.lower()
         if key in seen:

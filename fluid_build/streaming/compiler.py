@@ -19,8 +19,8 @@ from urllib.parse import urlsplit
 
 import jsonschema
 
-from fluid_build._schema_versions import older_than
-from fluid_build._tool_parts import SINCE as TOOL_PARTS_LEFT
+from fluid_build._forge_extensions import STREAMS
+from fluid_build._schema_versions import from_08_on
 from fluid_build.providers._iceberg_catalog import (
     catalog_kind_info,
     resolve_iceberg_catalog,
@@ -48,7 +48,7 @@ from fluid_build.streaming.rules import (
     without_rules,
 )
 from fluid_build.streaming.types import LogicalType, columns_sql, parse_fields
-from fluid_build.util.contract import is_externally_run_build
+from fluid_build.util.contract import is_externally_run_build, is_lakeflow_build
 
 #: The schema the managed lane arrived in. On an older contract
 #: ``parameters.flink`` stays what it was: free-form settings of a job that
@@ -240,6 +240,82 @@ def client_region(cfg: Mapping[str, Any], binding_region: Any = None) -> Any:
     return own or binding_region
 
 
+def lane_settings(cfg: Any) -> list[str]:
+    """The members of ``parameters.flink`` that only a target of the managed lane reads."""
+    if not isinstance(cfg, Mapping):
+        return []
+    known = {key for target in _TARGETS.values() for key in config_schema(target)["properties"]}
+    return sorted((set(cfg) & known) - {"management"})
+
+
+def _runs_on_flink(build: Mapping[str, Any]) -> bool:
+    """Whether the build is a Flink job: ``engine: flink`` or ``language: flink_sql``."""
+    return is_externally_run_build(build) and not is_lakeflow_build(build)
+
+
+#: What ``fluid validate`` and every command that compiles the job say where Forge would run it.
+_ONLY_WITH = f"flinkManagement in extensions.{STREAMS} (operator or session)"
+
+
+def _without_management(build: Mapping[str, Any], settings: list[str]) -> str:
+    """Why a 0.8.0 build that sets the managed lane up, and names no way to run it, is refused."""
+    name, these = build.get("id"), ", ".join(settings)
+    return (
+        f"Build {name}: parameters.flink has {these}, which only Forge's managed Flink lane "
+        f"reads, and Forge runs the job only with {_ONLY_WITH}. Add it at "
+        f"builds[{name}].extensions.{STREAMS} and list the extension in requiredExtensions. For "
+        f"a job that somebody else runs, take {these} out of "
+        f"builds[{name}].properties.parameters.flink, or move them where that runner reads them."
+    )
+
+
+def why_sql_is_missing(contract: Any, build: Any) -> str | None:
+    """What to say of the ``sql`` that ``build``, of a written 0.8.0 ``contract``, lacks, when it
+    is a Flink job that may do without it: it reads a stream or sets the managed lane up, and no
+    ``flinkManagement`` says that Forge runs it. ``None`` for any other build."""
+    if not isinstance(contract, Mapping) or not from_08_on(contract.get("fluidVersion")):
+        return None
+    if not isinstance(build, Mapping) or not _runs_on_flink(build):
+        return None
+    extensions, props = build.get("extensions"), build.get("properties")
+    held = extensions.get(STREAMS) if isinstance(extensions, Mapping) else None
+    held = held if isinstance(held, Mapping) else {}
+    parameters = props.get("parameters") if isinstance(props, Mapping) else None
+    flink = parameters.get("flink") if isinstance(parameters, Mapping) else None
+    if "flinkManagement" in held or (isinstance(flink, Mapping) and "management" in flink):
+        return None
+    if "stream" not in held and not lane_settings(flink):
+        return None
+    return (
+        "sql is missing and nothing stands in for it. A Flink job may do without sql only where "
+        f"Forge runs it, which takes {_ONLY_WITH}. Add it, or, for a job that somebody else "
+        "runs, write properties.sql."
+    )
+
+
+def lane_config(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """``parameters.flink`` of a build that opts in to the managed lane of ``contract``, which has
+    the form for the engines; ``None`` for any other build.
+
+    Before 0.8.0 the block itself opts in (:func:`managed_config`). From 0.8.0 ``parameters`` takes
+    any setting of any tool, and only ``flinkManagement`` of Forge's streams extension does:
+    :func:`fluid_build._forge_extensions.for_engines` puts it at ``parameters.flink.management``,
+    which the contract itself may not write. A Flink build that has settings of the lane
+    (:func:`lane_settings`) and no ``flinkManagement`` is in the lane all the same, as in 0.7.7,
+    so that :func:`compile_build` refuses it: a job that nothing runs is never passed over."""
+    if not managed_lane_enabled(contract):
+        return None
+    if from_08_on(contract.get("fluidVersion")):
+        props = build.get("properties")
+        parameters = props.get("parameters") if isinstance(props, Mapping) else None
+        flink = parameters.get("flink") if isinstance(parameters, Mapping) else None
+        if not isinstance(flink, Mapping):
+            return None
+        if "management" not in flink and not (_runs_on_flink(build) and lane_settings(flink)):
+            return None
+    return managed_config(build)
+
+
 def managed_lane_enabled(contract: Mapping[str, Any]) -> bool:
     """Whether the contract declares a bundled schema that has the managed lane.
 
@@ -254,9 +330,8 @@ def managed_lane_enabled(contract: Mapping[str, Any]) -> bool:
     version = contract.get("fluidVersion")
     if not isinstance(version, str) or version not in FluidSchemaManager.BUNDLED_VERSIONS:
         return False
-    # 0.8.0 has no managed lane: it is a tool part (:mod:`fluid_build._tool_parts`).
-    since = SchemaVersion.parse(_MANAGED_SINCE)
-    return since <= SchemaVersion.parse(version) and older_than(version, TOOL_PARTS_LEFT)
+    # From 0.8.0 the parts of the lane reach it through Forge's streams extension.
+    return SchemaVersion.parse(_MANAGED_SINCE) <= SchemaVersion.parse(version)
 
 
 def managed_builds(contract: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -265,7 +340,7 @@ def managed_builds(contract: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [
         build
         for build in contract.get("builds") or []
-        if isinstance(build, Mapping) and managed_config(build) is not None
+        if isinstance(build, Mapping) and lane_config(contract, build) is not None
     ]
 
 
@@ -302,6 +377,8 @@ def compile_build(contract: Mapping[str, Any], build: Mapping[str, Any]) -> Flin
     cfg = managed_config(build)
     if cfg is None:
         raise ValueError("This Flink build is externally managed; opt in with parameters.flink")
+    if "management" not in cfg and from_08_on(contract.get("fluidVersion")):
+        raise ValueError(_without_management(build, lane_settings(cfg)))
     source = cfg.get("source")
     moved = (
         sorted({"topic", "format", "schema"} & set(source)) if isinstance(source, Mapping) else []
@@ -409,6 +486,7 @@ def _build_neutral(
         fields,
         (target_expose.get("contract") or {}).get("schema"),
         unroutable=SQL_BUILD_REASON if props.get("sql") is not None else None,
+        fluid_version=contract.get("fluidVersion"),
     )
     refuse_unenforced(declared, plan, dead_letter)
     rules = plan.compiled
@@ -1180,7 +1258,9 @@ def without_managed(contract: Mapping[str, Any]) -> dict[str, Any]:
         for e in contract.get("exposes") or []
         if not (isinstance(e, Mapping) and e.get("exposeId") in outputs)
     ]
-    return view
+    from .._forge_extensions import without_unused
+
+    return dict(without_unused(view))  # the list asked for what the managed builds had
 
 
 def _check_other_builds(

@@ -14,18 +14,27 @@ from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Tup
 
 from .._forge_extensions import (
     DATA_RULES,
+    OPERATIONS,
+    PRIVACY,
+    PRODUCERS,
+    PROFILES,
     SINCE,
     ExtensionNotRead,
+    as_written,
     at_old_places_only,
     for_engines,
+    held_below,
+    protecting,
     written_path,
 )
 from .._schema_versions import at_least
 from .changelog_rules import iter_expose_pairs
-from .changelog_types import ChangelogReport
+from .changelog_types import SEV_INFO, Change, ChangelogReport
 
 #: The parts of a semantic model that the data rules hold: ``(list, member)``.
 _SEMANTIC = {"lifecycle": "entities", "minChildren": "relationships"}
+
+KIND_PROTECTION_NOT_REQUIRED = "protecting_extension_not_required"
 
 
 class Side(NamedTuple):
@@ -51,18 +60,45 @@ def side(contract: Mapping[str, Any]) -> Side:
     return Side(contract) if compared is contract else Side(compared, engines)
 
 
+def diff_required(baseline: Mapping[str, Any], new: Mapping[str, Any]) -> List[Change]:
+    """A name that left ``requiredExtensions`` of a 0.8 contract, of an extension that protects:
+    from then on a tool that does not know it may act on the contract. What the extension said
+    is compared as in FLUID 0.7.7, so this is an info beside it, as a changed mask is."""
+    if not all(at_least(each.get("fluidVersion"), SINCE) for each in (baseline, new)):
+        return []
+    before, after = (each.get("requiredExtensions") for each in (baseline, new))
+    after = after if isinstance(after, list) else []
+    return [
+        Change(
+            path="requiredExtensions",
+            kind=KIND_PROTECTION_NOT_REQUIRED,
+            severity=SEV_INFO,
+            description=(
+                f"{name} is no longer listed, and it protects data: a tool that does not know it "
+                "may act on the contract now, so review what it protected"
+            ),
+            before=name,
+            after=None,
+        )
+        for name in sorted(protecting())
+        if isinstance(before, list) and name in before and name not in after
+    ]
+
+
 def name_written_places(report: ChangelogReport, baseline: Side, new: Side) -> None:
     """Give each change about a part of an extension the place it has in that extension. The new
     contract names it where both keep it there."""
     if baseline.engines is None and new.engines is None:
         return
-    places: Dict[str, str] = {}
+    places: Dict[str, str] = _build_places(baseline, new)
     for _id, index, old_expose, new_expose in iter_expose_pairs(baseline.compared, new.compared):
         if old_expose is None or new_expose is None:
             continue
         for each, expose in ((baseline, old_expose), (new, new_expose)):
             places.update(_places(each, index, expose))
         places.update(_semantic_place(index, (baseline, old_expose), (new, new_expose)))
+        places.update(_upkeep_place(index, (baseline, old_expose), (new, new_expose)))
+        places.update(_privacy_place(index, (baseline, old_expose), (new, new_expose)))
     for change in (*report.breaking, *report.non_breaking, *report.info):
         for old, place in places.items():
             if change.path == old or change.path.startswith(f"{old}."):
@@ -70,6 +106,38 @@ def name_written_places(report: ChangelogReport, baseline: Side, new: Side) -> N
                 change.path = place + change.path[len(old) :]
                 if change.description.startswith(f"{field} of "):
                     change.description = moved + change.description[len(field) :]
+
+
+def _build_places(baseline: Side, new: Side) -> Dict[str, str]:
+    """``{the path a change has: the place in the extension}`` of each part of a build that the
+    streams or Spark extension holds. A change numbers a build as the new contract does."""
+    builds = {str(b.get("id")): (i, b) for i, b in enumerate(_builds(new.compared))}
+    found: Dict[str, str] = {}
+    for side_ in (new, baseline):
+        for build in _builds(side_.engines or {}):
+            index, there = builds.get(str(build.get("id")), (None, None))
+            if index is None:
+                continue
+            for old, written in held_below(build):
+                if side_ is baseline and new.engines is None and _stands(there, old):
+                    continue  # the new contract keeps it at its place of 0.7.7
+                found.setdefault(
+                    f"builds[{index}].{_dotted(old)}", f"builds[{index}].{_dotted(written)}"
+                )
+    return found
+
+
+def _builds(contract: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    builds = contract.get("builds")
+    return [b for b in builds if isinstance(b, Mapping)] if isinstance(builds, list) else []
+
+
+def _stands(node: Any, place: Tuple[Any, ...]) -> bool:
+    for step in place:
+        if not isinstance(node, Mapping) or step not in node:
+            return False
+        node = node[step]
+    return True
 
 
 def _position(side_: Side, expose: Any) -> int:
@@ -98,6 +166,32 @@ def _places(side_: Side, index: int, expose: Any) -> Iterator[Tuple[str, str]]:
     written = written_path(side_.engines, (*at, "invariants"))
     if written[2] == "extensions":
         yield f"exposes[{index}].contract.invariants", f"exposes[{index}].{_dotted(written[2:])}"
+    for member in ("kind", "profile", "producer"):
+        written = written_path(side_.engines, ("exposes", position, member))
+        if written[2] == "extensions" and written[3] in (PROFILES, PRODUCERS):
+            yield f"exposes[{index}].{member}", f"exposes[{index}].{_dotted(written[2:])}"
+
+
+def _privacy_place(
+    index: int, old: Tuple[Side, Any], new: Tuple[Side, Any]
+) -> List[Tuple[str, str]]:
+    """The place of a ``policy.privacy`` change that is one of the extension's parts alone."""
+    core = []
+    for side_, expose in (old, new):
+        written = expose
+        if side_.engines is not None:
+            written = as_written(side_.engines["exposes"][_position(side_, expose)])
+        core.append((written.get("policy") or {}).get("privacy") or {})
+    if core[0] != core[1]:
+        return []  # a rule of the core changed too
+    for side_, expose in (new, old):
+        if side_.engines is None:
+            continue
+        held = side_.engines["exposes"][_position(side_, expose)].get("extensions") or {}
+        if PRIVACY in held:
+            place = _dotted(("extensions", PRIVACY))
+            return [(f"exposes[{index}].policy.privacy", f"exposes[{index}].{place}")]
+    return []
 
 
 def _semantic_place(
@@ -117,6 +211,32 @@ def _semantic_place(
             place = _dotted(("extensions", DATA_RULES, *one))
             return [(f"exposes[{index}].semantics", f"exposes[{index}].{place}")]
     return []
+
+
+def _upkeep_place(
+    index: int, old: Tuple[Side, Any], new: Tuple[Side, Any]
+) -> List[Tuple[str, str]]:
+    """The place of an ``iceberg`` change that is the upkeep of the table alone."""
+    before, after = (expose.get("iceberg") for _side, expose in (old, new))
+    rest, upkeep = zip(*map(_apart, (before, after)), strict=True)
+    if rest[0] != rest[1] or upkeep[0] == upkeep[1]:
+        return []
+    for side_, expose in (new, old):
+        if side_.engines is None:
+            continue
+        held = side_.engines["exposes"][_position(side_, expose)].get("extensions") or {}
+        if "icebergMaintenance" in (held.get(OPERATIONS) or {}):
+            place = _dotted(("extensions", OPERATIONS, "icebergMaintenance"))
+            return [(f"exposes[{index}].iceberg", f"exposes[{index}].{place}")]
+    return []
+
+
+def _apart(iceberg: Any) -> Tuple[Any, Any]:
+    """``iceberg`` without the upkeep, and the upkeep; no block is an empty one."""
+    if not isinstance(iceberg, Mapping):
+        return iceberg or {}, None
+    rest = {key: value for key, value in iceberg.items() if key != "maintenance"}
+    return rest, iceberg.get("maintenance")
 
 
 def _entries(semantics: Any, listed: str) -> List[Any]:

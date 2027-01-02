@@ -13,6 +13,7 @@ import logging
 import tarfile
 from pathlib import Path
 from typing import Any, Dict, List
+from unittest.mock import patch
 
 import pytest
 
@@ -122,7 +123,11 @@ class TestAMarkThatSomebodyWrote:
 
     def test_validate_refuses_the_file_and_its_bundle(self, work: Path) -> None:
         write_product(work, self._product())
-        main(["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "b.tgz"])
+        bundle = ["bundle", "contract.fluid.yaml", "--format", "tgz", "--out", "b.tgz"]
+        assert main(bundle) != 0 and not Path("b.tgz").exists()
+        # One that a version before this check wrote.
+        with patch("fluid_build._contract_loader.contract_for_engines", lambda c, **_: c):
+            assert main(bundle) == 0
 
         for source in ("contract.fluid.yaml", "b.tgz"):
             assert main(["validate", source, "--offline", "--report", "r.json"]) == 1

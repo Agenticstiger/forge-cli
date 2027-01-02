@@ -137,6 +137,9 @@ def advice(contract: Mapping[str, Any]) -> List[Tuple[str, str, str]]:
     """``(pointer, id, message)`` for each piece of advice on a valid ``contract``."""
     if not has_rules(contract):
         return []
+    from ._forge_extensions import as_written
+
+    contract = as_written(contract)  # a part read for the engines is not at its old place
     bundled = _advisor(str(contract.get("fluidVersion")))
     if bundled is None:
         return []

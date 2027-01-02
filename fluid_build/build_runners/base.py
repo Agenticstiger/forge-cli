@@ -32,6 +32,7 @@ from fluid_build._contract_loader import (
     load_contract_with_overlay,
 )
 from fluid_build._errors import doc_url, spell
+from fluid_build._written_places import said
 from fluid_build.util.binding_paths import ENV_PLACEHOLDER_RE, resolve_env_placeholders
 from fluid_build.util.contract import (
     SCHEDULER_TRIGGER_TYPES,
@@ -108,9 +109,9 @@ def _report_externally_run_build(
     A build that opts in with ``parameters.flink``, in a ``contract`` whose
     schema has the managed lane, is reported as deployed by ``fluid apply``.
     """
-    from fluid_build.streaming.compiler import managed_config, managed_lane_enabled
+    from fluid_build.streaming.compiler import lane_config
 
-    cfg = managed_config(build) if managed_lane_enabled(contract) else None
+    cfg = lane_config(contract, build)
     if cfg is not None:
         where = (
             "through a Flink SQL Gateway"
@@ -941,18 +942,18 @@ def _say_compute(compute: Any, *, overridden: bool = False) -> None:
 
 def _show(text: str) -> None:
     """Print ``text`` as written: a contract value in it is not markup, a control character is
-    spelled out, and a secret is masked."""
-    cprint(literal_error_text(text))
+    spelled out, and a secret is masked. A place of the contract is named as its file has it."""
+    cprint(literal_error_text(said(text)))
 
 
 def _print_typed_error(exc: Any) -> None:
     """A ``FluidUserError`` as the build output shows it: what, where (when it names a place),
     why, fix."""
-    cprint(f"   ❌ {spell(exc.what, '         ')}", markup=False)
+    cprint(f"   ❌ {spell(said(exc.what), '         ')}", markup=False)
     if getattr(exc, "where", None):
-        cprint(f"      in: {spell(exc.where, '          ')}", markup=False)
-    cprint(f"      why: {spell(exc.why, '           ')}", markup=False)
-    cprint(f"      fix: {spell(exc.fix, '           ')}", markup=False)
+        cprint(f"      in: {spell(said(exc.where), '          ')}", markup=False)
+    cprint(f"      why: {spell(said(exc.why), '           ')}", markup=False)
+    cprint(f"      fix: {spell(said(exc.fix), '           ')}", markup=False)
 
 
 def _print_embedded_sql_io(io: Any) -> None:
@@ -2274,7 +2275,7 @@ def run_builds_from_args(
                 continue
             result = spark_result
         elif is_embedded_sql_build(build) and (refusal := code_language_refusal(build)):
-            what, why, fix = refusal
+            what, why, fix = said(refusal)
             cprint(f"\n❌ {what}\n   {why}\n   {fix}", markup=False)
             result = 1
         elif is_embedded_sql_build(build):

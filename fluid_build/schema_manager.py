@@ -40,11 +40,16 @@ from . import _schema_versions, _spec_results, _tool_parts, _written_places
 from ._forge_extensions import (
     ExtensionNotRead,
     as_written,
-    for_engines,
+    for_findings,
+    misnamed,
     no_place,
     shown_pointer,
+    unlisted,
     unread,
+    unused,
     used,
+    why_required,
+    without_what_cannot_be_read,
 )
 from ._linear_patterns import linear_equivalent
 from ._schema_versions import SCHEMA_FILE_PATTERN
@@ -100,6 +105,30 @@ _UNQUOTED_VALUE_PATHS = frozenset(
         "keyEnv",
     }
 )
+
+
+def holds_alert(path: Sequence[Any]) -> bool:
+    """Whether ``path`` of a contract stands under ``alerts``: at the place of 0.7.7 or in an
+    extension, in an entry of ``environments`` too. No value there is shown, whatever fails:
+    an alert route may have an address or a key pasted into any of its fields."""
+    steps = [str(step) for step in path]
+    if steps[:1] == ["environments"]:
+        steps = steps[2:]
+    if steps[:1] == ["extensions"]:
+        steps = steps[2:]
+    return steps[:1] == ["alerts"]
+
+
+def _unexpected_alert_keys(error: Any) -> str:
+    """jsonschema's words for keys that an object under ``alerts`` does not take, without one
+    that may be an address or a secret."""
+    from fluid_build.alerts.routes import KEY_NOT_SHOWN, shown_key
+
+    keys = _unexpected_keys(error)
+    said = [shown if (shown := shown_key(key)) == KEY_NOT_SHOWN else repr(shown) for key in keys]
+    verb = "was" if len(said) == 1 else "were"
+    return f"Additional properties are not allowed ({', '.join(said)} {verb} unexpected)"
+
 
 #: Validators whose jsonschema message names only keys, never a value.
 _KEY_ONLY_VALIDATORS = frozenset({"required", "additionalProperties"})
@@ -189,7 +218,10 @@ def _schema_error_text(error: Any) -> str:
         # none of them. An undescribed rule keeps jsonschema's message, which the
         # compat gate pins for the stable schemas.
         return str(error.schema["description"])
-    if not any(part in _UNQUOTED_VALUE_PATHS for part in error.absolute_path):
+    alerts = holds_alert(path)
+    if alerts and error.validator == "additionalProperties":
+        return _unexpected_alert_keys(error)
+    if not alerts and not any(part in _UNQUOTED_VALUE_PATHS for part in error.absolute_path):
         return str(error.message)
     if error.validator in _KEY_ONLY_VALIDATORS:
         return str(error.message)
@@ -367,6 +399,15 @@ def _quoted_key(key: Any) -> str:
     return ascii(cut)
 
 
+def _named_key(error: Any, key: Any) -> str:
+    """:func:`_quoted_key` of ``key``, which the object of ``error`` does not take."""
+    if holds_alert(list(error.absolute_path)):
+        from fluid_build.alerts.routes import shown_key
+
+        return _quoted_key(shown_key(key))
+    return _quoted_key(key)
+
+
 def _describe_one(error: Any, where: str, seen_required: set) -> List[str]:
     """The lines for one error; every word is a schema constant or a key name.
 
@@ -397,7 +438,7 @@ def _describe_one(error: Any, where: str, seen_required: set) -> List[str]:
             close = difflib.get_close_matches(str(key), known, n=1)
             hint = f"; did you mean {_quoted_key(close[0])}?" if close else ""
             listing = f" (known: {', '.join(known)}{hint})" if known else ""
-            lines.append(f"{here}: unknown key {_quoted_key(key)}{listing}")
+            lines.append(f"{here}: unknown key {_named_key(error, key)}{listing}")
         return lines
     if kind == "enum":
         return [f"{here}: must be one of [{', '.join(ascii(v) for v in rule)}]"]
@@ -521,6 +562,11 @@ def schema_error_pointer(error: Any) -> str:
         value = error.validator_value
         if isinstance(value, dict) and list(value) == ["required"]:
             key = next((k for k in value["required"] if k in error.instance), None)
+    if key is not None and holds_alert(path):
+        from fluid_build.alerts.routes import shown_key
+
+        if shown_key(key) != str(key):  # the object, not a key that may be a secret
+            key = None
     return json_pointer([*path, key] if key is not None else path)
 
 
@@ -1055,11 +1101,69 @@ def extension_errors(contract: Mapping[str, Any]) -> List[Tuple[Any, Optional[st
         schema = json.loads(path.read_text(encoding="utf-8"))
         errors = schema_validator(schema).iter_errors(contract)
         found.extend(sorted(errors, key=lambda e: [str(step) for step in e.absolute_path]))
-    # ``not: {}`` is how a schema says that the extension does not belong there.
+    return [(error, _why_not_there(error)) for error in found]
+
+
+def _why_not_there(error: Any) -> Optional[str]:
+    """What to say of ``error`` where a schema of an extension refuses anything at all
+    (``not: {}``): that the extension does not belong there, or why its member does not."""
+    if error.validator_value != {}:
+        return None
+    why = error.schema.get("description")
+    if why and why != "Not a place of this extension.":
+        return str(why)
+    return no_place(tuple(error.absolute_path))
+
+
+def required_extension_errors(contract: Any) -> List[Tuple[str, str]]:
+    """``(what to say, its JSON Pointer)`` of each extension of Forge that ``requiredExtensions``
+    of ``contract`` has to list and does not."""
     return [
-        (error, no_place(tuple(error.absolute_path)) if error.validator_value == {} else None)
-        for error in found
+        (f"{shown_pointer(path)}: {why_required(name)}", json_pointer(list(path)))
+        for name, path in unlisted(contract)
     ]
+
+
+def _add_required_extension_errors(contract: Any, result: ValidationResult) -> bool:
+    """Add what :func:`required_extension_errors` finds, once. Whether it found something."""
+    found = required_extension_errors(contract)
+    for said, at in found:
+        if said not in result.errors:
+            result.add_error(said, event="contract_extension_not_read", pointer=at)
+    return bool(found)
+
+
+def _asks_for_required_extensions(error: Any, contract: Any) -> bool:
+    """Whether ``error`` is the core's bare request for ``requiredExtensions``, of a contract
+    for which Forge can say which name it lacks and why."""
+    return (
+        error.validator == "required"
+        and not error.absolute_path
+        and "requiredExtensions" in error.validator_value
+        and "requiredExtensions" not in contract
+        and bool(unlisted(contract))
+    )
+
+
+def _flink_sql_said(error: Any, contract: Any) -> Optional[str]:
+    """What to say of ``error`` when it is the bare request for the ``sql`` of a Flink job that
+    lacks ``flinkManagement`` (``streaming/compiler.why_sql_is_missing``), else ``None``."""
+    path = list(error.absolute_path)
+    if (
+        error.validator != "required"
+        or "sql" not in error.validator_value
+        or "sql" in error.instance
+    ):
+        return None
+    if path[:1] == ["build"] and path[1:] == ["properties"]:
+        build = contract.get("build")
+    elif path[:1] == ["builds"] and path[2:] == ["properties"]:
+        build = contract["builds"][path[1]]
+    else:
+        return None
+    from fluid_build.streaming.compiler import why_sql_is_missing
+
+    return why_sql_is_missing(contract, build)
 
 
 def _check_forge_extensions(
@@ -1069,8 +1173,8 @@ def _check_forge_extensions(
 ) -> Tuple[Dict[str, Any], bool]:
     """Forge's extensions of ``contract``, a written one: an error for each thing their
     schemas refuse, at its JSON Pointer, and else for what cannot be read. Gives the form
-    for the engines (``contract`` itself when it cannot be read) and whether there was no
-    error."""
+    for the engines (``contract`` without these extensions when one cannot be read, for the
+    checks of the rest) and whether there was no error."""
     if not _schema_versions.from_08_on(contract.get("fluidVersion")):
         return contract, True
     for path, said in unread(contract):
@@ -1079,22 +1183,35 @@ def _check_forge_extensions(
             event="contract_extension_unread",
             pointer=json_pointer(list(path)),
         )
-    found = extension_errors(contract)
+    wrong = misnamed(contract)
+    for path, said in wrong:
+        result.add_error(
+            f"{shown_pointer(path)}: {said}",
+            event="contract_extension_not_read",
+            pointer=json_pointer(list(path)),
+        )
+    # The root ``then`` of a schema asks for requiredExtensions; that is said in plain words.
+    found = [
+        (error, misplaced)
+        for error, misplaced in extension_errors(contract)
+        if list(error.absolute_schema_path)[:1] != ["then"]
+    ]
     for error, misplaced in found:
         at = schema_error_pointer(error)
         where = _locate_error(error, locate) if locate is not None else None
-        said = misplaced or format_schema_error(error)
+        said = misplaced or _flink_sql_said(error, contract) or format_schema_error(error)
         result.add_error(
             f"{where} ({at}): {said}" if where else f"{at}: {said}",
             event=schema_error_event(error),
             pointer=at,
         )
+    missing = _add_required_extension_errors(contract, result)
     try:
-        return for_engines(contract), not found
+        return for_findings(contract), not (found or missing or wrong)
     except ExtensionNotRead as exc:
         if not found:  # else the schema has said it
             result.add_error(str(exc), event="contract_extension_not_read", pointer=exc.pointer)
-        return contract, False
+        return without_what_cannot_be_read(contract), False
 
 
 class FluidSchemaManager:
@@ -1459,7 +1576,14 @@ class FluidSchemaManager:
         """
         try:
             if served_only:
-                _engines, read = _check_forge_extensions(_written_form(contract), result, locate)
+                contract = _written_form(contract)
+                _engines, read = _check_forge_extensions(contract, result, locate)
+                # A rule of consistency too, and the one of them that is about who is served.
+                for _name, path, said in unused(contract):
+                    at = json_pointer(list(path))
+                    event = "contract_extension_not_read"
+                    result.add_error(f"{at}: {said}", event=event, pointer=at)
+                    read = False
                 return self._validate_unique_expose_ids(contract, result) and read
             contract = _written_form(contract)
             # The contract stops here: nothing below may act on what it asks for.
@@ -2041,8 +2165,12 @@ class FluidSchemaManager:
             errors = sorted(found, key=lambda e: e.path)
 
             for error in errors:
+                if not as_written and _asks_for_required_extensions(error, contract):
+                    _add_required_extension_errors(contract, result)
+                    continue
+                said = None if as_written else _flink_sql_said(error, contract)
                 result.add_error(
-                    f"{_error_path(error, locate)}: {format_schema_error(error)}",
+                    f"{_error_path(error, locate)}: {said or format_schema_error(error)}",
                     event=schema_error_event(error),
                     pointer=schema_error_pointer(error),
                 )
