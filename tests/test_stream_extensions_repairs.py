@@ -259,3 +259,43 @@ def test_the_settings_of_the_lane_are_those_of_its_targets() -> None:
         "session",
     ]
     assert lane_settings("a text") == []
+
+
+# ── the map keys of a stream ──────────────────────────────────────────────────
+
+
+def _without_required_on_map_keys(node: Any) -> None:
+    if isinstance(node, dict):
+        if isinstance(node.get("key"), dict):
+            node["key"].pop("required", None)
+        for value in node.values():
+            _without_required_on_map_keys(value)
+    elif isinstance(node, list):
+        for value in node:
+            _without_required_on_map_keys(value)
+
+
+def test_a_map_key_of_a_stream_needs_no_required(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, caplog: Any
+) -> None:
+    contract = _moved(_flink())
+    _without_required_on_map_keys(contract["builds"][0]["extensions"][STREAMS]["stream"])
+    _without_required_on_map_keys(contract["exposes"])
+
+    assert _run(work, monkeypatch, contract, VALIDATE, capsys, caplog)[0] == 0
+    assert _run(work, monkeypatch, contract, FLINK_FILES, capsys, caplog)[0] == 0
+
+
+def test_the_map_keys_of_a_stream_s_key_are_filled_in_too() -> None:
+    from fluid_build._contract_loader import _normalize_map_keys
+
+    tags = {"name": "tags", "type": "map", "key": {"type": "string"}, "value": {"type": "string"}}
+    stream = {"schema": [dict(tags)], "key": {"format": "json", "schema": [dict(tags)]}}
+    build = {"id": "a", "extensions": {STREAMS: {"stream": stream}}}
+
+    read = _normalize_map_keys({"fluidVersion": PREVIEW, "builds": [build]})
+
+    filled = read["builds"][0]["extensions"][STREAMS]["stream"]
+    assert filled["schema"][0]["key"]["required"] is True
+    assert filled["key"]["schema"][0]["key"]["required"] is True
+    assert stream["key"]["schema"][0]["key"] == {"type": "string"}, "what came in is not changed"

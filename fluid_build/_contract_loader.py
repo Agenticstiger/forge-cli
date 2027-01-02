@@ -947,7 +947,35 @@ def _normalize_map_keys(contract: Dict[str, Any]) -> Dict[str, Any]:
         columns = declared.get("schema") if isinstance(declared, dict) else None
         if isinstance(columns, list):
             declared["schema"] = [with_required_map_keys(column) for column in columns]
+    from fluid_build._forge_extensions import STREAMS
+
+    builds = contract.get("builds")
+    for build in builds if isinstance(builds, list) else []:
+        held = build.get("extensions") if isinstance(build, dict) else None
+        if not isinstance(held, dict):
+            continue
+        streams = held.get(STREAMS)
+        if not isinstance(streams, dict):
+            continue
+        stream = streams.get("stream")
+        if not isinstance(stream, dict):
+            continue
+        filled = _with_map_keys(stream)
+        key = filled.get("key")
+        if isinstance(key, dict):
+            filled = {**filled, "key": _with_map_keys(key)}
+        build["extensions"] = {**held, STREAMS: {**streams, "stream": filled}}
     return contract
+
+
+def _with_map_keys(holder: Dict[str, Any]) -> Dict[str, Any]:
+    """``holder`` with ``required`` on each map key of the columns of its ``schema``."""
+    from fluid_build.streaming.types import with_required_map_keys
+
+    columns = holder.get("schema")
+    if not isinstance(columns, list):
+        return holder
+    return {**holder, "schema": [with_required_map_keys(column) for column in columns]}
 
 
 def resolve_contract_env_templates(value: Any) -> Any:
