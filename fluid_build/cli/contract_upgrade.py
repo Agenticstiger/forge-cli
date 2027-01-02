@@ -15,7 +15,9 @@ are shown to say what the old ones said:
 * it passes the checks of ``fluid validate`` for the new version.
 
 An environment that does not compose stops the upgrade: what it says cannot be compared. So
-does a file other than the contract that another contract below its folder reads too.
+does a file other than the contract that another contract below its folder reads too. An
+overlay ``<contract>.<env>.yaml`` that is a whole contract is checked a second time, as the
+contract it is.
 
 A part that no extension holds yet keeps the contract on 0.7.7. That version passes over the
 ``environments`` block, and the new one applies it: what changes by that is said.
@@ -263,17 +265,10 @@ class _File:
     is_json: bool
 
 
-def _read(path: Path, mount: Steps) -> _File:
-    from fluid_build.util.safe_yaml import (
-        MAX_YAML_BYTES,
-        load_json_unique,
-        load_yaml_safe,
-        read_bounded_file,
-    )
+def _parsed(path: Path, data: bytes) -> Tuple[Any, bool]:
+    """``(document, is_json)`` of ``data``, the content of the file at ``path``."""
+    from fluid_build.util.safe_yaml import load_json_unique, load_yaml_safe
 
-    data = read_bounded_file(path, MAX_YAML_BYTES)
-    if data is None:
-        raise UpgradeRefused(f"{path} is too large to read")
     text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     is_json = path.suffix.lower() == ".json"
     if not is_json and path.suffix.lower() not in (".yaml", ".yml"):
@@ -283,9 +278,17 @@ def _read(path: Path, mount: Steps) -> _File:
         except ValueError:
             pass
     if is_json:
-        document = load_json_unique(text, name=str(path))
-    else:
-        document = load_yaml_safe(text, unique_keys=True, name=str(path))
+        return load_json_unique(text, name=str(path)), True
+    return load_yaml_safe(text, unique_keys=True, name=str(path)), False
+
+
+def _read(path: Path, mount: Steps) -> _File:
+    from fluid_build.util.safe_yaml import MAX_YAML_BYTES, read_bounded_file
+
+    data = read_bounded_file(path, MAX_YAML_BYTES)
+    if data is None:
+        raise UpgradeRefused(f"{path} is too large to read")
+    document, is_json = _parsed(path, data)
     return _File(path, mount, data, document, is_json)
 
 
@@ -834,13 +837,45 @@ def _check_format(contract: Path, target: Path) -> None:
         )
 
 
-def _check_newest(contract: Path, base: Any, version: str) -> None:
+def _names_of(contract: Path, base: Any, version: str) -> List[str]:
+    """Every environment of the contract at ``contract``, which composes to ``base``."""
+    return list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
+
+
+def _older(path: Path, version: str) -> bool:
+    """Whether the file at ``path`` names a fluidVersion that comes before ``version``."""
+    try:
+        found = _read(path, ()).document.get("fluidVersion")
+    except Exception:  # noqa: BLE001 - what cannot be read names none
+        return False
+    return older_than(found, version)
+
+
+def _is_whole_overlay(contract: Path, path: Path) -> bool:
+    """Whether ``path`` is ``<contract>.<env>.yaml``, an overlay of ``contract`` by its name, and
+    a whole contract."""
+    return (
+        path != contract
+        and path.parent == contract.parent
+        and path.stem.startswith(f"{contract.stem}.")
+        and _kind(path) is False
+    )
+
+
+def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Path]]:
     """Refuse a contract on ``version`` already, which composes to ``base``, that does not pass
-    what a contract that was upgraded passes."""
+    what a contract that was upgraded passes. A whole contract of an older version under a name
+    of an overlay is no error of this one: it is returned, with its environment."""
     from fluid_build.schema_manager import FluidSchemaManager
 
-    names = [*_environments(contract), *_declared(base.document, version)]
-    now = _composed_now(contract, base, list(dict.fromkeys(names)), block=True)
+    names, older = [], []
+    for name in _names_of(contract, base, version):
+        overlay = _overlay_of(contract, name)
+        if overlay and _is_whole_overlay(contract, overlay) and _older(overlay, version):
+            older.append((name, overlay))
+        else:
+            names.append(name)
+    now = _composed_now(contract, base, names, block=True)
     manager = FluidSchemaManager()
     wrong: List[str] = []
     for env, document in now.documents.items():
@@ -857,25 +892,115 @@ def _check_newest(contract: Path, base: Any, version: str) -> None:
             f"of that version:{listed}\nRun fluid validate on it, with --env for an environment "
             "named above, and repair what it says"
         )
+    return older
 
 
-def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade]:
+def _to_move(contract: Path, base: Any, version: str, names: List[str]) -> _Now:
+    """What the contract, which composes to ``base``, composes to for each of ``names``;
+    refused when one of them cannot be moved to ``version``."""
+    now = _composed_now(contract, base, names)
+    for env, document in now.documents.items():
+        if env:
+            try:
+                _check_version(document.get("fluidVersion"), version)
+            except UpgradeRefused as refused:
+                raise UpgradeRefused(f"for env {env}, {refused}") from refused
+    _check_can_move(now.documents, version)
+    return now
+
+
+def _compared(
+    contract: Path,
+    target: Path,
+    version: str,
+    now: _Now,
+    files: Mapping[Path, _File],
+    new: Mapping[Path, Any],
+    data: Mapping[Path, bytes],
+    required: List[str],
+) -> Tuple[Dict[Optional[str], Any], Dict[Optional[str], Any]]:
+    """Refuse unless each environment composes from the new files, ``new`` as documents and
+    ``data`` as the bytes of those that change, to what it said before, moved, and passes the
+    checks of ``version``. Returns what each said and what each has to say."""
+    from fluid_build.schema_manager import FluidSchemaManager
+
+    said = _with_the_version_alone(contract, files, list(now.read), now.documents, version)
+    expected = {env: _upgraded(document, version, required) for env, document in said.items()}
+    try:
+        built = _composed(target, list(now.read), new, data, contract, list(expected))
+    except Exception as exc:  # noqa: BLE001 - reported; nothing is written
+        raise UpgradeRefused(f"the new contract would not compose: {exc}") from exc
+    for env, wanted in expected.items():
+        origins = now.origins.get(env)
+        _check_says_the_same(env, said[env], wanted, built[env], contract, target, origins)
+    manager = FluidSchemaManager()
+    for env, document in built.items():
+        errors = _schema_errors(manager, document)
+        if errors:
+            where = f" for env {env}" if env else ""
+            listed = "".join(f"\n   {error}" for error in errors[:20])
+            raise UpgradeRefused(
+                f"the new contract{where} does not pass the checks of fluidVersion "
+                f"{version}:{listed}"
+            )
+    return said, expected
+
+
+def _check_as_its_own(
+    contract: Path, other: Path, version: str, data: Mapping[Path, bytes]
+) -> None:
+    """``other`` is an overlay of ``contract`` by its name and a whole contract. Refuse unless the
+    bytes of ``data`` are right for it as that contract too, in each of its own environments."""
+    from fluid_build.loader import compose_contract
+
+    try:
+        base = compose_contract(other)
+        _check_version(base.document.get("fluidVersion"), version)
+        now = _to_move(other, base, version, _names_of(other, base, version))
+        files = {
+            file.path: file
+            for start in dict.fromkeys((other, *now.overlays.values()))
+            for file in _with_refs(start, ())
+        }
+        new = {
+            path: _parsed(path, data[path])[0] if path in data else file.document
+            for path, file in files.items()
+        }
+        moved = {m.target[1] for f in files.values() for m in _new_document(f, version)[1]}
+        written = {path: new for path, new in data.items() if path == other or path in now.read}
+        _compared(other, other, version, now, files, new, written, _required(moved))
+    except Exception as exc:  # noqa: BLE001 - whatever stops it, nothing is written
+        env = _one(other.stem[len(contract.stem) + 1 :])
+        raise UpgradeRefused(
+            f"{_one(other.name)} is read by --env {env} of {_one(contract.name)}, and is a whole "
+            f"contract of its own. As that contract the upgrade would not be right: {exc}\n"
+            f"Give it, and each overlay under its name, a name that does not start with "
+            f"{_one(contract.stem)}. (such as {_one(f'{contract.stem}-{env}{other.suffix}')}), or "
+            "move its overlay, then upgrade each of the two by itself"
+        ) from exc
+
+
+def plan_upgrade(
+    contract: Path, out: Optional[Path] = None, older: Optional[List[Tuple[str, Path]]] = None
+) -> Optional[Upgrade]:
     """What the upgrade of the contract at ``contract`` writes, with ``out`` the file to write
-    in its place; ``None`` when it is at the newest version already. Nothing is written.
+    in its place; ``None`` when it is at the newest version already. Nothing is written. Then
+    ``older`` gets what :func:`_check_newest` left alone.
 
     Raises:
         UpgradeRefused: the contract cannot be upgraded, or is at the newest version already
             and does not pass its checks.
     """
     from fluid_build.loader import compose_contract
-    from fluid_build.schema_manager import FluidSchemaManager
 
     contract = contract.resolve()
     target = Path(os.path.abspath(out)) if out else contract
     version = target_version()
     base = compose_contract(contract)
     if not _check_version(base.document.get("fluidVersion"), version):
-        _check_newest(contract, base, version)
+        left_older = _check_newest(contract, base, version)
+        if older is not None:
+            older.extend(left_older)
         return None
     if out and os.path.lexists(target):
         raise UpgradeRefused(
@@ -886,19 +1011,11 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
         _check_format(contract, target)
 
     # Every environment, what it composes to now, and the files it reads.
-    found = list(dict.fromkeys([*_environments(contract), *_declared(base.document, version)]))
+    found = _names_of(contract, base, version)
     if out:
         found = list(dict.fromkeys([*found, *_environments(target)]))
-    now = _composed_now(contract, base, found)
-    old, origins, read = now.documents, now.origins, now.read
-    for env, document in old.items():
-        if env:
-            try:
-                _check_version(document.get("fluidVersion"), version)
-            except UpgradeRefused as refused:
-                raise UpgradeRefused(f"for env {env}, {refused}") from refused
-    _check_can_move(old, version)
-
+    now = _to_move(contract, base, version, found)
+    old = now.documents
     files: Dict[Path, _File] = {}
     new: Dict[Path, Any] = {}
     parts: Dict[Path, List[Move]] = {}
@@ -923,9 +1040,6 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
         there = new[contract].get("requiredExtensions") or []
         added = [*there, *(n for n in required if n not in there)]
         new[contract] = {**new[contract], "requiredExtensions": added}
-    said = _with_the_version_alone(contract, files, list(read), old, version)
-    expected = {env: _upgraded(document, version, required) for env, document in said.items()}
-
     changes: Dict[Path, Change] = {}
     for path, file in files.items():
         if same(file.document, new[path]):
@@ -945,22 +1059,10 @@ def plan_upgrade(contract: Path, out: Optional[Path] = None) -> Optional[Upgrade
 
     # The check that decides: the new files say what the old ones said.
     data = {path: change.new for path, change in changes.items()}
-    try:
-        built = _composed(target, list(read), new, data, contract, list(expected))
-    except Exception as exc:  # noqa: BLE001 - reported; nothing is written
-        raise UpgradeRefused(f"the new contract would not compose: {exc}") from exc
-    for env, wanted in expected.items():
-        _check_says_the_same(env, said[env], wanted, built[env], contract, target, origins.get(env))
-    manager = FluidSchemaManager()
-    for env, document in built.items():
-        errors = _schema_errors(manager, document)
-        if errors:
-            where = f" for env {env}" if env else ""
-            listed = "".join(f"\n   {error}" for error in errors[:20])
-            raise UpgradeRefused(
-                f"the new contract{where} does not pass the checks of fluidVersion "
-                f"{version}:{listed}"
-            )
+    said, expected = _compared(contract, target, version, now, files, new, data, required)
+    for path in changes:
+        if _is_whole_overlay(contract, path):
+            _check_as_its_own(contract, path, version, data)
     notes: List[str] = []
     beside = [path for path in changes if path != contract]
     if beside:  # with --out there is none: it writes one file
@@ -1193,7 +1295,8 @@ def run(args: Any, logger: logging.Logger) -> int:
             check_folder(args.out)
             validate_cli_path(args.out, mode="write", must_exist=False, file_type="output")
             out = Path(os.path.abspath(args.out))
-        upgrade = plan_upgrade(contract, out)
+        older: List[Tuple[str, Path]] = []
+        upgrade = plan_upgrade(contract, out, older)
     except UpgradeRefused as refused:
         _say(f"Not upgraded: {refused}. Nothing was written.")
         return 1
@@ -1204,6 +1307,12 @@ def run(args: Any, logger: logging.Logger) -> int:
     if upgrade is None:
         name = _one(args.contract)
         _say(f"{name} is already on fluidVersion {target_version()}; nothing to change.")
+        for env, path in older:
+            _say(
+                f"Left alone: {_one(path.name)} is a whole contract on an older version. --env "
+                f"{_one(env)} of {_one(contract.name)} reads it too, and does not work as it is. "
+                "It is upgraded by a call of its own."
+            )
         return 0
     if not args.write and out is None:
         diff = _diff(upgrade)

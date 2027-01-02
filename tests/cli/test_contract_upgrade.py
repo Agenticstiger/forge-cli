@@ -1264,6 +1264,86 @@ class TestWhatTheSummaryPrints:
         assert "# inside \\u202e the braces" in err and "\u202e" not in err
 
 
+def _with_rules(*rules: str) -> str:
+    """:data:`CONTRACT` with these quality rules and no other part that moves."""
+    head = CONTRACT[: CONTRACT.index("          # how a card number looks\n")]
+    middle = "          description: the card\n      dq:\n        rules:\n"
+    return head + middle + "".join(f"          - {rule}\n" for rule in rules)
+
+
+#: A contract, and a later version of it whose first rule is a condition, which moves out of
+#: the list of rules.
+LOANS = _with_rules("{id: ra, type: schema, severity: error}")
+LOANS_V2 = _with_rules(
+    "{id: c1, type: condition, severity: error, check: loan_id > 0}",
+    "{id: r2, type: uniqueness, severity: error, selector: loan_id}",
+).replace("library.loans", "library.loans_v2")
+#: It changes the first rule by its place.
+BY_PLACE = (
+    "exposes:\n  - exposeId: loans\n    contract:\n      dq:\n        rules:\n"
+    "          - {severity: warn}\n"
+)
+
+
+class TestAWholeContractNamedAsAnOverlay:
+    @pytest.mark.parametrize("overlay", ["loans.v2.prod.yaml", "overlays/prod.yaml"])
+    def test_it_is_checked_as_the_contract_it_is(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], overlay: str
+    ) -> None:
+        """Merged into ``loans.yaml`` it says the same. By itself, ``warn`` would move to
+        another rule."""
+        _put(folder, "loans.yaml", LOANS)
+        _put(folder, "loans.v2.yaml", LOANS_V2)
+        _put(folder, overlay, BY_PLACE)
+        before = _tree(folder)
+
+        assert _run("loans.yaml", "--write") == 1
+
+        err = capsys.readouterr().err
+        assert "loans.v2.yaml is read by --env v2 of loans.yaml" in err
+        assert "env prod" in err and "loans-v2.yaml" in err
+        assert _tree(folder) == before
+
+    @pytest.mark.parametrize("way", ["another-name", "without-the-overlay"])
+    def test_the_way_out_that_it_says_works(self, folder: Path, way: str) -> None:
+        _put(folder, "loans.yaml", LOANS)
+        second = _put(folder, "loans.v2.yaml", LOANS_V2)
+        overlay = _put(folder, "loans.v2.prod.yaml", BY_PLACE)
+        if way == "another-name":
+            second.rename(folder / "loans-v2.yaml")
+            overlay.rename(folder / "loans-v2.prod.yaml")
+        else:
+            overlay.unlink()
+
+        assert _run("loans.yaml", "--write") == 0
+
+        if way == "another-name":
+            assert (folder / "loans-v2.yaml").read_text(encoding="utf-8") == LOANS_V2
+
+    def test_one_that_is_right_by_itself_is_upgraded_with_it(self, folder: Path) -> None:
+        _put(folder, "loans.yaml", LOANS)
+        second = _put(folder, "loans.v2.yaml", LOANS_V2)
+        _put(folder, "loans.v2.prod.yaml", "name: Loans of tomorrow\n")
+
+        assert _run("loans.yaml", "--write") == 0
+
+        assert compose_contract(second, "prod").document["fluidVersion"] == NEWEST
+
+    def test_an_older_one_is_no_error_of_a_contract_on_the_newest_version(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "loans.yaml", EXPECTED)
+        _put(folder, "loans.v1.yaml", CONTRACT)
+        before = _tree(folder)
+
+        assert _run("loans.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        assert err.count("loans.v1.yaml") == 1 and "--env v1 of loans.yaml" in err
+        assert "does not work as it is" in err and "a call of its own" in err
+        assert _tree(folder) == before
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only
@@ -1330,6 +1410,12 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
         _put(tmp_path, "night.yaml", "$ref: parts/night.yaml\n")
         _put(tmp_path, "parts/night.yaml", stricter)
     chosen_before = compose_contract(path, env).document if env else None
+    # Every tenth has a second whole contract under a name of an overlay, with its own overlay.
+    second = tmp_path / "c.fluid.v2.yaml" if seed % 10 == 4 else None
+    if second:
+        _put(tmp_path, second.name, made.text.replace("library.loans", "library.cards"))
+        _put(tmp_path, "c.fluid.v2.night.yaml", stricter)
+        second_before = [compose_contract(second, of).document for of in (None, "night")]
 
     upgrade = plan_upgrade(path)
 
@@ -1339,6 +1425,10 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
     new_text = change.new.decode("utf-8")
     upgrade.write()
     assert compose_contract(path).document == _expected(old)
+    if second:  # judged as the contract it is
+        assert compose_contract(second).document == _expected(second_before[0])
+        night = {k: v for k, v in second_before[1].items() if k != "environments"}
+        assert compose_contract(second, "night").document == _expected(night)
     if env:
         chosen_before = {k: v for k, v in chosen_before.items() if k != "environments"}
         assert compose_contract(path, env).document == _expected(chosen_before)
