@@ -22,7 +22,7 @@ from fluid_build.cli import main
 from fluid_build.cli.contract_upgrade import UpgradeRefused, plan_upgrade
 from fluid_build.loader import compose_contract
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 NEWEST = BUNDLED_VERSIONS[-1]
 RULES = "io.github.agenticstiger.forge.data-rules"
