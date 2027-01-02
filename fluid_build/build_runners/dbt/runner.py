@@ -710,7 +710,7 @@ def _rewrite_dbt_args_for_container(
 #: ``scripts/check_pinned_actions.py`` keeps current; a test keeps the two equal).
 #: A copy, not an import: that module reaches ``cli``, and build_runners must not.
 BOOTSTRAP_IMAGE = (
-    "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+    "python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76"
 )
 
 #: An image reference, ``[registry[:port]/]name[:tag]`` (a tag may hold capitals).

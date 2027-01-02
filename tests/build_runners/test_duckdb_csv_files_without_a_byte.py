@@ -19,10 +19,8 @@ from fluid_build.build_runners.duckdb._late_csv import files_with_a_byte, is_on 
 from .test_duckdb_csv_declared_types import load, put, records  # noqa: E402
 from .test_duckdb_late_values import (  # noqa: E402, F401
     MANY,
-    OUT,
     PREVIEW,
     VERSIONS,
-    _clear,
     _document,
     _held,
     _ran,

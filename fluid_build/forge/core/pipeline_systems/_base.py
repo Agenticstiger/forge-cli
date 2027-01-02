@@ -42,9 +42,9 @@ PINNED_ACTIONS = {
     "actions/setup-python@v5": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",  # v5.6.0
     "actions/upload-artifact@v4": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",  # v4.6.2
     "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",  # v4.3.0
-    "google/osv-scanner-action/osv-scanner-action@v2": "google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932",  # v2.7.1
+    "google/osv-scanner-action/osv-scanner-action@v2": "google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428",  # v2.8.1
     "github/codeql-action/upload-sarif@v4": "github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c",  # v4.39.7
-    "google-github-actions/auth@v3": "google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093",  # v3.0.0
+    "google-github-actions/auth@v3": "google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77",  # v3.1.0
     "aws-actions/configure-aws-credentials@v6": "aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739",  # v6.3.3
     "anchore/sbom-action@v0": "anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56",  # v0.24.4
     "actions/attest-build-provenance@v2": "actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be",  # v2.4.0
@@ -77,8 +77,8 @@ def _pin_action(action_ref: str) -> str:
 # day it was resolved. scripts/check_pinned_actions.py checks them with the
 # action pins. Update these when the image is refreshed.
 PINNED_IMAGES = {
-    "python:3.12-slim": "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",  # 2026-12-07
-    "python:3.12": "python:3.12@sha256:b6c8b3cdda79aab46623f5a2c4a2262cc0f01d430dd5aab7f704c6f39d4bb1ba",  # 2026-12-07
+    "python:3.12-slim": "python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",  # 2027-01-02
+    "python:3.12": "python:3.12@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31",  # 2027-01-02
     "cimg/python:3.12": "cimg/python:3.12@sha256:a78dfb790fe48e58b792c6499495de0630d33edb377a92840e726d40320a33ea",  # 2026-12-07
 }
 

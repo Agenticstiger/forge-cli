@@ -1577,7 +1577,7 @@ class FluidSchemaManager:
         try:
             if served_only:
                 contract = _written_form(contract)
-                _engines, read = _check_forge_extensions(contract, result, locate)
+                read = _check_forge_extensions(contract, result, locate)[1]
                 # A rule of consistency too, and the one of them that is about who is served.
                 for _name, path, said in unused(contract):
                     at = json_pointer(list(path))
