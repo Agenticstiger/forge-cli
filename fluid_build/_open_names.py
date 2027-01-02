@@ -173,7 +173,19 @@ def findings(contract: object) -> List[UnknownName]:
     if not reads_open_names(contract):
         return []
     assert isinstance(contract, Mapping)
-    return [*unknown_names(contract), *_unwritten_formats(contract)]
+    return [*unknown_names(contract), *_unwritten_formats(_as_the_engines_read(contract))]
+
+
+def _as_the_engines_read(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``contract`` in the form for the engines: that an output is a data profile, or that
+    somebody outside writes it, may stand in an extension of Forge. One that
+    cannot be read is judged as it is written, and refused for that."""
+    from fluid_build._forge_extensions import ExtensionNotRead, at_old_places_only, for_findings
+
+    try:
+        return for_findings(contract)  # type: ignore[no-any-return]
+    except ExtensionNotRead:
+        return at_old_places_only(contract)  # type: ignore[no-any-return]
 
 
 def builds_that_run_nothing(contract: object) -> List[NoScript]:
@@ -295,7 +307,12 @@ def _builds(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Mapping[str, Any
 
 def _unwritten_formats(contract: Mapping[str, Any]) -> Iterator[UnknownName]:
     """A file on this machine in a format its writer does not write."""
-    from fluid_build.util.contract import build_models_expose, build_pattern, get_expose_id
+    from fluid_build.util.contract import (
+        build_models_expose,
+        build_pattern,
+        declares_external_producer,
+        get_expose_id,
+    )
 
     writers = []
     for _at_build, build in _builds(contract):
@@ -311,6 +328,8 @@ def _unwritten_formats(contract: Mapping[str, Any]) -> Iterator[UnknownName]:
         platform, fmt = _at(expose, "binding", "platform"), _at(expose, "binding", "format")
         if platform not in ("local", "duckdb") or fmt not in FORMATS:
             continue
+        if _at(expose, "kind") == "data_profile" or declares_external_producer(expose):
+            continue  # a profile run writes it, or somebody outside does: never a build
         for build, writes in writers:
             if fmt not in writes and build_models_expose(contract, build, get_expose_id(expose)):
                 writer = f"the local writer of build {str(build.get('id'))[:64]!r}"
