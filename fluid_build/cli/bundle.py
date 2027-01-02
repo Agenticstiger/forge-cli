@@ -284,14 +284,15 @@ def materialize_contract(
     :class:`RefResolutionError`, an ``OverlayMergeError`` naming the overlay,
     ...); the caller maps them to its exit codes.
     """
-    from .._contract_loader import refuse_unknown_contract
+    from .._contract_loader import contract_for_engines, refuse_containers
     from ..loader import compose_contract
 
     quiet = compile_logger or logger
     quiet.info("compile_start", extra={"path": str(contract_path)})
     composed = compose_contract(contract_path, env, logger=logger)
     quiet.info("compile_done", extra={"path": str(contract_path)})
-    refuse_unknown_contract(composed.document, names=False)
+    # Only the refusals of it: the document stays as it is written.
+    refuse_containers(contract_for_engines(composed.document, names=False))
     return composed.document, composed.overlay
 
 

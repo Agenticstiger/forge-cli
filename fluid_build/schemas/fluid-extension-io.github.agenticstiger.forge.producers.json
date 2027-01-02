@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Owner: the reference implementation, Forge.",
+  "title": "io.github.agenticstiger.forge.producers, edition 1",
+  "description": "An output that something outside the product writes. This schema is for a whole contract that the core of FLUID accepts. It refuses the extension in a place where it does not belong.",
+  "properties": {
+    "extensions": {
+      "properties": {
+        "io.github.agenticstiger.forge.producers": {
+          "not": {},
+          "description": "Not a place of this extension."
+        }
+      }
+    },
+    "exposes": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.producers": {
+                "$ref": "#/$defs/ofOutput"
+              }
+            }
+          },
+          "binding": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.producers": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          },
+          "contract": {
+            "properties": {
+              "extensions": {
+                "properties": {
+                  "io.github.agenticstiger.forge.producers": {
+                    "not": {},
+                    "description": "Not a place of this extension."
+                  }
+                }
+              },
+              "schema": {
+                "items": {
+                  "$ref": "#/$defs/column_"
+                }
+              }
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/elsewhere"
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "builds": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.producers": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "build": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.producers": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "consumers": {
+      "items": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.producers": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    },
+    "environments": {
+      "additionalProperties": {
+        "properties": {
+          "extensions": {
+            "properties": {
+              "io.github.agenticstiger.forge.producers": {
+                "not": {},
+                "description": "Not a place of this extension."
+              }
+            }
+          },
+          "exposes": {
+            "items": {
+              "properties": {
+                "extensions": {
+                  "properties": {
+                    "io.github.agenticstiger.forge.producers": {
+                      "not": {},
+                      "description": "Not a place of this extension."
+                    }
+                  }
+                },
+                "binding": {
+                  "properties": {
+                    "extensions": {
+                      "properties": {
+                        "io.github.agenticstiger.forge.producers": {
+                          "not": {},
+                          "description": "Not a place of this extension."
+                        }
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "$ref": "#/$defs/elsewhere"
+                  }
+                }
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/elsewhere"
+              }
+            }
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/elsewhere"
+        }
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/elsewhere"
+  },
+  "if": {
+    "anyOf": [
+      {
+        "required": [
+          "exposes"
+        ],
+        "properties": {
+          "exposes": {
+            "contains": {
+              "required": [
+                "extensions"
+              ],
+              "properties": {
+                "extensions": {
+                  "required": [
+                    "io.github.agenticstiger.forge.producers"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "then": {
+    "required": [
+      "requiredExtensions"
+    ],
+    "properties": {
+      "requiredExtensions": {
+        "contains": {
+          "const": "io.github.agenticstiger.forge.producers"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "column_": {
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.producers": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        },
+        "fields": {
+          "items": {
+            "$ref": "#/$defs/column_"
+          }
+        },
+        "element": {
+          "$ref": "#/$defs/column_"
+        },
+        "key": {
+          "$ref": "#/$defs/column_"
+        },
+        "value": {
+          "$ref": "#/$defs/column_"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "elsewhere": {
+      "$comment": "Every other place.",
+      "properties": {
+        "extensions": {
+          "properties": {
+            "io.github.agenticstiger.forge.producers": {
+              "not": {},
+              "description": "Not a place of this extension."
+            }
+          }
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/elsewhere"
+      },
+      "items": {
+        "$ref": "#/$defs/elsewhere"
+      }
+    },
+    "ofOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Who writes the records of the output.",
+      "properties": {
+        "producer": {
+          "type": "object",
+          "description": "Says that records are written into this expose by something outside forge-cli, such as a source system, a change-data-capture connector or a simulator. forge-cli then applies everything else it serves and leaves this expose to its producer; verify and diff report it as not checked. It says who writes the records, not who creates the topic. Accepted on kind topic and stream only, and not beside a build that names this expose in outputs.",
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "external"
+              ],
+              "description": "external: a producer outside forge-cli writes the records."
+            },
+            "system": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The producing system, for readers and catalog exports (for example a connector or application name)."
+            },
+            "description": {
+              "type": "string",
+              "description": "How the records are produced, in a sentence."
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,851 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "group": "io.github.agenticstiger.forge.operations",
+  "description": "Alerts, Airflow settings and the upkeep of Iceberg tables.",
+  "cases": [
+    {
+      "description": "moved from 0.7.7, alerts: alerts with every member and every route kind",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "customer_profiles",
+        "name": "Customer Profiles",
+        "metadata": {
+          "owner": {
+            "team": "customer-analytics"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "profiles_table",
+            "kind": "table",
+            "binding": {
+              "platform": "gcp",
+              "format": "bigquery_table",
+              "location": {
+                "project": "acme-prod",
+                "dataset": "customers",
+                "table": "profiles"
+              }
+            },
+            "contract": {
+              "schema": [
+                {
+                  "name": "customer_id",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        ],
+        "extensions": {
+          "io.github.agenticstiger.forge.operations": {
+            "alerts": {
+              "sla": "PT4H",
+              "defaults": false,
+              "routes": [
+                {
+                  "name": "team_mail",
+                  "kind": "email",
+                  "events": [
+                    "failure",
+                    "retry"
+                  ],
+                  "connection": "smtp_default",
+                  "to": [
+                    "data-team@example.com"
+                  ],
+                  "from": "airflow@example.com",
+                  "severity": "warning"
+                },
+                {
+                  "name": "chat",
+                  "kind": "slack",
+                  "events": [
+                    "failure",
+                    "success",
+                    "sla_miss"
+                  ],
+                  "severity": "info"
+                },
+                {
+                  "name": "pager",
+                  "kind": "webhook",
+                  "connection": "zenduty_hook",
+                  "format": "zenduty",
+                  "severity": "critical"
+                },
+                {
+                  "name": "ops",
+                  "kind": "webhook",
+                  "connection": "opsgenie_hook",
+                  "format": "opsgenie",
+                  "events": [
+                    "failure"
+                  ]
+                },
+                {
+                  "name": "custom",
+                  "kind": "my-plugin",
+                  "options": {
+                    "team": "data",
+                    "level": 2
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "valid": true
+    },
+    {
+      "description": "moved from 0.7.7, engine-settings: a task runner with a pinned image and a release",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "embedded-logic",
+          "engine": "sql",
+          "properties": {
+            "sql": "select 1"
+          },
+          "execution": {
+            "orchestration": {
+              "engine": "airflow",
+              "airflow": {}
+            }
+          },
+          "extensions": {
+            "io.github.agenticstiger.forge.operations": {
+              "airflow": {
+                "taskRunner": {
+                  "kind": "kubernetes",
+                  "image": "registry.example.org/fluid@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "release": "/releases/trips"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": true
+    },
+    {
+      "description": "moved from 0.7.7, iceberg-maintenance: a Spark maintenance with every member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "customer_profiles",
+        "name": "Customer Profiles",
+        "metadata": {
+          "owner": {
+            "team": "customer-analytics"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "profiles_table",
+            "kind": "table",
+            "binding": {
+              "platform": "gcp",
+              "format": "bigquery_table",
+              "location": {
+                "project": "acme-prod",
+                "dataset": "customers",
+                "table": "profiles"
+              }
+            },
+            "contract": {
+              "schema": [
+                {
+                  "name": "customer_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "iceberg": {},
+            "extensions": {
+              "io.github.agenticstiger.forge.operations": {
+                "icebergMaintenance": {
+                  "backend": "spark",
+                  "schedule": "0 3 * * *",
+                  "timezone": "Europe/Zurich",
+                  "build": "ingest",
+                  "compaction": {
+                    "enabled": true,
+                    "strategy": "sort",
+                    "targetFileSizeMb": 256,
+                    "minInputFiles": 5,
+                    "deleteFileThreshold": 3,
+                    "maxCommits": 20,
+                    "maxConcurrentRewrites": 8
+                  },
+                  "rewriteManifests": {
+                    "enabled": true
+                  },
+                  "expireSnapshots": {
+                    "enabled": true,
+                    "olderThan": "P7D",
+                    "retainLast": 5
+                  },
+                  "removeOrphanFiles": {
+                    "enabled": true,
+                    "olderThan": "P3D"
+                  },
+                  "actions": [
+                    {
+                      "name": "erase_subject",
+                      "kind": "gdpr-erasure",
+                      "options": {
+                        "column": "customer_id"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "moved from 0.7.7, orchestration: poolPerOutputTable true",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "customer_profiles",
+        "name": "Customer Profiles",
+        "metadata": {
+          "owner": {
+            "team": "customer-analytics"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "profiles_table",
+            "kind": "table",
+            "binding": {
+              "platform": "gcp",
+              "format": "bigquery_table",
+              "location": {
+                "project": "acme-prod",
+                "dataset": "customers",
+                "table": "profiles"
+              }
+            },
+            "contract": {
+              "schema": [
+                {
+                  "name": "customer_id",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        ],
+        "build": {
+          "pattern": "hybrid-reference",
+          "engine": "dbt",
+          "properties": {
+            "model": "stg_customers"
+          },
+          "execution": {
+            "trigger": {
+              "type": "dataset",
+              "datasets": [
+                "dataset://gcp/acme-prod/customers/raw_customers",
+                {
+                  "productId": "raw_customers",
+                  "exposeId": "raw_customers_table",
+                  "versionConstraint": "^1.0.0"
+                }
+              ],
+              "datasetsOperator": "any"
+            },
+            "orchestration": {
+              "engine": "airflow",
+              "mode": "generated"
+            }
+          }
+        },
+        "orchestration": {
+          "engine": "airflow",
+          "mode": "generated",
+          "generateOnChange": true,
+          "airflow": {
+            "dagId": "customer_profiles_dag",
+            "dagConfig": {
+              "description": "Builds customer_profiles daily.",
+              "schedule": "@daily",
+              "catchup": false,
+              "maxActiveRuns": 1
+            },
+            "taskDefaults": {
+              "retries": 2,
+              "triggerRule": "all_success",
+              "errorHandling": {
+                "strategy": "exponential_backoff",
+                "onError": [
+                  {
+                    "action": "notify",
+                    "channel": "#data-platform",
+                    "severity": "high",
+                    "when": "maxAttemptsExceeded"
+                  }
+                ]
+              }
+            },
+            "tasks": [
+              {
+                "taskId": "ensure_bucket",
+                "type": "provider_action",
+                "operator": "CustomOperator",
+                "provider": "aws",
+                "action": "s3.ensure_bucket",
+                "params": {
+                  "bucket": "acme-raw"
+                },
+                "produces": [
+                  {
+                    "exposeId": "profiles_table",
+                    "updateStrategy": "replace"
+                  }
+                ],
+                "dataProductDependencies": [
+                  {
+                    "productId": "raw_customers",
+                    "exposeId": "raw_customers_table",
+                    "versionConstraint": "^1.0.0",
+                    "awaitFreshness": "PT6H"
+                  }
+                ],
+                "xcom": {
+                  "push": [
+                    {
+                      "key": "bucket_arn",
+                      "serializer": "json"
+                    }
+                  ]
+                }
+              },
+              {
+                "taskId": "validate_contract",
+                "type": "fluid_execute",
+                "operator": "CustomOperator",
+                "params": {
+                  "contract_path": "contracts/customer_profiles.fluid.yaml"
+                }
+              },
+              {
+                "taskId": "run_bash_step",
+                "type": "bash",
+                "operator": "BashOperator",
+                "params": {
+                  "bash_command": "echo hi"
+                }
+              },
+              {
+                "taskId": "run_python_step",
+                "type": "python",
+                "operator": "CustomOperator",
+                "params": {
+                  "python_callable": "transform.run"
+                }
+              },
+              {
+                "taskId": "custom_marker_step",
+                "type": "custom",
+                "operator": "CustomOperator",
+                "params": {
+                  "note": "no special validation applies to a custom-typed task"
+                }
+              }
+            ],
+            "sensors": [
+              {
+                "taskId": "wait_for_raw_file",
+                "sensorType": "S3KeySensor",
+                "pokInterval": 30,
+                "timeout": 1800,
+                "mode": "reschedule"
+              }
+            ],
+            "taskGroups": [
+              {
+                "groupId": "staging",
+                "description": "Staging tasks for customer_profiles.",
+                "tasks": [
+                  {
+                    "taskId": "stage_customers",
+                    "type": "custom"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "extensions": {
+          "io.github.agenticstiger.forge.operations": {
+            "airflow": {
+              "poolPerOutputTable": true
+            }
+          }
+        }
+      },
+      "valid": true
+    },
+    {
+      "description": "at an output column",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "station_id",
+                  "type": "string",
+                  "extensions": {
+                    "io.github.agenticstiger.forge.operations": {
+                      "airflow": {
+                        "poolPerOutputTable": true
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/contract/schema/0/extensions/io.github.agenticstiger.forge.operations",
+          "keyword": "not"
+        }
+      ]
+    },
+    {
+      "description": "empty",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.operations": {}
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.operations",
+          "keyword": "minProperties"
+        }
+      ]
+    },
+    {
+      "description": "unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.operations": {
+                "airflw": {}
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.operations",
+          "keyword": "additionalProperties",
+          "detail": "airflw"
+        }
+      ]
+    },
+    {
+      "description": "alerts at a build",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "pattern": "embedded-logic",
+            "engine": "sql",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.operations": {
+                "alerts": {}
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.operations",
+          "keyword": "additionalProperties",
+          "detail": "alerts"
+        }
+      ]
+    },
+    {
+      "description": "upkeep with a member it does not have",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "customer_profiles",
+        "name": "Customer Profiles",
+        "metadata": {
+          "owner": {
+            "team": "customer-analytics"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "profiles_table",
+            "kind": "table",
+            "binding": {
+              "platform": "gcp",
+              "format": "bigquery_table",
+              "location": {
+                "project": "acme-prod",
+                "dataset": "customers",
+                "table": "profiles"
+              }
+            },
+            "contract": {
+              "schema": [
+                {
+                  "name": "customer_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "iceberg": {},
+            "extensions": {
+              "io.github.agenticstiger.forge.operations": {
+                "icebergMaintenance": {
+                  "backend": "spark",
+                  "schedule": "0 3 * * *",
+                  "timezone": "Europe/Zurich",
+                  "build": "ingest",
+                  "compaction": {
+                    "enabled": true,
+                    "strategy": "sort",
+                    "targetFileSizeMb": 256,
+                    "minInputFiles": 5,
+                    "deleteFileThreshold": 3,
+                    "maxCommits": 20,
+                    "maxConcurrentRewrites": 8
+                  },
+                  "rewriteManifests": {
+                    "enabled": true
+                  },
+                  "expireSnapshots": {
+                    "enabled": true,
+                    "olderThan": "P7D",
+                    "retainLast": 5
+                  },
+                  "removeOrphanFiles": {
+                    "enabled": true,
+                    "olderThan": "P3D"
+                  },
+                  "actions": [
+                    {
+                      "name": "erase_subject",
+                      "kind": "gdpr-erasure",
+                      "options": {
+                        "column": "customer_id"
+                      }
+                    }
+                  ],
+                  "compation": {}
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.operations/icebergMaintenance",
+          "keyword": "additionalProperties",
+          "detail": "compation"
+        }
+      ]
+    },
+    {
+      "description": "a task runner image by a tag",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                },
+                {
+                  "name": "station_id",
+                  "type": "string"
+                },
+                {
+                  "name": "minutes",
+                  "type": "integer"
+                },
+                {
+                  "name": "started_at",
+                  "type": "timestamp"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "postgres",
+              "format": "postgres_table",
+              "location": {
+                "schema": "public",
+                "table": "trips"
+              }
+            }
+          }
+        ],
+        "build": {
+          "pattern": "embedded-logic",
+          "engine": "sql",
+          "properties": {
+            "sql": "select 1"
+          },
+          "execution": {
+            "orchestration": {
+              "engine": "airflow",
+              "airflow": {}
+            }
+          },
+          "extensions": {
+            "io.github.agenticstiger.forge.operations": {
+              "airflow": {
+                "taskRunner": {
+                  "kind": "kubernetes",
+                  "image": "registry.example.org/fluid:latest",
+                  "release": "/releases/trips"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/build/extensions/io.github.agenticstiger.forge.operations/airflow/taskRunner/image",
+          "keyword": "pattern"
+        }
+      ]
+    }
+  ]
+}

@@ -616,6 +616,9 @@ def _data_problem(expose: Mapping[str, Any]) -> Optional[Problem]:
             "machine writes.",
             "Set binding.location.path to a local file, or remove it.",
         )
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     policy = expose.get("policy")
     privacy = policy.get("privacy") if isinstance(policy, Mapping) else None
     masking = privacy.get("masking") if isinstance(privacy, Mapping) else None

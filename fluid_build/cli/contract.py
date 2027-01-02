@@ -128,8 +128,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "Move a contract from FLUID 0.7.7 to the newest preview this data-product-forge\n"
             "bundles. Each part that is Forge's own moves into its extension, with its\n"
-            "comments; every other byte stays. Without --write or --out, the change is shown\n"
-            "and nothing is written."
+            "comments, and the rest of the text stays. A part that cannot be moved as text is\n"
+            "written anew and named. Without --write or --out, the change is only shown."
         ),
         epilog=(
             "Examples:\n"

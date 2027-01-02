@@ -33,7 +33,6 @@ import yaml
 
 from fluid_build.cli._yaml_text import (
     SpliceRefused,
-    before_line_break,
     content_end,
     double_quoted,
     find_node,

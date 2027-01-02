@@ -35,6 +35,7 @@ from typing import (
     Union,
 )
 
+from fluid_build._forge_extensions import refuse_unread
 from fluid_build.policy._common import list_at, mapping_at
 
 #: An exact number: a contribution is a whole number or a fraction.
@@ -202,6 +203,7 @@ def declared_keys(
         expose_id = expose.get("exposeId")
         if not isinstance(expose_id, str) or (wanted is not None and expose_id not in wanted):
             continue
+        refuse_unread(expose)
         raw = mapping_at(expose, "policy", "privacy").get("contributorKey")
         if raw is None:
             continue

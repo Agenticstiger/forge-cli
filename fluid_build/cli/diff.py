@@ -499,8 +499,11 @@ def _run(args, logger: logging.Logger, managed_half: Dict[str, Any]) -> int:
         if managed_half:
             drift_report["streaming"] = managed_half["block"]
             drift_report["summary"]["has_drift"] = has_drift or bool(managed_half["has_drift"])
-        # Write report. It stays on disk and names the contract's resources.
-        write_json(args.out, mask_emitted(drift_report))
+        # Write report. It stays on disk and names the contract's resources. A planned step
+        # repeats parts of the contract: as its author wrote them.
+        from fluid_build._forge_extensions import as_written
+
+        write_json(args.out, mask_emitted(as_written(drift_report)))
 
         if live_report is not None:
             return _finish_live(live_report, args, logger, state_report)

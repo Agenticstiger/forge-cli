@@ -1,0 +1,630 @@
+{
+  "corpusVersion": "0.8.0-preview.1",
+  "group": "io.github.agenticstiger.forge.spark",
+  "description": "Where and how a Spark build runs.",
+  "cases": [
+    {
+      "description": "Spark settings, not required",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "local"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "Spark settings of an EMR Serverless job",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "emr-serverless",
+                  "applicationId": "00abc123",
+                  "executionRoleArn": "arn:aws:iam::123456789012:role/spark-job"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "description": "settings without a runtime",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "mode": "batch"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.spark/parameters",
+          "keyword": "required",
+          "detail": "runtime"
+        }
+      ]
+    },
+    {
+      "description": "an unknown runtime",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "databricks"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.spark/parameters/runtime",
+          "keyword": "enum"
+        }
+      ]
+    },
+    {
+      "description": "an unknown setting",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "local",
+                  "rols": "x"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.spark/parameters",
+          "keyword": "additionalProperties",
+          "detail": "rols"
+        }
+      ]
+    },
+    {
+      "description": "an unknown member",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "settings": {}
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.spark",
+          "keyword": "additionalProperties",
+          "detail": "settings"
+        }
+      ]
+    },
+    {
+      "description": "empty",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {}
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/extensions/io.github.agenticstiger.forge.spark",
+          "keyword": "minProperties"
+        }
+      ]
+    },
+    {
+      "description": "settings of an acquisition build",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {
+              "sql": "SELECT 1"
+            },
+            "pattern": "acquisition",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "local"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/pattern",
+          "keyword": "const"
+        }
+      ]
+    },
+    {
+      "description": "settings do not stand in for sql",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "builds": [
+          {
+            "id": "load",
+            "engine": "spark",
+            "properties": {},
+            "pattern": "embedded-logic",
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "local"
+                }
+              }
+            }
+          }
+        ],
+        "requiredExtensions": [
+          "io.github.agenticstiger.forge.spark"
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/builds/0/properties",
+          "keyword": "required",
+          "detail": "sql"
+        }
+      ]
+    },
+    {
+      "description": "at an output",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            },
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "local"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/exposes/0/extensions/io.github.agenticstiger.forge.spark",
+          "keyword": "not"
+        }
+      ]
+    },
+    {
+      "description": "in an environment",
+      "contract": {
+        "fluidVersion": "0.8.0-preview.1",
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {
+          "owner": {
+            "team": "bike-data"
+          }
+        },
+        "exposes": [
+          {
+            "exposeId": "trips",
+            "kind": "table",
+            "contract": {
+              "schema": [
+                {
+                  "name": "trip_id",
+                  "type": "string"
+                }
+              ]
+            },
+            "binding": {
+              "platform": "local",
+              "format": "csv",
+              "location": {
+                "path": "out/trips.csv"
+              }
+            }
+          }
+        ],
+        "environments": {
+          "prod": {
+            "extensions": {
+              "io.github.agenticstiger.forge.spark": {
+                "parameters": {
+                  "runtime": "local"
+                }
+              }
+            }
+          }
+        }
+      },
+      "valid": false,
+      "errors": [
+        {
+          "pointer": "/environments/prod/extensions/io.github.agenticstiger.forge.spark",
+          "keyword": "not"
+        }
+      ]
+    }
+  ]
+}

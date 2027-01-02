@@ -477,6 +477,7 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
     their defaults, and so does this command for a file that cannot be read for another reason.
     """
     from fluid_build._contract_loader import contract_for_engines
+    from fluid_build._forge_extensions import unused, without_unused
     from fluid_build.loader import (
         RefResolutionError,
         available_environments,
@@ -484,6 +485,7 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
         load_with_overlay,
     )
 
+    documents = []
     for env in (None, *available_environments(contract_path)):
         try:
             load_overlay_fields(contract_path, env)
@@ -495,7 +497,12 @@ def _refuse_unresolved_refs(contract_path: str) -> None:
             raise
         except Exception:  # noqa: BLE001 - unreadable: the default, as below
             continue
-        contract_for_engines(document)
+        documents.append(document)
+    # The pipeline runs one of them, and which one is chosen there. A name of the list that one of
+    # them uses stands there for a reason; one that none of them uses is refused.
+    nowhere = [{name for name, _path, _said in unused(document)} for document in documents]
+    for document in documents:
+        contract_for_engines(document if set.intersection(*nowhere) else without_unused(document))
 
 
 def _composed_contract(contract_path: str) -> Dict[str, Any]:

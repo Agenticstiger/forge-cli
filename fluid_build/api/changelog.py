@@ -26,7 +26,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Sequence
 
 from .._schema_versions import older_than, why_not_act
 from .changelog_expose_rules import diff_expose_fields, version_beside_a_break
-from .changelog_extension_rules import name_written_places, side
+from .changelog_extension_rules import diff_required, name_written_places, side
 from .changelog_policy_rules import diff_agent_policy, diff_sovereignty
 from .changelog_rules import (
     diff_columns,
@@ -106,6 +106,9 @@ def compare_contracts(
 
     # Where the data may lie.
     report.extend(diff_sovereignty(baseline, new))
+
+    # An extension that protects data and that a tool may now pass over.
+    report.extend(diff_required(baseline, new))
 
     # What streaming builds read (builds[].properties.stream).
     report.extend(diff_streams(baseline, new))

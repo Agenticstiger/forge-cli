@@ -18,6 +18,7 @@ was taken.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
@@ -60,6 +61,14 @@ def first_difference(left: Any, right: Any) -> Optional[Path]:
     return next(differences(left, right), None)
 
 
+def _both_nan(left: Any, right: Any) -> bool:
+    """Whether both are NaN. NaN equals nothing, not even itself, and two of them say the
+    same."""
+    if not (isinstance(left, float) and isinstance(right, float)):
+        return False
+    return math.isnan(left) and math.isnan(right)
+
+
 def differences(left: Any, right: Any, path: Path = ()) -> Iterator[Path]:
     """Each place where two documents differ: the value, or the member or entry that only one
     of them has."""
@@ -77,7 +86,7 @@ def differences(left: Any, right: Any, path: Path = ()) -> Iterator[Path]:
             yield from differences(one, other, (*path, index))
         if len(left) != len(right):
             yield (*path, min(len(left), len(right)))
-    elif type(left) is not type(right) or not (left == right or (left != left and right != right)):
+    elif type(left) is not type(right) or not (left == right or _both_nan(left, right)):
         yield path
 
 
@@ -216,6 +225,7 @@ def _version_edits(text: str, tree: Any, old: Any, new: Any) -> List[Tuple[int, 
     """The edits of the two members of the root that an upgrade sets."""
     if not isinstance(new, dict):
         return []
+    old = old if isinstance(old, dict) else {}  # an overlay that holds comments alone
     edits: List[Tuple[int, int, str]] = []
     if new.get("fluidVersion") != old.get("fluidVersion"):
         node, _key = find_node(tree, ("fluidVersion",))
@@ -223,18 +233,44 @@ def _version_edits(text: str, tree: Any, old: Any, new: Any) -> List[Tuple[int, 
         written = f"{quote}{new['fluidVersion']}{quote}"
         edits.append((node.start_mark.index, node.end_mark.index, written))
     if new.get("requiredExtensions") != old.get("requiredExtensions"):
-        if "requiredExtensions" in old:
-            raise SpliceRefused("the contract lists requiredExtensions already")
-        _node, key = find_node(tree, ("fluidVersion",))
-        end = text.find("\n", key.end_mark.index)
-        column, newline = " " * key.start_mark.column, _newline(text)
-        lines = [f"{column}requiredExtensions:"]
-        lines += [f"{column}- {yaml_string(name)}" for name in new["requiredExtensions"]]
-        if end < 0:
-            edits.append((len(text), len(text), newline + newline.join(lines)))
-        else:
-            edits.append((end + 1, end + 1, newline.join(lines) + newline))
+        edits.append(_list_edit(text, tree, old, new["requiredExtensions"]))
     return edits
+
+
+def _list_edit(text: str, tree: Any, old: Any, listed: List[str]) -> Tuple[int, int, str]:
+    """The edit that makes ``requiredExtensions`` of the root say ``listed``: the names that a
+    list lacks are put at its end; a list that is new stands below ``fluidVersion``, or at the
+    end of a file that has none, such as an overlay."""
+    newline = _newline(text)
+    if "requiredExtensions" in old:
+        node, _key = find_node(tree, ("requiredExtensions",))
+        there = old["requiredExtensions"]
+        if not isinstance(there, list) or not there or listed[: len(there)] != there:
+            raise SpliceRefused("the list of requiredExtensions changes")
+        added = [yaml_string(name) for name in listed[len(there) :]]
+        if node.flow_style:
+            at = node.end_mark.index - 1  # before "]"
+            return at, at, "".join(f", {name}" for name in added)
+        dash = " " * node.start_mark.column
+        lines = "".join(f"{dash}- {name}{newline}" for name in added)
+        last = text.find("\n", content_end(text, node))
+        if last < 0:
+            return len(text), len(text), newline + lines.rstrip("\r\n")
+        return last + 1, last + 1, lines
+    if "fluidVersion" in old:
+        _node, key = find_node(tree, ("fluidVersion",))
+        column, at = key.start_mark.column, text.find("\n", key.end_mark.index)
+        at = len(text) if at < 0 else at + 1
+    else:
+        if tree is not None and tree.flow_style:
+            raise SpliceRefused("the file is written as one flow collection")
+        column = tree.value[0][0].start_mark.column if tree is not None else 0
+        at = len(text)
+    written = ["requiredExtensions:"] + [f"- {yaml_string(name)}" for name in listed]
+    block = "".join(f"{' ' * column}{line}{newline}" for line in written)
+    if at == len(text) and text and not text.endswith("\n"):
+        block = newline + block.rstrip("\r\n")
+    return at, at, block
 
 
 def _owners_anew(text: str, old: Any, new: Any, moves: Sequence[Move]) -> Tuple[str, List[str]]:
@@ -364,13 +400,19 @@ class _Lines:
         # Where each extension goes is found before anything is cut.
         for owner, moves in owners.items():
             self._put_extensions(owner, moves, parts, carried)
-        for part in parts.values():
+        for move, part in parts.items():
             self.cut.update(range(part.first, part.end))
+            # A value may move and leave another one: ``kind: other`` of a data profile.
+            stays = value_at(self.new, move.source) if part.key is not None else _NOTHING
+            line = ""
+            if stays is not _NOTHING:
+                line = _dumped({move.source[-1]: stays}, flow=False).rstrip("\n")
             if part.after_dash:
-                dash = part.column - 2
-                self.put.setdefault(part.first, []).append(
-                    ((1, 0), [" " * dash + "-" + self.newline])
-                )
+                line = f"{' ' * (part.column - 2)}- {line}".rstrip()
+            elif line:
+                line = " " * part.column + line
+            if line:
+                self.put.setdefault(part.first, []).append(((1, 0), [line + self.newline]))
         return self._assembled()
 
     def _assembled(self) -> str:
@@ -483,10 +525,20 @@ class _Lines:
             after = value_at(self.new, path)
             node, key = find_node(self.tree, path)
             if after is _NOTHING:
-                if key is None or self.lines[key.start_mark.line][: key.start_mark.column].strip():
+                if key is None:
+                    raise SpliceRefused("an item of a list empties")
+                column, line_of_key = key.start_mark.column, key.start_mark.line
+                before = self.lines[line_of_key][:column]
+                # "- iceberg:": the first member of an item of a list, whose dash stays.
+                after_dash = before.strip() == "-" and before.endswith("- ")
+                if before.strip() and not after_dash:
                     raise SpliceRefused("what empties does not start its line")
-                column = key.start_mark.column
-                first = self._comments_above(key.start_mark.line, column)
+                if after_dash:
+                    first = line_of_key
+                    dash = [" " * (column - 2) + "-" + self.newline]
+                    self.put.setdefault(line_of_key, []).append(((1, 0), dash))
+                else:
+                    first = self._comments_above(line_of_key, column)
                 found = carried.setdefault(path, [])
                 for number in range(first, self._last_line(node) + 1):
                     if number in moved or number in done:
@@ -583,8 +635,9 @@ class _Lines:
             block.append(self._line(column, f"{yaml_string(member)}:"))
         for move in moves:
             part = parts[move]
-            if single:
-                block += self._shifted(part, column, None)
+            if single:  # ``maintenance`` is ``icebergMaintenance`` in its extension
+                other = part.key is not None and move.source[-1] != member
+                block += self._shifted(part, column, yaml_string(member) if other else None)
             elif part.key is None:  # an item of a list
                 offset = max(part.column - part.list_column, 0)
                 block += self._shifted(part, column + offset, None)

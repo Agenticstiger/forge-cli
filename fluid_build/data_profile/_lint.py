@@ -920,11 +920,15 @@ def provider_refusals(contract: Any) -> List[Finding]:
     it. ``fluid validate`` reports these, and the gate every plan, apply and module build
     passes refuses them, before any provider sees the contract.
     """
+    from fluid_build._forge_extensions import refuse_unread
+
     if not isinstance(contract, Mapping):
         return []
     found: List[Finding] = []
     profiles: Dict[str, int] = {}
     for index, expose in enumerate(_list(contract.get("exposes"))):
+        if isinstance(expose, Mapping):
+            refuse_unread(expose)
         if not isinstance(expose, Mapping) or expose.get("kind") != KIND:
             continue
         if isinstance(expose.get("exposeId"), str):

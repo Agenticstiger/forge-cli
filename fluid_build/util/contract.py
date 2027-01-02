@@ -468,7 +468,15 @@ def get_expose_producer(expose: Any) -> Optional[Mapping[str, Any]]:
 def declares_external_producer(expose: Any) -> bool:
     """True when the expose carries ``producer: {kind: external}`` on a kind that may
     (:data:`PRODUCER_MARKER_KINDS`). Validate refuses the marker on any other kind; this
-    answers no for it as well, so a table is never hidden by one that slipped past."""
+    answers no for it as well, so a table is never hidden by one that slipped past.
+
+    Raises:
+        ExtensionNotRead: the marker stands in an extension of Forge that nobody read.
+    """
+    if isinstance(expose, Mapping) and expose.get("extensions"):
+        from fluid_build._forge_extensions import PRODUCERS, refuse_unread
+
+        refuse_unread(expose, PRODUCERS)
     return (
         isinstance(expose, Mapping)
         and get_expose_kind(expose) in PRODUCER_MARKER_KINDS

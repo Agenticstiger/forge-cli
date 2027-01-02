@@ -1269,7 +1269,6 @@ tests/cli/test_validate_spec_only.py::TestTheSchemaDecides::test_every_generated
 tests/cli/test_validate_spec_only.py::TestTheSchemaDecides::test_every_generated_contract_gets_the_answer_of_its_schema[0.7.6]
 tests/cli/test_validate_spec_only.py::TestTheSchemaDecides::test_every_generated_contract_gets_the_answer_of_its_schema[0.7.7]
 tests/cli/test_validate_spec_only.py::TestVersions::test_a_version_outside_the_bounds_ends_with_1
-tests/cli/test_validate_spec_only.py::TestVersions::test_an_unknown_version_gets_the_words_of_plan_and_no_download[0.7]
 tests/cli/test_validation_error_output.py::test_quiet_prints_one_line_that_says_what_failed[below]
 tests/cli/test_verify_databricks.py::test_fluid_verify_passes_a_matching_table_under_strict
 tests/cli/test_verify_databricks.py::test_fluid_verify_passes_the_products_own_tags_without_labels
@@ -1341,7 +1340,6 @@ tests/test_bundle_validate_parity.py::test_a_bundle_gives_the_findings_the_contr
 tests/test_bundle_validate_parity.py::test_a_bundle_gives_the_findings_the_contract_file_gives[managed-flink-warning]
 tests/test_bundle_validate_parity.py::test_a_bundle_within_the_constraints_passes[flags0]
 tests/test_bundle_validate_parity.py::test_a_bundle_within_the_constraints_passes[flags1]
-tests/test_bundle_validate_parity.py::test_a_version_with_no_schema_is_an_error_on_both[0.7]
 tests/test_loader_refs.py::TestBackwardCompatibility::test_contract_without_refs_unchanged
 tests/test_loader_refs.py::TestBackwardCompatibility::test_load_with_overlay_without_refs
 tests/test_loader_refs.py::TestCompileContract::test_compile_no_refs

@@ -253,6 +253,9 @@ def read_policy(contract: Mapping[str, Any]) -> Optional[PrivacyPolicy]:
     :func:`validate_privacy_block` accept raises :class:`PolicyBroken`, so a policy is never
     read as looser than it is written. ``privacy: null`` is a block that is present.
     """
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(contract)
     if "privacy" not in contract:
         return None
     block = contract.get("privacy")

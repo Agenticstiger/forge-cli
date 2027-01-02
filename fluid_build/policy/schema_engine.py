@@ -164,7 +164,9 @@ class SchemaBasedPolicyEngine:
         Args:
             contract: Parsed FLUID contract dictionary
         """
-        self.contract = contract
+        from .._forge_extensions import for_engines
+
+        self.contract = contract = for_engines(contract)
         self.schema_version = contract.get("fluidVersion", "0.7.2")
         self.result = PolicyEnforcementResult()
 

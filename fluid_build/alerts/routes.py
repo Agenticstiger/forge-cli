@@ -162,6 +162,19 @@ def _redacted(text: str) -> bool:
     return redact_secret_text(text) != text
 
 
+#: What stands for a key that may be an address or a secret written in the wrong place.
+KEY_NOT_SHOWN = "(key not shown)"
+
+
+def shown_key(key: Any) -> str:
+    """``key`` of something under ``alerts`` for a message: itself when it is a plain name,
+    else :data:`KEY_NOT_SHOWN`, as an address pasted as a key is a secret as much as one
+    pasted as a value."""
+    text = str(key)
+    plain = _ROUTE_NAME.match(text) and not _key_shaped(text) and not _redacted(text)
+    return text if plain else KEY_NOT_SHOWN
+
+
 def _text_problem(value: str) -> str:
     """Why a string a route gives may not go into a DAG, or ``""``."""
     if len(value) > _MAX_TEXT:
@@ -207,11 +220,11 @@ def _option_problems(value: Any, where: str, depth: int = 0) -> List[str]:
                 continue
             if secret_option_key(key) and not isinstance(item, bool):  # ``on_pass: true``
                 out.append(
-                    f"{where}.{key} is named like a secret; a kind's secret belongs in the "
+                    f"{where}.{shown_key(key)} is named like a secret; a kind's secret belongs in the "
                     f"Airflow connection the route names, never in the DAG {NOT_SHOWN}"
                 )
                 continue
-            out += _option_problems(item, f"{where}.{key}", depth + 1)
+            out += _option_problems(item, f"{where}.{shown_key(key)}", depth + 1)
         return out
     return [f"{where} is a {type(value).__name__}, not a JSON value"]
 
@@ -293,7 +306,7 @@ def _read_route(raw: Any, where: str, origin: str, errors: List[str]) -> Optiona
         errors.append(f"{where} is not a mapping")
         return None
     before = len(errors)
-    unknown = sorted(str(k) for k in raw if k not in _ROUTE_KEYS)
+    unknown = sorted(shown_key(k) for k in raw if k not in _ROUTE_KEYS)
     if unknown:
         errors.append(
             f"{where} has keys a route does not read: {', '.join(unknown)} (a route reads "
@@ -470,7 +483,7 @@ def _read_contract(
         return [], None, True, errors, warnings
     if not isinstance(block, Mapping):
         return [], None, True, ["alerts must be a mapping"], warnings
-    unknown = sorted(str(k) for k in block if k not in _ALERTS_KEYS)
+    unknown = sorted(shown_key(k) for k in block if k not in _ALERTS_KEYS)
     if unknown:
         errors.append(f"alerts has keys it does not read: {', '.join(unknown)}")
     take_defaults = block.get("defaults", True)

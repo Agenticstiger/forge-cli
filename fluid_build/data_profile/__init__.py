@@ -14,6 +14,7 @@ No third-party import; imported by the commands that read a contract, never by `
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, List, Mapping
 
 from ._lint import (
@@ -34,12 +35,23 @@ def lint_contract(contract: Any) -> List[Finding]:
     (the version rule is the data rules', ``fluid_build.data_rules.rules_apply``)."""
     from fluid_build.data_rules import rules_apply
 
-    return lint(contract) if rules_apply(contract) else []
+    if not rules_apply(contract):
+        return []
+    from fluid_build._forge_extensions import for_engines, written_path
+
+    read = for_engines(contract)
+    findings = lint(read)
+    if read is contract:  # a command has read the extensions already
+        return findings
+    return [replace(found, path=written_path(read, found.path)) for found in findings]
 
 
 def is_profile(expose: Any) -> bool:
     """Whether ``expose`` is a ``kind: data_profile`` expose: its states are written by a
     profile run, never landed by a build, so no build planner or engine models it."""
+    from fluid_build._forge_extensions import refuse_unread
+
+    refuse_unread(expose)
     return isinstance(expose, Mapping) and expose.get("kind") == KIND
 
 

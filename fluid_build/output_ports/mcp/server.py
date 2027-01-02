@@ -39,7 +39,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
@@ -418,6 +418,7 @@ class OutputPortMcpServer:
         # ``_get_run_id`` is itself lazy + exception-safe (deferred
         # observability import to dodge the cli↔observability cycle).
         run_id = _get_run_id()
+        contract, expose = _for_engines(contract, expose)
         self.state = SessionState(
             contract=contract,
             expose=expose,
@@ -1324,6 +1325,24 @@ class OutputPortMcpServer:
 # ---------------------------------------------------------------------
 # Module-level conveniences (preserving the prior public API shape)
 # ---------------------------------------------------------------------
+
+
+def _for_engines(
+    contract: Mapping[str, Any], expose: Mapping[str, Any]
+) -> Tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """Both as the engines read them: a program may give the server a contract as it is written,
+    whose masks stand in an extension. An expose that is none of the contract's is refused when
+    it holds an extension that protects and that nobody read."""
+    from fluid_build._forge_extensions import for_engines, refuse_unread
+
+    read = for_engines(contract)
+    if read is not contract:
+        for before, after in zip(contract["exposes"], read["exposes"], strict=True):
+            if before is expose or before == expose:
+                expose = after
+                break
+    refuse_unread(expose)
+    return read, expose
 
 
 def run_stdio(

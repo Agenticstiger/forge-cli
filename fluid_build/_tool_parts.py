@@ -52,18 +52,6 @@ _MEMBERS = {
     "exposes/*/semantics/entities/*/lifecycle": "the life cycle of an entity",
     "exposes/*/semantics/relationships/*/minChildren": "the fewest children of a relationship",
 }
-#: The containers 0.7.7 added under ``packaging``: in 0.8.0 the object takes any name.
-_CONTAINERS = (
-    "athenaWorkgroup",
-    "emrApplication",
-    "kmsKey",
-    "lfTagVocabulary",
-    "mwaaEnvironment",
-    "schemaRegistry",
-)
-for _name in _CONTAINERS:
-    _MEMBERS[f"packaging/containers/{_name}"] = f"the {_name} container"
-    _MEMBERS[f"exposes/*/binding/packaging/containers/{_name}"] = f"the {_name} container"
 # A legacy ``build:`` holds what an item of ``builds`` holds.
 _MEMBERS.update(
     {
@@ -73,8 +61,8 @@ _MEMBERS.update(
     }
 )
 
-#: The old places that stand in an object the 0.8.0 schema lets take any member (``packaging.
-#: containers`` takes any name). The specification gives such a part no meaning, only advice, so
+#: The old places that stand in an object the 0.8.0 schema lets take any member. The
+#: specification gives such a part no meaning, only advice, so
 #: the check of a contract (``FluidSchemaManager.validate_contract``) accepts it and judges the
 #: rest without it. ``fluid validate`` and every command that acts refuse it like the others.
 _ADVISED_PLACES = (
@@ -88,8 +76,6 @@ _ADVISED_PLACES = (
     "exposes/*/iceberg/maintenance",
     "exposes/*/binding/properties/registry",
     "exposes/*/binding/properties/topic",
-    *(f"packaging/containers/{name}" for name in _CONTAINERS),
-    *(f"exposes/*/binding/packaging/containers/{name}" for name in _CONTAINERS),
 )
 _ADVISED = frozenset(_ADVISED_PLACES) | {
     place.replace("builds/*/", "build/", 1) for place in _ADVISED_PLACES
@@ -186,28 +172,24 @@ def pointer(path: Path) -> str:
 
 def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
     """What a person reads about one part: where it stands, why it is refused, what to do."""
-    from ._forge_extensions import place_in_extension
+    from ._forge_extensions import TASK_RUNNER_OF_A_BUILD, core_value, place_in_extension
 
+    if path == ("orchestration", "airflow", "taskRunner"):
+        return f"{pointer(path)}: {TASK_RUNNER_OF_A_BUILD}."
     version = str(contract.get("fluidVersion"))[:64]
     stands = place_in_extension(contract, path)
     if stands is not None:
         extension, place = stands
+        core = core_value(contract, path)
+        beside = f", and the contract says {core!r} here" if core is not None else ""
         return (
             f"{pointer(path)}: in fluidVersion {version} this part ({name}) stands in the "
-            f"extension {extension}, at {pointer(place)}."
-        )
-    what = f"this part ({name}) has no place here in fluidVersion {version}"
-    if _is_changes(path):
-        # One text for a sink that names ``changes`` and for one that needs it and cannot:
-        # :mod:`fluid_build.build_runners._sink_changes` reports the second.
-        what = (
-            "this version of Forge cannot apply changes to a table (sink.changes) for "
-            f"fluidVersion {version} yet"
+            f"extension {extension}, at {pointer(place)}{beside}."
         )
     return (
-        f"{pointer(path)}: {what}. It comes back as an extension of Forge, which this version "
-        "does not read yet. Until then keep the contract on fluidVersion 0.7.7, where "
-        "everything works as before."
+        f"{pointer(path)}: this part ({name}) has no place here in fluidVersion {version}, and no "
+        "extension of Forge can take it as it stands. Change it, or keep the contract on "
+        "fluidVersion 0.7.7, where everything works as before."
     )
 
 

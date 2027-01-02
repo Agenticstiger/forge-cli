@@ -10,12 +10,16 @@ Iceberg's Kafka Connect sink appends every record (its documentation through 1.1
 sink does not apply CDC operations"), so ``apply`` is refused there, as everywhere else
 nothing would read it.
 
-On a 0.7.7 contract, a derived embedded Debezium Iceberg sink that writes a table with a key
+From 0.7.7 on, a derived embedded Debezium Iceberg sink that writes a table with a key
 column (:func:`table_keys`) must say which it wants: appending changes to a keyed table would
 duplicate every changed row without a word, so neither is guessed. A contract older than
 0.7.7 cannot declare ``changes`` and keeps what it had, with no new refusal: the runner turns
 upsert on, keeping deleted rows as soft deletes, when ``metadata.primaryKey`` is set (a field
 no bundled schema declares, so only a contract that skips validation reaches it).
+
+A 0.8.0 contract says ``changes`` in the streams extension of Forge, which the form for the
+engines puts at ``properties.sink.changes`` (:mod:`fluid_build._forge_extensions`); an error
+names that place.
 
 :func:`change_errors` is the one check: ``fluid validate`` reports it through
 :func:`~fluid_build.build_runners.kafka_connect.iceberg_sink_validation.validate_iceberg_sink`,
@@ -27,7 +31,8 @@ from __future__ import annotations
 
 from typing import Any, List, Mapping, Optional, Tuple
 
-from .. import _tool_parts
+from .._forge_extensions import SINCE as EXTENSIONS_SINCE
+from .._forge_extensions import STREAMS
 from .._schema_versions import at_least, names_a_patch, older_than
 
 APPEND = "append"
@@ -172,12 +177,27 @@ def change_errors(contract: Mapping[str, Any]) -> List[str]:
 def build_change_errors(contract: Mapping[str, Any], build: Mapping[str, Any]) -> List[str]:
     """``build``'s ``sink.changes`` errors: an ``apply`` nothing would read, a primary key
     with no declared choice, or an override that contradicts the choice."""
+    errors = _change_errors_of(contract, build)
+    if not at_least(contract.get("fluidVersion"), EXTENSIONS_SINCE):
+        return errors
+    return [_of_08(error, declared_changes(build)) for error in errors]
+
+
+def _of_08(error: str, changes: Optional[str]) -> str:
+    """``error`` with the place a 0.8.0 contract writes ``changes`` at."""
+    said = error.replace("sink.changes", f"extensions.{STREAMS}.changes")
+    said = said.replace("On 0.7.7 a key", "From 0.7.7 on a key")
+    if changes is None:
+        said += f" (apply also needs {STREAMS} in requiredExtensions)"
+    return said
+
+
+def _change_errors_of(contract: Mapping[str, Any], build: Mapping[str, Any]) -> List[str]:
+    """:func:`build_change_errors`, with each place as 0.7.7 has it."""
     bid = build.get("id", "?")
     changes = declared_changes(build)
     plan = _sink_plan(build)
     engine = str(build.get("engine") or "").strip().lower()
-    if at_least(contract.get("fluidVersion"), _tool_parts.SINCE):
-        return _not_yet(contract, build, plan if engine == "debezium" else None)
     if plan is None or engine != "debezium":
         return _unread_apply(bid, engine) if changes == APPLY else []
     if not plan.derives:
@@ -188,20 +208,6 @@ def build_change_errors(contract: Mapping[str, Any], build: Mapping[str, Any]) -
     if changes is None:
         return _undeclared_errors(bid, keys)
     return _apply_key_errors(bid, changes, keys) or _override_errors(bid, changes, plan)
-
-
-def _not_yet(contract: Mapping[str, Any], build: Mapping[str, Any], plan: Any) -> List[str]:
-    """0.8.0 cannot declare ``changes``. A sink that needs it is told so in the words a contract
-    that names it gets (:mod:`fluid_build._tool_parts`), which also reports that one."""
-    if declared_changes(build) is not None or plan is None or not plan.derives:
-        return []
-    bid = build.get("id", "?")
-    if not _undeclared_errors(bid, table_keys(contract, build, plan)):
-        return []
-    builds = contract.get("builds") or []
-    at = next((i for i, other in enumerate(builds) if other is build), 0)
-    path = ("builds", at, "properties", "sink", "changes")
-    return [_tool_parts.message(contract, path, "change handling of a sink")]
 
 
 def _sink_plan(build: Mapping[str, Any]) -> Any:
