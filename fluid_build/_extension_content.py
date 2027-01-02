@@ -11,7 +11,9 @@ out. What carries the contract as written keeps it: the plan, the bundle and wha
 publish`` sends to the Command Center. A contract before 0.8.0 is never changed.
 
 What an extension of Forge holds stands at its old place too in the form for the engines
-(:mod:`fluid_build._forge_extensions`), so everything here starts from the written form.
+(:mod:`fluid_build._forge_extensions`), and everything here leaves it out. What says that data is
+protected stays, without its settings: that a column is masked and how, that an output is a data
+profile, and who else writes one (:func:`fluid_build._forge_extensions.as_told`).
 """
 
 from __future__ import annotations
@@ -33,15 +35,26 @@ def without_extensions(contract: Any) -> Tuple[Any, List[Tuple[str, str]]]:
     left out. ``contract`` itself when there is nothing to leave out; it is never changed."""
     if not reads_open_names(contract):
         return contract, []
+    # Not on the path of ``fluid --help``.
+    from fluid_build._forge_extensions import as_written
+
     left: List[Tuple[str, str]] = []
-    return _root(_written(contract), "the contract", left), left
+    written = as_written(contract)
+    kept = _root(written, "the contract", left)
+    told = _told(contract)
+    return (kept if told is written else _root(told, "the contract", [])), left
 
 
-def _written(value: Any) -> Any:
-    """``value`` without the parts that the form for the engines holds at their old places."""
-    from fluid_build._forge_extensions import as_written  # not on the path of ``fluid --help``
+def _told(contract: Any) -> Any:
+    """``contract``, in either form, with what others may learn of Forge's extensions at the old
+    places. One that cannot be read says nothing of them: no command acts on it."""
+    from fluid_build._forge_extensions import ExtensionNotRead, as_told, as_written, for_findings
 
-    return as_written(value)
+    try:
+        read = for_findings(contract)
+    except ExtensionNotRead:
+        return as_written(contract)
+    return as_told(read)
 
 
 @lru_cache(maxsize=64)
@@ -73,7 +86,13 @@ def expose_without_extensions(contract: Any, expose: Any) -> Any:
     and its columns'. ``expose`` itself when there is nothing to leave out."""
     if not reads_open_names(contract):
         return expose
-    return _expose(_written(expose), "the expose", [])
+    return _expose(_told_expose(contract, expose), "the expose", [])
+
+
+def _told_expose(contract: Any, expose: Any) -> Any:
+    """:func:`_told` of ``expose``, one output of ``contract``."""
+    alone = {"fluidVersion": contract.get("fluidVersion"), "exposes": [expose]}
+    return _told(alone)["exposes"][0]
 
 
 def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:
@@ -83,8 +102,13 @@ def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:
     if leave_out_extensions(contract, where) is contract:
         return actions
 
+    from fluid_build._forge_extensions import as_told, told_entry
+
     def without(value: Any) -> Any:
         if isinstance(value, Mapping):
+            if "exposeId" in value and isinstance(value.get("extensions"), Mapping):
+                value = _told_expose(contract, value)
+            value = told_entry(value)  # a mask that a step carries
             return {
                 key: without(item)
                 for key, item in value.items()
@@ -92,7 +116,7 @@ def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:
             }
         return [without(item) for item in value] if isinstance(value, list) else value
 
-    return without(_written(actions))
+    return without(as_told(actions))
 
 
 def _node(node: Any, place: str, left: List[Tuple[str, str]], **below: _Change) -> Any:
