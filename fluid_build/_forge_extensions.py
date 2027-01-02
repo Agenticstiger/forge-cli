@@ -393,7 +393,7 @@ class _Named:
 
     def take(self, node: Any, read: "_Read") -> Any:
         # By the place, not by the name: a template in the name may be filled in by now.
-        places = read.put.get(self.new, [])
+        places = set(read.put.get(self.new, []))
         entries = [
             _without(entry, (self.member,)) if index in places else entry
             for index, entry in enumerate(self._entries(node))
@@ -425,14 +425,17 @@ class _Named:
                 yield (*self.holder, index, self.member), (self.new, name)
 
     def out(self, node: Any, name: str, left: List[Tuple[Steps, str]]) -> Any:
-        entries = self._entries(node)
+        entries, place = self._entries(node), ("extensions", name, self.new)
+        kept: Dict[str, Any] = {}
         for index, called in self._by_name(node):
             if called is None:
                 why = "the extension keeps it by the name of its entry, which one alone has to have"
                 left.append(((*self.holder, index, self.member), why))
                 continue
-            node = _with(node, ("extensions", name, self.new, called), entries[index][self.member])
+            kept[called] = entries[index][self.member]
             entries[index] = _without(entries[index], (self.member,))
+        if kept:
+            node = _with(node, place, {**(_get(node, place) or {}), **kept})
         return _with(node, self.holder, entries) if entries else node
 
 
@@ -605,7 +608,9 @@ def unread(contract: Any) -> List[Tuple[Steps, str]]:
             continue
         near = get_close_matches(name[len(_FAMILY) :], topics, 1)
         meant = (
-            f"Did you mean {topics[near[0]]}?" if near else f"It reads {', '.join(topics.values())}."
+            f"Did you mean {topics[near[0]]}?"
+            if near
+            else f"It reads {', '.join(topics.values())}."
         )
         said = (
             f"this version of Forge reads no extension of this name, so it has no effect. {meant}"
