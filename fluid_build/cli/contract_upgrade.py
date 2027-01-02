@@ -16,8 +16,9 @@ are shown to say what the old ones said:
 
 An environment that does not compose stops the upgrade: what it says cannot be compared. So
 does a file other than the contract that another contract below its folder reads too. An
-overlay ``<contract>.<env>.yaml`` that is a whole contract is checked a second time, as the
-contract it is.
+overlay ``<contract>.<env>.yaml`` that is a whole contract with the ``id`` of this one is
+checked a second time, as the contract it is. With another ``id`` it is another contract, as
+one under a bare name, and neither it nor an overlay under its name is touched.
 
 A part that no extension holds yet keeps the contract on 0.7.7. That version passes over the
 ``environments`` block, and the new one applies it: what changes by that is said.
@@ -41,6 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
+    Callable,
     Collection,
     Dict,
     FrozenSet,
@@ -416,22 +418,38 @@ def _kind(path: Path) -> Optional[bool]:
 
 
 @functools.lru_cache(maxsize=4096)
-def _id_at(path: Path, stamp: Tuple[int, int, int]) -> str:
+def _id_at(path: Path, stamp: Tuple[int, int, int]) -> Optional[str]:
+    """The ``id`` in the file at ``path``; ``None`` when it names none or cannot be read."""
     try:
-        return str(_read(path, ()).document.get("id"))
+        found = _read(path, ()).document.get("id")
     except Exception:  # noqa: BLE001 - what cannot be read names none
-        return ""
+        return None
+    return None if found in (None, "") else str(found)
 
 
-def _of_others(contract: Path, beside: List[Path]) -> Tuple[str, ...]:
-    """How the names begin under which another contract beside ``contract``, a whole one with
-    another ``id``, has its overlays."""
+def _of_others(contract: Path, beside: List[Path]) -> Callable[[Path], bool]:
+    """Whether a file beside ``contract`` belongs to another contract: it is a whole contract
+    with another ``id``, or an overlay under the name of one. A file belongs to the contract
+    with the longest name it starts with; an ``id`` that is missing counts as the same one."""
     own = _id_at(contract, _stamp(contract))
-    return tuple(
-        f"{file.stem}."
+    whole = {
+        file.stem: own is not None and _id_at(file, _stamp(file)) not in (None, own)
         for file in beside
-        if _kind(file) is False and _id_at(file, _stamp(file)) != own
-    )
+        if _kind(file) is False
+    }
+
+    def theirs(path: Path) -> bool:
+        names = [
+            stem
+            for stem in (contract.stem, *whole)
+            if path.stem == stem or path.stem.startswith(f"{stem}.")
+        ]
+        owner = max(names, key=len, default="")
+        if owner == contract.stem and path.stem != owner:
+            return False
+        return whole.get(owner, False)
+
+    return theirs
 
 
 def _beside_it(contract: Path) -> List[Path]:
@@ -451,34 +469,42 @@ def _environments(contract: Path) -> List[str]:
     """Every environment that ``--env`` would find an overlay for beside ``contract``: each
     ``overlays/<env>.yaml``, each ``<contract>.<env>.yaml``, with a dot in ``<env>`` too, and
     each file ``<env>.yaml`` that can be one (:func:`_is_overlay`), such as not ``cards.yaml``,
-    a whole contract, beside ``loans.yaml``, and not ``cards.prod.yaml``, the overlay of a
-    contract ``cards.yaml`` there. A name of a preview, ``pr-12``, reads no overlay."""
+    a whole contract, beside ``loans.yaml``. A file that belongs to another contract
+    (:func:`_of_others`) is none. A name of a preview, ``pr-12``, reads no overlay."""
     from fluid_build.loader import _is_env_component, available_overlay_envs
     from fluid_build.preview_env import is_reserved_env
 
     found = dict.fromkeys(available_overlay_envs(contract))
     prefix = f"{contract.stem}."
     beside = _beside_it(contract)
-    theirs: Optional[Tuple[str, ...]] = None
     for file in beside:
         if file.stem.startswith(prefix):
             found.setdefault(file.stem[len(prefix) :])
         elif _kind(file):
-            if "." in file.stem:
-                theirs = _of_others(contract, beside) if theirs is None else theirs
-                if file.stem.startswith(theirs):
-                    continue
             found.setdefault(file.stem)
-    return [name for name in found if _is_env_component(name) and not is_reserved_env(name)]
+    theirs = _of_others(contract, beside)
+    names = [name for name in found if _is_env_component(name) and not is_reserved_env(name)]
+    return [
+        name
+        for name in names
+        if not (
+            (overlay := _overlay_of(contract, name))
+            and overlay.parent == contract.parent
+            and theirs(overlay)
+        )
+    ]
 
 
 def _left_alone(contract: Path) -> List[Path]:
-    """The whole contracts beside ``contract`` under a bare name: none of them is an overlay."""
+    """The whole contracts beside ``contract`` that are no overlay of it: one under a bare name,
+    and one under ``<contract>.<env>.yaml`` with another ``id``."""
     prefix = f"{contract.stem}."
+    beside = _beside_it(contract)
+    theirs = _of_others(contract, beside)
     return [
         file
-        for file in _beside_it(contract)
-        if not file.stem.startswith(prefix) and _kind(file) is False
+        for file in beside
+        if _kind(file) is False and (not file.stem.startswith(prefix) or theirs(file))
     ]
 
 
@@ -488,7 +514,7 @@ def _env_that_reads(contract: Path, path: Path, version: str) -> Optional[str]:
     from fluid_build.loader import _is_env_component
     from fluid_build.preview_env import is_reserved_env
 
-    env = path.stem
+    env = path.stem.removeprefix(f"{contract.stem}.")
     if not _is_env_component(env) or is_reserved_env(env) or _overlay_of(contract, env) != path:
         return None
     return env if _older(path, version) else None
@@ -640,8 +666,10 @@ def _named_in(starts: List[Path]) -> Iterator[Path]:
                 pending.append(named)
 
 
-def _read_by(other: Path) -> Iterator[Path]:
-    """Each file that the contract at ``other`` reads, for its base or an environment."""
+def _read_by(other: Path, upgraded: Path) -> Iterator[Path]:
+    """Each file that the contract at ``other`` reads, for its base or an environment. An
+    overlay under the name of ``upgraded``, a longer one beside it, is that contract's: its
+    name alone does not make ``other`` read it."""
     from fluid_build.loader import compose_contract
 
     quiet = logging.getLogger(f"{__name__}.others")
@@ -650,6 +678,13 @@ def _read_by(other: Path) -> Iterator[Path]:
     for env in (None, *_environments(other)):
         overlay = _overlay_of(other, env) if env else None
         if env and overlay is None:
+            continue
+        if (
+            overlay
+            and other.parent == upgraded.parent == overlay.parent
+            and len(upgraded.stem) > len(other.stem)
+            and overlay.stem.startswith(f"{upgraded.stem}.")
+        ):
             continue
         if overlay:
             starts.append(overlay)
@@ -681,7 +716,7 @@ def _check_not_shared(
         identity = _identity(other)
         if identity in ours:
             continue
-        read = {_identity(path) for path in _read_by(other)}
+        read = {_identity(path) for path in _read_by(other, contract)}
         for found, path in targets.items():
             if found not in read:
                 continue
@@ -983,28 +1018,44 @@ def _older(path: Path, version: str) -> bool:
 
 def _is_whole_overlay(contract: Path, path: Path) -> bool:
     """Whether ``path`` is ``<contract>.<env>.yaml``, an overlay of ``contract`` by its name, and
-    a whole contract."""
+    a whole contract with its ``id``."""
     return (
         path != contract
         and path.parent == contract.parent
         and path.stem.startswith(f"{contract.stem}.")
         and _kind(path) is False
+        and not _of_others(contract, _beside_it(contract))(path)
     )
 
 
 def _check_newest(contract: Path, base: Any, version: str) -> List[Tuple[str, Path]]:
     """Refuse a contract on ``version`` already, which composes to ``base``, that does not pass
     what a contract that was upgraded passes. A whole contract of an older version under a name
-    of an overlay is no error of this one: it is returned, with its environment."""
+    of an overlay is no error of this one, nor is an overlay under its name: each such contract
+    is returned, with its environment."""
     from fluid_build.schema_manager import FluidSchemaManager
 
-    names, older = [], []
-    for name in _names_of(contract, base, version):
+    found = _names_of(contract, base, version)
+    older = []
+    for name in found:
         overlay = _overlay_of(contract, name)
         if overlay and _is_whole_overlay(contract, overlay) and _older(overlay, version):
             older.append((name, overlay))
-        else:
-            names.append(name)
+    theirs = tuple(f"{path.stem}." for _name, path in older)
+    names = [
+        name
+        for name in found
+        if not (
+            (overlay := _overlay_of(contract, name))
+            and overlay.parent == contract.parent
+            and (overlay.stem.startswith(theirs) or (name, overlay) in older)
+        )
+    ]
+    # One with another id is no environment of this contract, and --env reads it all the same.
+    prefix = f"{contract.stem}."
+    for path in _left_alone(contract):
+        if path.stem.startswith(prefix) and (env := _env_that_reads(contract, path, version)):
+            older.append((env, path))
     now = _composed_now(contract, base, names, block=True)
     manager = FluidSchemaManager()
     masked = _secrets(list(now.documents.values()), [])
@@ -1111,9 +1162,8 @@ def _check_as_its_own(
         raise UpgradeRefused(
             f"{_one(other.name)} is read by --env {env} of {_one(contract.name)}, and is a whole "
             f"contract of its own. As that contract the upgrade would not be right: {exc}\n"
-            f"Give it, and each overlay under its name, a name that does not start with "
-            f"{_one(contract.stem)}. (such as {_one(f'{contract.stem}-{env}{other.suffix}')}), or "
-            "move its overlay, then upgrade each of the two by itself"
+            "Give it an id of its own, which makes it and the overlays under its name another "
+            "contract, or move its overlay, then upgrade each of the two by itself"
         ) from exc
 
 

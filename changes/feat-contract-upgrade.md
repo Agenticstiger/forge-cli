@@ -17,8 +17,9 @@
   An environment that does not compose stops the upgrade, and so does a `$ref` file or an
   overlay that would be written and that another contract below the folder reads too. A whole
   contract beside it under a bare name (`cards.yaml` beside `loans.yaml`) is left alone and
-  upgraded by a call of its own. One named `<contract>.<env>.yaml` is upgraded with the
-  contract, and only when that is right for it by itself too.
+  upgraded by a call of its own. One named `<contract>.<env>.yaml` with the same `id` is
+  upgraded with the contract, and only when that is right for it by itself too; with another
+  `id` it is left alone, and so are the overlays under its name.
 
   A contract with a part that no extension holds yet stays on 0.7.7: the command names each
   such part and writes nothing.
