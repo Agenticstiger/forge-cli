@@ -27,6 +27,7 @@ from typing import (
 
 from fluid_build import _column_type_gate, _tool_parts
 from fluid_build._open_names import builds_that_run_nothing, findings
+from fluid_build._read_once import read_once
 from fluid_build._schema_versions import (
     at_least,
     from_08_on,
@@ -1515,7 +1516,7 @@ def _run_contract_rules(
         )
 
         # Secret references against the grammar and the operator's policy.
-        _check_secret_refs(validation_result, _once(contract))
+        _check_secret_refs(validation_result, read_once(contract))
 
         # The DAGs' alert routes (alerts.routes): kinds, Airflow connections, no secret.
         _check_alerts(validation_result, contract)
@@ -1941,7 +1942,7 @@ def _run_contract_rules(
         try:
             from fluid_build.util.env_templates import missing_fields
 
-            for name, places in missing_fields(_once(contract)).items():
+            for name, places in missing_fields(read_once(contract)).items():
                 _add_findings(
                     validation_result,
                     contract,
@@ -2140,23 +2141,10 @@ def _run_contract_rules(
         # --- Composition rules, then the authoring lint (WARNINGS) -----------
         _composition_check(validation_result, contract, args, logger)
         _reference_check(validation_result, contract, args, logger)
-        _authoring_lint_check(validation_result, _once(contract), locate)
+        _authoring_lint_check(validation_result, read_once(contract), locate)
 
     _add_specification_results(validation_result, contract)
     _written_places.as_the_author_wrote(validation_result, contract, since)
-
-
-def _once(contract: Any) -> Any:
-    """``contract`` for a rule that reads every value of it: where the engines read a part of an
-    extension of Forge, at its place of 0.7.7 alone, so that it is said once. ``contract``
-    itself when no extension was read, so that no value is passed over."""
-    from fluid_build._forge_extensions import ExtensionNotRead, at_old_places_only, refuse_read
-
-    try:
-        refuse_read(contract)
-    except ExtensionNotRead:  # it has the form for the engines
-        return at_old_places_only(contract)
-    return contract
 
 
 def _for_the_rules(contract: Any, validation_result: ValidationResult) -> Tuple[Any, Any]:

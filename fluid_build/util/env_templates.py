@@ -288,6 +288,12 @@ def render_contract(
 
     rendered_value = walk(value, "")
     if missing and unset == UNSET_ERROR:
+        from fluid_build._read_once import read_once
+
+        once = read_once(value)
+        if once is not value:  # both copies of a part were walked: name each place once
+            missing.clear()
+            walk(once, "")
         raise _missing_error(missing, stage)
     return rendered_value
 
@@ -1421,6 +1427,7 @@ def missing_fields(value: Any, environ: Optional[Mapping[str, str]] = None) -> D
     not waiting for a value. What ``fluid validate`` warns about; the same
     variables :func:`render_contract` refuses.
     """
+    from fluid_build._read_once import read_once
     from fluid_build.observability.secret_redactor import is_credential_variable_name
 
     env = os.environ if environ is None else environ
@@ -1440,7 +1447,7 @@ def missing_fields(value: Any, environ: Optional[Mapping[str, str]] = None) -> D
             for key, item in node.items():
                 walk(item, f"{where}.{key}" if where else str(key))
 
-    walk(value, "")
+    walk(read_once(value), "")
     return {name: found[name] for name in sorted(found)}
 
 

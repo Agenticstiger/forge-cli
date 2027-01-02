@@ -299,3 +299,86 @@ def test_the_map_keys_of_a_stream_s_key_are_filled_in_too() -> None:
     assert filled["schema"][0]["key"]["required"] is True
     assert filled["key"]["schema"][0]["key"]["required"] is True
     assert stream["key"]["schema"][0]["key"] == {"type": "string"}, "what came in is not changed"
+
+
+# ── a finding is said once ────────────────────────────────────────────────────
+
+
+def _named_after_variables(variable: str) -> Tuple[Dict[str, Any], str]:
+    """A contract of 0.8.0 with a setting that names ``variable``, and where its author wrote
+    it: a topic setting for a credential's name, a Spark setting for any other."""
+    if variable == "SEG":
+        contract = copy.deepcopy(SPARK_STREAM)
+        spark = contract["builds"][0]["properties"]["parameters"]["spark"]
+        spark.update(
+            executionRoleArn="arn:aws:iam::000000000001:role/orders",
+            applicationId="00fexampleapp0001",
+            sparkConf={"spark.custom.segment": "{{ env.SEG }}"},
+        )
+        place = f"builds[0].extensions.{ext.SPARK}.parameters.sparkConf.spark.custom.segment"
+    else:
+        contract = _topics()
+        topic = contract["exposes"][0]["binding"]["properties"]["topic"]
+        topic["config"] = {"segment.ms": "{{ env.%s }}" % variable}
+        place = f"exposes[0].binding.extensions.{ext.KAFKA}.topic.config.segment.ms"
+    return _moved(contract), place
+
+
+@pytest.mark.parametrize(
+    "variable, command",
+    [
+        ("DB_PASSWORD", VALIDATE),
+        ("DB_PASSWORD", PLAN),
+        ("DB_PASSWORD", IAC + " --provider kafka"),
+        ("SEG", VALIDATE),
+        ("SEG", IAC),
+        ("SEG", APPLY),
+    ],
+    ids=str,
+)
+def test_a_place_is_said_once(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: Any,
+    caplog: Any,
+    variable: str,
+    command: str,
+) -> None:
+    contract, place = _named_after_variables(variable)
+
+    _code, said = _run(work, monkeypatch, contract, command, capsys, caplog)
+
+    # A typed error is drawn in a box that breaks a long place: the box and the spaces go.
+    bare = re.sub("\x1b\\[[0-9;]*m|[\\s\u2500-\u257f]", "", said)
+    assert place in bare, said
+    for twice in (
+        f"{place},{place}",
+        f"{place}needs{variable};{place}",
+        f"{variable}at{place};{variable}at{place}",
+    ):
+        assert twice not in bare
+
+
+def test_a_secret_reference_is_one_site() -> None:
+    contract = copy.deepcopy(SPARK_STREAM)
+    contract["builds"][0]["properties"]["stream"]["registry"] = {
+        "kind": "confluent",
+        "url": "https://registry.example.com",
+        "auth": {"secretRef": "plain"},  # pragma: allowlist secret - a bad reference, no value
+    }
+    old = [site.pointer for site in secret_ref_sites(contract)]
+
+    read = ext.for_engines(_moved(contract))
+
+    assert [site.pointer for site in secret_ref_sites(read)] == old
+    written = [site.pointer for site in secret_ref_sites(_moved(contract))]
+    assert len(written) == 1 and STREAMS in written[0]
+
+
+def test_a_walk_of_the_written_form_passes_nothing_over(work: Path) -> None:
+    from fluid_build._read_once import read_once
+
+    written, _place = _named_after_variables("SEG")
+
+    assert read_once(written) is written
+    assert json.dumps(read_once(ext.for_engines(written))).count("{{ env.SEG }}") == 1

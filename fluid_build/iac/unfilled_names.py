@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from typing import Any, Iterator, List, Mapping, Tuple
 
+from fluid_build._read_once import read_once
 from fluid_build.util.acquisition_credentials import (
     DBT_SECRET_PLACE,
     SIGN_IN_PLACES,
@@ -149,13 +150,13 @@ def _sql_blocks(contract: Mapping[str, Any]) -> Iterator[Tuple[str, Any]]:
 def unfilled_names(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """``(field, variable)`` for each name or place of ``contract`` that still holds a
     placeholder of a credential-shaped variable."""
-    return _held_back(_blocks(contract))
+    return _held_back(_blocks(read_once(contract)))
 
 
 def credential_variables_in_sql(contract: Mapping[str, Any]) -> List[Tuple[str, str]]:
     """``(field, variable)`` for each SQL text of ``contract`` that names a credential-shaped
     variable, the parameters beside it included."""
-    return _held_back(_sql_blocks(contract))
+    return _held_back(_sql_blocks(read_once(contract)))
 
 
 def _held_back(blocks: Iterator[Tuple[str, Any]]) -> List[Tuple[str, str]]:
