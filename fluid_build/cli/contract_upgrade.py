@@ -142,8 +142,9 @@ class Upgrade:
     #: The places that the contract's own ``environments`` block changes, by the environment:
     #: nothing did before.
     in_force: Dict[str, List[str]]
-    #: The whole contracts beside it under a bare name, which are not touched.
-    left: List[Path]
+    #: The whole contracts beside it under a bare name, which are not touched. With each, the
+    #: name by which ``--env`` of the contract reads it, if it does and it is of an older version.
+    left: List[Tuple[Path, Optional[str]]]
     #: What could not be looked at.
     notes: List[str]
     #: Each credential of the contract as it is written: masked in what is printed.
@@ -444,6 +445,18 @@ def _left_alone(contract: Path) -> List[Path]:
         for file in _beside_it(contract)
         if not file.stem.startswith(prefix) and _kind(file) is False
     ]
+
+
+def _env_that_reads(contract: Path, path: Path, version: str) -> Optional[str]:
+    """The name with which ``--env`` of the contract at ``contract`` reads ``path``, a whole
+    contract of a version before ``version``; ``None`` when none does."""
+    from fluid_build.loader import _is_env_component
+    from fluid_build.preview_env import is_reserved_env
+
+    env = path.stem
+    if not _is_env_component(env) or is_reserved_env(env) or _overlay_of(contract, env) != path:
+        return None
+    return env if _older(path, version) else None
 
 
 def _declared(document: Any, version: str) -> List[str]:
@@ -1093,7 +1106,11 @@ def plan_upgrade(
         if env
     }
     # One that an environment of the block names is read as its overlay all the same.
-    left = [file for file in _left_alone(contract) if file not in now.overlays.values()]
+    left = [
+        (file, _env_that_reads(target, file, version))
+        for file in _left_alone(contract)
+        if file not in now.overlays.values()
+    ]
     secrets_of = _secrets(
         [*old.values(), *(d for path in changes for d in (files[path].document, new[path]))],
         [data.decode("utf-8") for c in changes.values() for data in (c.old, c.new) if data],
@@ -1240,12 +1257,22 @@ def _shown_file(upgrade: Upgrade, path: Path) -> str:
 
 
 def _say_left(upgrade: Upgrade) -> None:
-    if upgrade.left:
-        names = ", ".join(_one(_shown_file(upgrade, path)) for path in upgrade.left)
-        _say(
-            f"Left alone, as each is a whole contract of its own: {names}. Upgrade each by a "
-            "call of its own."
+    if not upgrade.left:
+        return
+    said = "Left alone, as each is a whole contract of its own, upgraded by a call of its own:"
+    for path, env in upgrade.left:
+        said += f"\n   {_one(_shown_file(upgrade, path))}"
+        if env:
+            said += (
+                f": --env {_one(env)} of {_one(upgrade.target.name)} reads it, and does not work "
+                "until it is upgraded too"
+            )
+    if any(env for _path, env in upgrade.left):
+        said += (
+            "\nIf you meant such a file as that environment, upgrade it next. If you did not, "
+            "leave it: that name is then no environment of this contract."
         )
+    _say(said)
 
 
 def _diff(upgrade: Upgrade) -> str:

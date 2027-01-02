@@ -1367,6 +1367,34 @@ class TestANameThatYamlReadsAsTrueOrFalse:
         assert compose_contract(path, "no").document["tags"] == ["north"]
 
 
+class TestAFileThatWasLeftAndThatEnvReads:
+    def test_it_is_said_and_its_upgrade_repairs_the_environment(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, "prod.yaml", CONTRACT.replace("out/loans.csv", "out/prod/loans.csv"))
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        assert "prod.yaml: --env prod of c.fluid.yaml reads it" in err
+        assert "does not work until it is upgraded too" in err and "If you did not" in err
+        # What it says to do works.
+        assert _run("prod.yaml", "--write") == 0
+        assert main(["validate", "c.fluid.yaml", "--env", "prod"]) == 0
+
+    def test_one_on_the_newest_version_is_only_named(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "c.fluid.yaml", CONTRACT)
+        _put(folder, "cards.yaml", EXPECTED.replace("library.loans", "library.cards"))
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        assert "cards.yaml" in err and "does not work" not in err
+
+
 # ── some hundred made-up texts ────────────────────────────────────────────────
 
 import random  # noqa: E402 - used by the generator below only
