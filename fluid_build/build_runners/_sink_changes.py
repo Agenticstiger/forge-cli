@@ -177,7 +177,6 @@ def change_errors(contract: Mapping[str, Any]) -> List[str]:
 def build_change_errors(contract: Mapping[str, Any], build: Mapping[str, Any]) -> List[str]:
     """``build``'s ``sink.changes`` errors: an ``apply`` nothing would read, a primary key
     with no declared choice, or an override that contradicts the choice."""
-    bid = build.get("id", "?")
     errors = _change_errors_of(contract, build)
     if not at_least(contract.get("fluidVersion"), EXTENSIONS_SINCE):
         return errors
