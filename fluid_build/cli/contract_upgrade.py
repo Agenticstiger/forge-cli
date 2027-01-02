@@ -563,10 +563,22 @@ def _identity(path: Path) -> Optional[Tuple[int, int]]:
     return found.st_dev, found.st_ino
 
 
+def _is_whole(path: Path) -> bool:
+    """Whether the file at ``path`` is a whole contract. Its text is asked first: to parse each
+    file below a folder takes long."""
+    from fluid_build.util.safe_yaml import MAX_YAML_BYTES, read_bounded_file
+
+    try:
+        data = read_bounded_file(path, MAX_YAML_BYTES)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return b"fluidVersion" in (data or b"") and _kind(path) is False
+
+
 def _contracts_below(folder: Path) -> Tuple[List[Path], bool]:
-    """Each file below ``folder`` that is a contract by its name, and each whole contract in
-    ``folder`` itself. No link is followed. ``True`` when there are more files than are looked
-    at."""
+    """Each file below ``folder`` that is a contract by its name, and each whole contract by
+    whatever name. No link is followed. ``True`` when there are more YAML and JSON files than
+    are looked at."""
     found: List[Path] = []
     looked = 0
     for top, folders, files in os.walk(folder):
@@ -574,17 +586,15 @@ def _contracts_below(folder: Path) -> Tuple[List[Path], bool]:
             name for name in folders if not name.startswith(".") and name not in _PASSED_OVER
         )
         for name in sorted(files):
+            path = Path(top) / name
+            if path.suffix.lower() not in (".yaml", ".yml", ".json"):
+                continue
             if looked == _MOST_FILES:
                 return found, True
             looked += 1
-            path = Path(top) / name
             if path.is_symlink():
                 continue
-            if name.lower().endswith(_CONTRACT_NAMES) or (
-                path.parent == folder
-                and path.suffix.lower() in (".yaml", ".yml", ".json")
-                and _kind(path) is False
-            ):
+            if name.lower().endswith(_CONTRACT_NAMES) or _is_whole(path):
                 found.append(path)
     return found, False
 
@@ -693,7 +703,8 @@ def _check_not_shared(
     if not more:
         return []
     return [
-        f"Only the first {_MOST_FILES} files below the folder were looked at for other "
+        f"Only the first {_MOST_FILES} YAML and JSON files below the folder were looked at for "
+        "other "
         "contracts that read a file written here; there are more."
     ]
 
@@ -1151,6 +1162,13 @@ def plan_upgrade(
     beside = [path for path in changes if path != contract]
     if beside:  # with --out there is none: it writes one file
         notes = _check_not_shared(contract, beside, now.overlays)
+        behind = [path for path in beside if path not in now.overlays.values()]
+        if behind:  # a ``$ref`` file, which a contract anywhere can name
+            read = ", ".join(_one(os.path.relpath(path, contract.parent)) for path in behind)
+            notes.append(
+                f"A contract in another folder that reads {read} has to be upgraded too; that "
+                "is not looked for."
+            )
     ordered = sorted(changes.values(), key=lambda change: change.source != contract)
     in_force = {
         env: [pointer(p) for p in differences(old[env], document) if p[0] not in _OF_A_VERSION]

@@ -1024,7 +1024,7 @@ class TestAFileThatAnotherContractReads:
         _put(folder, ".kept/cards.fluid.yaml", reads)
         _put(folder, "node_modules/cards.fluid.yaml", reads)
         _put(folder, "venv/cards.fluid.yaml", reads)
-        _put(folder, "sub/notes.yaml", reads)
+        _put(folder, "sub/notes.yaml", "schema: {$ref: ../columns.yaml}\n")
 
         assert _run("loans.fluid.yaml", "--write") == 0
 
@@ -1046,11 +1046,11 @@ class TestAFileThatAnotherContractReads:
         monkeypatch.setattr(contract_upgrade, "_MOST_FILES", 2)
         _put(folder, "loans.fluid.yaml", _with_ref("schema", "./columns.yaml"))
         _put(folder, "columns.yaml", SCHEMA_REF)
-        _put(folder, "sub/notes.txt", "a third file\n")
+        _put(folder, "sub/notes.yaml", "a: third file\n")
 
         assert _run("loans.fluid.yaml", "--write") == 0
 
-        assert "Only the first 2 files" in capsys.readouterr().err
+        assert "Only the first 2 YAML and JSON files" in capsys.readouterr().err
 
 
 class TestAContractOnTheNewestVersionAlready:
@@ -1446,6 +1446,50 @@ class TestTheWayOutForASharedFile:
 
         assert cards.read_text(encoding="utf-8") == CARDS
         assert theirs.read_text(encoding="utf-8") == STRICTER
+
+
+class TestWhereOtherContractsAreLookedFor:
+    def test_only_yaml_and_json_files_are_counted(
+        self, folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from fluid_build.cli import contract_upgrade
+
+        monkeypatch.setattr(contract_upgrade, "_MOST_FILES", 3)
+        _put(folder, "loans.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+        for number in range(5):
+            _put(folder, f"data/{number}.csv", "1\n")
+        _put(folder, "z/cards.fluid.yaml", _with_ref("schema", "../columns.yaml"))
+
+        assert _run("loans.fluid.yaml", "--write") == 1
+
+        assert "columns.yaml is read by z/cards.fluid.yaml" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("name", ["cards/contract.yaml", "cards/product.json"])
+    def test_a_whole_contract_counts_under_any_name(
+        self, folder: Path, capsys: pytest.CaptureFixture[str], name: str
+    ) -> None:
+        text = _with_ref("schema", "../columns.yaml").replace("library.loans", "library.cards")
+        _put(folder, "loans.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+        _put(folder, name, json.dumps(yaml.safe_load(text)) if name.endswith("json") else text)
+        before = _tree(folder)
+
+        assert _run("loans.fluid.yaml", "--write") == 1
+
+        assert f"columns.yaml is read by {name}" in capsys.readouterr().err
+        assert _tree(folder) == before
+
+    def test_it_says_that_other_folders_are_not_looked_at(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "c.fluid.yaml", _with_ref("schema", "./columns.yaml"))
+        _put(folder, "columns.yaml", SCHEMA_REF)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        err = capsys.readouterr().err
+        assert "A contract in another folder that reads columns.yaml has to be upgraded" in err
 
 
 # ── some hundred made-up texts ────────────────────────────────────────────────
