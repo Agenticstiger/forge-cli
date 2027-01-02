@@ -47,14 +47,15 @@ def without_extensions(contract: Any) -> Tuple[Any, List[Tuple[str, str]]]:
 
 def _told(contract: Any) -> Any:
     """``contract``, in either form, with what others may learn of Forge's extensions at the old
-    places. One that cannot be read says nothing of them: no command acts on it."""
-    from fluid_build._forge_extensions import ExtensionNotRead, as_told, as_written, for_findings
+    places.
 
-    try:
-        read = for_findings(contract)
-    except ExtensionNotRead:
-        return as_written(contract)
-    return as_told(read)
+    Raises:
+        ExtensionNotRead: an extension cannot be read, so the text would say less about what is
+            protected than the contract does.
+    """
+    from fluid_build._forge_extensions import as_told, for_engines
+
+    return as_told(for_engines(contract))
 
 
 @lru_cache(maxsize=64)
@@ -90,9 +91,11 @@ def expose_without_extensions(contract: Any, expose: Any) -> Any:
 
 
 def _told_expose(contract: Any, expose: Any) -> Any:
-    """:func:`_told` of ``expose``, one output of ``contract``."""
+    """:func:`_told` of ``expose``, one output of ``contract``, which lists what is required."""
+    from fluid_build._forge_extensions import as_told, for_findings
+
     alone = {"fluidVersion": contract.get("fluidVersion"), "exposes": [expose]}
-    return _told(alone)["exposes"][0]
+    return as_told(for_findings(alone))["exposes"][0]
 
 
 def leave_out_of_actions(actions: Any, contract: Any, where: str) -> Any:

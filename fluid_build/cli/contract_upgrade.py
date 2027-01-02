@@ -1050,7 +1050,7 @@ def _check_engines(old: Any, new: Any) -> Optional[Steps]:
     ``old``; ``None`` when there is none."""
     read = _stripped(ext.for_engines(new))
     wanted = _stripped(old)
-    for name in ("fluidVersion", "requiredExtensions"):
+    for name in ("fluidVersion", "requiredExtensions", ext.READ_MARK):
         read.pop(name, None)
         wanted.pop(name, None)
     return first_difference(read, wanted)

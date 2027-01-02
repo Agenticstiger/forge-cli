@@ -24,6 +24,7 @@ from typing import Optional
 import click
 
 from fluid_build._console import _redact_error_str
+from fluid_build._contract_loader import contract_for_engines
 from fluid_build._extension_content import leave_out_extensions
 from fluid_build.cli.console import cprint, cprint_literal
 from fluid_build.loader import load_contract
@@ -75,7 +76,9 @@ def export_command(contract: str, output: Optional[str], format: str, include_cu
     try:
         # Load FLUID contract
         click.echo(f"Loading FLUID contract: {contract}")
-        fluid_contract = leave_out_extensions(load_contract(contract), "The ODPS export")
+        fluid_contract = leave_out_extensions(
+            contract_for_engines(load_contract(contract), names=False), "The ODPS export"
+        )
 
         # Configure provider
         provider = OdpsStandardProvider()

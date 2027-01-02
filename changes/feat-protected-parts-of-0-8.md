@@ -41,6 +41,11 @@
   refused, and `fluid validate` says which name to add. An entry of `environments` changes none
   of them; an overlay file does, as in 0.7.7.
 
+- **An extension of Forge that `requiredExtensions` lists and that no object of the contract has
+  is refused**, by every command that acts on the contract and by the library. The refusal names
+  the extensions of the contract that Forge does not read: one of them is probably the one that
+  was meant.
+
 - **An extension whose name is nearly `privacy` or `profiles` of Forge is refused**, by every
   command that reads a contract, with the right name.
 

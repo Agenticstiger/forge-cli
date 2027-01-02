@@ -487,10 +487,11 @@ def _extension_refusal(exc: Any) -> _UnknownContract:
     """The refusal of a contract whose extension of Forge cannot be read, from
     ``_forge_extensions.ExtensionNotRead``."""
     from fluid_build._forge_extensions import shown_pointer
-    from fluid_build.util.masked_values import mask_pointer
+    from fluid_build.util.masked_values import mask_pointer, mask_printed
 
     place = mask_pointer(shown_pointer(exc.path))
-    said = f"{place}: {exc.why}" if place else exc.why
+    why = mask_printed(exc.why)  # it may name an extension of somebody else
+    said = f"{place}: {why}" if place else why
     return _UnknownContract(
         1,
         "contract_extension_not_read",

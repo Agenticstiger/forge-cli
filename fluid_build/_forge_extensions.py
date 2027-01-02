@@ -139,11 +139,11 @@ def pointer(path: Steps) -> str:
 
 def shown_pointer(path: Steps) -> str:
     """:func:`pointer` for a line that a person reads: a name of more than 80 characters is cut."""
-    cut = [
-        f"{step[:60]}... ({len(step)} characters)" if len(step) > 80 else step
-        for step in map(str, path)
-    ]
-    return pointer(tuple(cut))
+    return pointer(tuple(_cut(str(step)) for step in path))
+
+
+def _cut(name: str) -> str:
+    return f"{name[:60]}... ({len(name)} characters)" if len(name) > 80 else name
 
 
 def no_place(path: Steps) -> str:
@@ -737,6 +737,70 @@ def unlisted(contract: Any) -> List[Tuple[str, Steps]]:
     return [(name, path) for name, path in required_by(contract) if name not in listed]
 
 
+#: How many names of extensions that nothing here reads a refusal shows.
+_MOST_NAMES = 5
+
+
+def unused(contract: Any) -> List[Tuple[str, Steps, str]]:
+    """``(the name, its path, what to say)`` of each extension of Forge that
+    ``requiredExtensions`` of ``contract``, a 0.8.0 one in either form, lists and that no object
+    has. Somebody wanted what it does, and nothing does it. An environment counts as an object,
+    but not for an extension that protects, which has no place in one."""
+    if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
+        return []
+    required = contract.get("requiredExtensions")
+    several = isinstance(required, list)
+    listed = required if several else [required]
+    wanted = [
+        (each, ("requiredExtensions", *([index] if several else [])))
+        for index, each in enumerate(listed)
+        if isinstance(each, str) and each in names()
+    ]
+    if not wanted:
+        return []
+    chosen = {key: value for key, value in contract.items() if key != "environments"}
+    here, anywhere = used(chosen), used(contract)
+    missing = [
+        (name, path)
+        for name, path in wanted
+        if name not in here and (name in protecting() or name not in anywhere)
+    ]
+    if not missing:
+        return []
+    others = sorted({str(path[-1]) for path, _held in _extensions(contract)} - names())
+    hint = ""
+    if others:
+        shown = ", ".join(_cut(each) for each in others[:_MOST_NAMES])
+        more = f" and {len(others) - _MOST_NAMES} more" if len(others) > _MOST_NAMES else ""
+        hint = (
+            f" The contract has extensions that Forge does not read: {shown}{more}. One of them "
+            "is probably the one that was meant."
+        )
+    return [
+        (
+            name,
+            path,
+            f"the contract requires {name}, and no object of it has this extension, so nothing "
+            f"of what it asks for would be done. Write the extension where it belongs, or take "
+            f"the name out of requiredExtensions.{hint}",
+        )
+        for name, path in missing
+    ]
+
+
+def without_unused(contract: Any) -> Any:
+    """``contract``, a part of one that was judged as a whole, whose ``requiredExtensions`` lists
+    what the part still has: without the build or the output that is left out, a name may stand
+    there for nothing. ``contract`` itself when there is none."""
+    names_left_out = {name for name, _path, _said in unused(contract)}
+    if not names_left_out:
+        return contract
+    required = contract["requiredExtensions"]
+    kept = [name for name in required if name not in names_left_out]
+    rest = {key: value for key, value in contract.items() if key != "requiredExtensions"}
+    return {**rest, "requiredExtensions": kept} if kept and isinstance(required, list) else rest
+
+
 def why_required(name: str) -> str:
     """What to say at the place for which ``requiredExtensions`` has to list ``name``."""
     if name in protecting():
@@ -800,7 +864,7 @@ def _ours(contract: Any) -> Iterator[Tuple[Steps, Any]]:
 
 
 def _marked(content: Any) -> bool:
-    """Whether :func:`for_engines` has read this extension."""
+    """Whether :func:`for_engines` has read this extension, or judged this contract."""
     return _get(content, (READ_MARK, "by")) is _BY_FORGE
 
 
@@ -943,24 +1007,45 @@ def for_engines(contract: Any) -> Any:
         ExtensionNotRead: an extension of Forge stands where it does not belong, holds a member
             that is not its own or a part that the old place has too, equal or not, names
             something that the contract does not have, or has to stand in
-            ``requiredExtensions`` and does not; or an extension is nearly named as one of Forge
-            that protects (:func:`misnamed`).
+            ``requiredExtensions`` and does not; ``requiredExtensions`` lists one that no object
+            has (:func:`unused`); or an extension is nearly named as one of Forge that protects
+            (:func:`misnamed`).
     """
+    if _marked(contract):
+        # Read and judged before. An engine may hold a part of such a contract, without the
+        # build or the output that has an extension of the list.
+        return _put_back(contract)
     for path, said in misnamed(contract):
         raise ExtensionNotRead(path, said)
     read = _put_back(contract)
     for name, path in unlisted(read):
         raise ExtensionNotRead(path, why_required(name))
-    return read
+    for _name, path, said in unused(read):
+        raise ExtensionNotRead(path, said)
+    return _judged(read)
 
 
 @_bounded
 def for_findings(contract: Any) -> Any:
     """:func:`for_engines` for a check that only reports, and that says itself what
-    ``requiredExtensions`` lacks (:func:`unlisted`) and what has a wrong name
-    (:func:`misnamed`): the parts are read all the same, so that
+    ``requiredExtensions`` lacks (:func:`unlisted`) or lists for nothing (:func:`unused`), and
+    what has a wrong name (:func:`misnamed`): the parts are read all the same, so that
     the check does not report them as missing too. Never for a command that acts."""
-    return _put_back(contract)
+    return _judged(_put_back(contract))
+
+
+def _judged(read: Any) -> Any:
+    """``read``, in the form for the engines, with a mark of its own when ``requiredExtensions``
+    lists an extension of Forge: the list was judged, for the whole contract."""
+    if not isinstance(read, Mapping) or READ_MARK in read:
+        return read
+    if not at_least(read.get("fluidVersion"), SINCE):
+        return read
+    required = read.get("requiredExtensions")
+    listed = required if isinstance(required, list) else []
+    if any(isinstance(each, str) and each in names() for each in listed):
+        return {**read, READ_MARK: {"by": _BY_FORGE}}
+    return read
 
 
 def _put_back(contract: Any) -> Any:
@@ -1103,6 +1188,9 @@ def _written(value: Any, done: Dict[int, Any], told: bool = False) -> Any:
         return done[id(value)]
     out: Any = {key: _written(item, done, told) for key, item in value.items()}
     changed = any(out[key] is not value[key] for key in value)
+    if _marked(value):  # the mark of the contract itself, or an extension that stands alone
+        out.pop(READ_MARK)
+        changed = True
     extensions = value.get("extensions")
     held = extensions if isinstance(extensions, Mapping) else {}
     reads = [(name, read) for name in held if (read := _read_by(held, name)) is not None]
@@ -1178,7 +1266,7 @@ def at_old_places_only(contract: Any) -> Any:
         rest = {name: held for name, held in extensions.items() if name not in names()}
         return {**node, "extensions": rest} if rest else _without(node, ("extensions",))
 
-    return _each(contract, drop)
+    return _each(_without(contract, (READ_MARK,)) if _marked(contract) else contract, drop)
 
 
 def places(contract: Any) -> List[Steps]:

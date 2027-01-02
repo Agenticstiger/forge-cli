@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shutil
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
@@ -75,25 +76,36 @@ def test_each_part_has_its_mark_in_the_written_contract() -> None:
 @pytest.mark.parametrize(
     "command",
     [
-        "generate standard contract.fluid.yaml --format odps --out out",
-        "generate standard contract.fluid.yaml --format odps-bitol --out out",
+        "generate standard contract.fluid.yaml --format odps --out out/p.yaml",
+        "generate standard contract.fluid.yaml --format odps-bitol --out out/p.yaml",
         "generate standard contract.fluid.yaml --format odcs --out out",
-        "generate standard contract.fluid.yaml --format odps-v4.1 --out out",
-        "generate standard contract.fluid.yaml --format opds --out out",
-        "odcs export contract.fluid.yaml --out out",
-        "odps-bitol export contract.fluid.yaml --out out",
+        "generate standard contract.fluid.yaml --format odps-v4.1 --out out/p.json",
+        "generate standard contract.fluid.yaml --format opds --out out/p.json",
+        "odcs export contract.fluid.yaml --out out/p.yaml",
+        "odps-bitol export contract.fluid.yaml --out out/p.yaml",
         "docs --src . --out out",
         "datamesh-manager publish contract.fluid.yaml --dry-run --with-contract",
         "viz-graph contract.fluid.yaml --out out/graph.dot",
     ],
 )
-def test_no_export_holds_a_setting(work: Path, capsys: Any, command: str) -> None:
+def test_no_export_holds_a_setting(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, command: str
+) -> None:
+    (work / "old").mkdir()
+    write(work / "old", old_product())
+    with monkeypatch.context() as patched:
+        patched.chdir(work / "old")
+        before = main(command.split())
+    made = {path.name for path in (work / "old" / "out").rglob("*")}
+    shutil.rmtree(work / "old")
+    capsys.readouterr()
     write(work, new_product())
 
-    main(command.split())
+    assert main(command.split()) == before
 
     out = capsys.readouterr()
     assert marks_in(out.out + out.err + written(work)) == []
+    assert {path.name for path in (work / "out").rglob("*")} == made
 
 
 def _facts(product: Dict[str, Any]) -> List[Any]:

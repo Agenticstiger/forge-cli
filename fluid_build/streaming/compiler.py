@@ -1258,7 +1258,9 @@ def without_managed(contract: Mapping[str, Any]) -> dict[str, Any]:
         for e in contract.get("exposes") or []
         if not (isinstance(e, Mapping) and e.get("exposeId") in outputs)
     ]
-    return view
+    from .._forge_extensions import without_unused
+
+    return dict(without_unused(view))  # the list asked for what the managed builds had
 
 
 def _check_other_builds(

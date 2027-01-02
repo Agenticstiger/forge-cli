@@ -105,6 +105,16 @@ def _exposes(contract: Mapping[str, Any]) -> Dict[str, Mapping[str, Any]]:
     }
 
 
+def _as_told(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``contract``, of a document that tells of it, for a look at its rules. Its list of
+    required extensions stays in the document, and their content was left out of it, so the list
+    is not judged once more here."""
+    from fluid_build._forge_extensions import without_unused
+
+    told: Mapping[str, Any] = without_unused(contract)
+    return told
+
+
 #: The rules of the last contracts compiled, by their canonical JSON: ``render_all_ports``
 #: renders one document per expose from one contract, and each would compile all of it.
 _COMPILED: "OrderedDict[str, List[Any]]" = OrderedDict()
@@ -112,6 +122,7 @@ _COMPILED_SIZE = 4
 
 
 def _compiled(contract: Mapping[str, Any], compile_rules: Any) -> List[Any]:
+    contract = _as_told(contract)
     try:
         key = json.dumps(contract, sort_keys=True, default=str)
     except (TypeError, ValueError):  # a shape JSON cannot hold: compile it every time
@@ -349,7 +360,7 @@ def strip_imported(fluid: Mapping[str, Any]) -> None:
     restored declarations generate exactly."""
     from fluid_build.data_rules._compile import compile_rules
 
-    rules = compile_rules(fluid)
+    rules = compile_rules(_as_told(fluid))
     exposes = _exposes(fluid)
     patterns = {(r.expose, r.column): r.pattern for r in rules if r.pattern is not None}
     for expose in fluid.get("exposes") or []:

@@ -257,6 +257,7 @@ def _without_ours(node: Any) -> Any:
         return node
     out = {key: _without_ours(value) for key, value in node.items()}
     out.pop("requiredExtensions", None)
+    out.pop(ext.READ_MARK, None)  # that the contract was judged
     held = out.get("extensions")
     if isinstance(held, dict) and ext.names() & set(held):
         out["extensions"] = {k: v for k, v in held.items() if k not in ext.names()}
@@ -269,7 +270,7 @@ def _leaves(node: Any, path: Tuple[Any, ...] = ()) -> Iterator[Tuple[Tuple[Any, 
     """Every value of a contract that is no object and no list, outside of the extensions."""
     if isinstance(node, dict):
         for key, value in node.items():
-            if key != "extensions":
+            if key not in ("extensions", ext.READ_MARK):
                 yield from _leaves(value, (*path, key))
     elif isinstance(node, list):
         for index, value in enumerate(node):

@@ -47,6 +47,7 @@ from ._forge_extensions import (
     shown_pointer,
     unlisted,
     unread,
+    unused,
     used,
     why_required,
 )
@@ -1575,7 +1576,14 @@ class FluidSchemaManager:
         """
         try:
             if served_only:
-                _engines, read = _check_forge_extensions(_written_form(contract), result, locate)
+                contract = _written_form(contract)
+                _engines, read = _check_forge_extensions(contract, result, locate)
+                # A rule of consistency too, and the one of them that is about who is served.
+                for _name, path, said in unused(contract):
+                    at = json_pointer(list(path))
+                    event = "contract_extension_not_read"
+                    result.add_error(f"{at}: {said}", event=event, pointer=at)
+                    read = False
                 return self._validate_unique_expose_ids(contract, result) and read
             contract = _written_form(contract)
             # The contract stops here: nothing below may act on what it asks for.
