@@ -739,7 +739,8 @@ def test_a_pointer_goes_through_a_key_that_has_dots(message: str, pointer: str) 
 def test_the_place_of_a_secret_goes_through_a_key_that_has_dots() -> None:
     from fluid_build._validation_issues import path_pointer
 
-    document = {"builds": [{"headers": {"x.api/key": {"secretRef": "env:A"}}}]}
+    held = {"secretRef": "env:A"}  # pragma: allowlist secret
+    document = {"builds": [{"headers": {"x.api/key": held}}]}
 
     found = path_pointer("builds[0].headers.x.api/key.secretRef", document)
 
