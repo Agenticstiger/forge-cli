@@ -37,7 +37,7 @@ from tests.protected_product import (
     write,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 ALL = {ext.PRIVACY, ext.PLACEHOLDERS, ext.PROFILES, ext.PRODUCERS}
 

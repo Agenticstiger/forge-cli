@@ -11,6 +11,7 @@ its places.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import random
 from typing import Any, Callable, Dict, Iterator, List, Tuple
@@ -323,6 +324,45 @@ def test_an_object_that_two_extensions_made_goes_away_in_either_order() -> None:
 
         assert set(read["builds"][0]["properties"]["parameters"]) == {"spark", "flink"}
         assert ext.as_written(read) == new
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["nothing else", "an empty object"])
+def test_two_extensions_at_one_object_take_nothing_of_each_other(empty: bool) -> None:
+    """Privacy with profiles at an output, and with operations at the contract, in each order."""
+    mask = {"column": "day", "strategy": "shift"}
+    output = {
+        ext.PRIVACY: {"masking": [mask], "contributorKey": ["card"]},
+        ext.PROFILES: {"kind": "data_profile", "profile": {"source": "loans"}},
+        ext.OPERATIONS: {"icebergMaintenance": {"backend": "glue"}},
+        RULES: {"invariants": []},
+    }
+    contract = {
+        ext.PRIVACY: {"privacy": {"minimumCell": 10}},
+        ext.OPERATIONS: {"alerts": {"routes": []}, "airflow": {"poolPerOutputTable": True}},
+    }
+    more = {"policy": {"privacy": {}}, "iceberg": {}, "contract": {}} if empty else {}
+    for names, above in itertools.product(
+        itertools.permutations(output), itertools.permutations(contract)
+    ):
+        expose = {"kind": "other", **more, "extensions": {name: output[name] for name in names}}
+        new = _contract(
+            expose,
+            extensions={name: contract[name] for name in above},
+            orchestration={"engine": "airflow"},
+            requiredExtensions=[ext.PRIVACY, ext.PROFILES],
+        )
+
+        read = ext.for_engines(new)
+
+        seen = read["exposes"][0]
+        assert (seen["kind"], seen["profile"]) == ("data_profile", {"source": "loans"})
+        assert seen["policy"] == {"privacy": {"contributorKey": ["card"], "masking": [mask]}}
+        assert seen["iceberg"] == {"maintenance": {"backend": "glue"}}
+        assert (read["privacy"], read["alerts"]) == ({"minimumCell": 10}, {"routes": []})
+        assert ext.as_written(read) == new
+        assert list(ext.as_written(read)["exposes"][0]["extensions"]) == list(names)
+        old = ext.at_old_places_only(read)
+        assert ext.at_old_places_only(ext.for_engines(ext.into_extensions(old)[0])) == old
 
 
 @pytest.mark.parametrize("seed", SEEDS)

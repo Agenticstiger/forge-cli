@@ -25,7 +25,7 @@ from fluid_build.policy.column_selection import restricted_columns
 from tests.policy import _consumers
 from tests.protected_product import PREVIEW, SECRET, into_08, new_product, old_product, write
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 ROOT = Path(__file__).parents[1]
 AUDIENCES = (None, "internal", "external")
@@ -426,6 +426,30 @@ def _without_copies(node: Any) -> Any:
     if not isinstance(node, dict):
         return node
     return {key: _without_copies(value) for key, value in node.items() if key != "fluid_contract"}
+
+
+@pytest.mark.parametrize("outputs", [None, ["trips"]], ids=["no outputs", "outputs"])
+def test_what_writes_a_file_beside_a_profile_is_judged_alike(
+    work: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outputs: Optional[List[str]],
+) -> None:
+    """A build that names no output is refused beside a profile, and for that: the format of the
+    profile's states is none of a build's."""
+    old = old_product()
+    old["exposes"] = old["exposes"][:2]
+    del old["exposes"][0]["policy"]
+    build: Dict[str, Any] = {"id": "land", "pattern": "embedded-logic", "engine": "sql"}
+    build["properties"] = {"sql": "SELECT 1 AS trip_id"}
+    old["builds"] = [build if outputs is None else {**build, "outputs": outputs}]
+    for form, contract in _forms(old).items():
+        folder = _in_folder(work, monkeypatch, form, contract)
+        rc = main("plan contract.fluid.yaml --out plan.json".split())
+        said = "".join(capsys.readouterr())
+        assert (rc == 0) is (outputs is not None), (form, said[-500:])
+        assert ("data_profile_binding_refused" in said) is (outputs is None), form
+        assert (folder / "plan.json").exists() is (outputs is not None)
 
 
 def test_the_same_dbt_tests() -> None:
