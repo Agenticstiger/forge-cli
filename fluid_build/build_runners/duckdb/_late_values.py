@@ -330,9 +330,8 @@ def _sort(
         return late
     first, every = types
     seen = _look(con, select_sql, second_sql, types, asked, new, ends)
-    if seen is None:
-        ends_early(con, select_sql, list(first))
-        return Late({}, {})
+    if seen is None:  # the caller knows the read of the run, which can need fewer columns
+        raise LookFailedError
     if seen.apart:
         comes = [name for name, _, _ in asked if seen.changed[name].late]
         late.left.update(dict.fromkeys([*comes, *seen.new], APART))

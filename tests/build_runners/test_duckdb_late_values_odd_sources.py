@@ -1337,3 +1337,40 @@ def test_a_column_that_the_contract_declares_later(
     assert len(_held()[1]) == 120 and _held()[1][-1][1] is not None
     (line,) = _told(caplog)
     assert "column 'c' (only later records or files have it" in line and "declare it as" in line
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
+@pytest.mark.parametrize("first", [{"z": 1}, []])
+def test_a_late_key_at_which_the_read_of_the_run_does_not_end(
+    work: Path, caplog: pytest.LogCaptureFixture, first: Any, mode: str, version: str
+) -> None:
+    """DuckDB 1.5 ends at the key ``b`` where every column is read. The run does not read ``s``, as
+    the declared type replaces it, so it lands without ``b`` and with 2 for 2.5."""
+    rows: List[Dict[str, Any]] = [{"id": n, "s": first, "a": 1} for n in range(40)]
+    rows[-1].update(a=2.5, b="new")
+    _files(rows)
+    columns = {"id": "bigint", "s": "string", "b": "string"}
+    code = _ran(_document(version, "ndjson", columns, mode=mode), work)
+    if DUCKDB_2:
+        assert code == 0 and _held()[1][-1][2:] == (2.5, "new")
+    elif version == PREVIEW:
+        assert code == 1 and not OUT.exists()
+        assert "what comes late in the files could not be looked at" in _said(work)
+    else:
+        assert code == 0 and len(_held()[1]) == 40
+        assert "duckdb.json.later_values_not_checked" in caplog.text
+
+
+@pytest.mark.parametrize("value", ["+4133", "word"])
+def test_a_late_declared_column_beside_one_that_only_its_declared_type_reads(
+    work: Path, caplog: pytest.LogCaptureFixture, value: str
+) -> None:
+    """Without its declared type DuckDB takes ``t``, which is empty in the first file, for a number
+    and ends at the text in the second one. The run reads it as declared and does not end."""
+    put("in/a.csv", "id,t\n1,\n2,\n3,\n4,\n")
+    put("in/b.csv", f"id,c,t\n5,7.5,{value}\n")
+    columns = {"id": "bigint", "c": "string", "t": "string"}
+    assert _ran(_document(BEFORE, "csv", columns), work) == 0
+    assert _held()[0].keys() == {"id", "t"} or _held()[1][-1][-1] is not None
+    assert "c" in _held()[0] or "duckdb.csv.later_values_not_checked" in caplog.text

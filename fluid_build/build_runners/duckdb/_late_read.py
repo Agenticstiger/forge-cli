@@ -37,7 +37,7 @@ from fluid_build.providers._duckdb_compat import (
 
 from . import _declared_types, _late_csv
 from ._declared_types import DeclaredValueError, MapType, describe
-from ._late_csv import csv_as_written, types_of, with_types
+from ._late_csv import LookFailedError, csv_as_written, ends_early, types_of, with_types
 from ._late_values import (
     JSON_ENDS,
     Around,
@@ -360,8 +360,9 @@ def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     except DeclaredValueError:
         raise
     except Exception as exc:  # noqa: BLE001 - its text can hold a value
-        _not_looked_at(stream, exc)
-        return read_sql
+        if not isinstance(exc, LookFailedError) or _reads_to_its_end(stream, read_sql):
+            _not_looked_at(stream, exc)
+        return read_sql  # where it ends early, the load itself says why
     # A column that an earlier contract reads as declared lands as that.
     as_declared = _declared_types.read_as_declared(stream.ctx, stream.name)
     of_csv = stream.kept(_LEFT).get(stream.of_its_table(select_sql), {})
@@ -373,6 +374,17 @@ def _whole_read(stream: Stream, select_sql: str, read_sql: str) -> str:
     if left:
         _tell(stream, left)
     return sql
+
+
+def _reads_to_its_end(stream: Stream, read_sql: str) -> bool:
+    """Whether the run gets the last row of ``read_sql``, which is asked with the columns that the
+    run takes of it: DuckDB 1.5 ends at a key that the first records do not have only where every
+    column of the file is read, and not where a declared type replaces one."""
+    try:
+        ends_early(stream.con, read_sql, list(types_of(stream.describe(read_sql))))
+    except LookFailedError:
+        return True
+    return False
 
 
 def has_other_values(stream: Stream, name: str) -> bool:
