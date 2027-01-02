@@ -6,6 +6,7 @@ whole numbers the reader makes ``4`` of ``3.7``, and the run ended with success.
 
 from __future__ import annotations
 
+import re
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,11 @@ OUT = Path("out/loans.parquet")
 def _looks_at_every_record() -> bool:
     """DuckDB 1.5.0 takes the types of one JSON file from all of its records: none comes late."""
     return duckdb.__version__ == "1.5.0"
+
+
+def _without_times(said: str) -> str:
+    """``said`` without the times and the duration of a run, which can have the digits of a value."""
+    return re.sub(r'\d\d:\d\d:\d\d|"duration_seconds": [\d.e-]+', "", said)
 
 
 @pytest.fixture
@@ -186,7 +192,7 @@ def test_a_declared_column_stops_from_08_on_and_under_strict(
         assert held() == (None, {})
         said = " ".join((capsys.readouterr().out + records(work)).split())
         assert "column 'v', declared integer" in said
-        assert "3.7" not in said
+        assert "3.7" not in _without_times(said)
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -304,7 +310,7 @@ def test_a_late_value_that_a_declared_column_cannot_hold(
     capsys.readouterr()
     code = ran(document, work)
     said = " ".join((capsys.readouterr().out + records(work) + caplog.text).split())
-    assert late.strip('"') not in said.replace("10:30:", "")
+    assert late.strip('"') not in _without_times(said)
     if version == BEFORE and policy and not DUCKDB_2:
         # A column without a value is JSON there, which holds all of them, and evolve_all takes it.
         assert held() == before if code else told(caplog, "duckdb.declared_types.not_as_declared")
