@@ -1679,7 +1679,8 @@ def refuse_policy_overlay(
         return
     from fluid_build._contract_loader import load_contract_with_overlay
 
-    base = load_contract_with_overlay(str(contract_path), None, logger)
+    # Only compared, which reads its extensions: the one that is acted on was refused or not.
+    base = load_contract_with_overlay(str(contract_path), None, logger, acts=False)
     refused = overlay.overlay_privacy_refusal(env, base, contract)
     if refused is not None:
         raise _refusal(event, refused["detail"], {**nothing, "next": refused["next"]})

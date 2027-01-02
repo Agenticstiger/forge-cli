@@ -24,9 +24,17 @@ def _read(contract: Mapping[str, Any]) -> Mapping[str, Any]:
     return read_extensions(contract)
 
 
+def _read_base(contract: Mapping[str, Any]) -> Mapping[str, Any]:
+    """:func:`_read` of the contract without its overlay, which is read to compare and never acted
+    on: what its ``requiredExtensions`` lists may stand in the overlay alone."""
+    from fluid_build._forge_extensions import without_unused
+
+    return _read(without_unused(contract))
+
+
 def block_changed(base: Mapping[str, Any], overlaid: Mapping[str, Any]) -> bool:
     """Whether the overlay changed, added or removed the ``privacy`` block."""
-    base, overlaid = _read(base), _read(overlaid)
+    base, overlaid = _read_base(base), _read(overlaid)
     return base.get("privacy", _NO_BLOCK) != overlaid.get("privacy", _NO_BLOCK)
 
 
@@ -94,7 +102,7 @@ def privacy_left_alone(base: Mapping[str, Any], overlaid: Mapping[str, Any]) -> 
     ``False`` too when the block cannot be enforced on either contract: then what the overlay
     did to the ties cannot be told.
     """
-    base, overlaid = _read(base), _read(overlaid)
+    base, overlaid = _read_base(base), _read(overlaid)
     if "privacy" not in base or block_changed(base, overlaid):
         return False
     from fluid_build.profiler import policy
@@ -112,7 +120,7 @@ def overlay_privacy_refusal(
 ) -> Optional[dict]:
     """``{"detail", "next"}`` of the first thing the ``env`` overlay may not do to a contract with
     a privacy block (change the block, take a tie away, add an expose or column), or ``None``."""
-    base, overlaid = _read(base), _read(overlaid)
+    base, overlaid = _read_base(base), _read(overlaid)
     if block_changed(base, overlaid):
         return {
             "detail": f"--env {env} changes the contract's privacy block, which only the "

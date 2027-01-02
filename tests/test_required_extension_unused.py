@@ -315,3 +315,85 @@ def test_an_upgrade_writes_no_environment_that_lists_what_it_lacks(work: Path, c
     said = " ".join("".join(capsys.readouterr()).split())
     assert code == 1 and (path.read_bytes(), overlay.read_bytes()) == before
     assert "prod" in said
+
+
+# ── the part stands in an overlay alone ───────────────────────────────────────
+
+
+def _with_the_part_in_an_overlay(work: Path, version: str) -> None:
+    """The contract lists what one environment needs, and has no such part itself."""
+    key = {"contributorKey": ["rider"]}
+    product = unprotected()
+    change: Dict[str, Any] = {"extensions": {ext.PRIVACY: key}}
+    if version == "0.7.7":
+        product = old_product()
+        del product["privacy"]
+        del product["exposes"][0]["policy"]["privacy"]
+        for consumer in product["consumers"]:
+            consumer.pop("audience", None), consumer.pop("clearance", None)
+        change = {"policy": {"privacy": key}}
+    write(work, product)
+    (work / "overlays").mkdir(exist_ok=True)
+    overlay = {"exposes": [{"exposeId": "trips", **change}]}
+    (work / "overlays" / "prod.yaml").write_text(yaml.safe_dump(overlay), encoding="utf-8")
+
+
+IN_AN_ENVIRONMENT = [
+    "validate contract.fluid.yaml --env prod",
+    "plan contract.fluid.yaml --env prod --out out/plan.json",
+    "bundle contract.fluid.yaml --env prod --out out/b.tgz --format tgz",
+    "profile contract.fluid.yaml --env prod --allow-non-dp-release --expose-id trips "
+    "--source data/trips.csv --out out/p.json",
+]
+
+
+@pytest.mark.parametrize("command", IN_AN_ENVIRONMENT)
+def test_a_part_in_an_overlay_alone_is_enough_for_that_environment(
+    work: Path, capsys: Any, command: str
+) -> None:
+    """The contract without its overlay is read to compare the two, and is not judged."""
+    (work / "out").mkdir()
+    _with_the_part_in_an_overlay(work, "0.7.7")
+    before = main(command.split())
+    first = "".join(capsys.readouterr())
+    _with_the_part_in_an_overlay(work, PREVIEW)
+
+    code = main(command.split())
+
+    said = "".join(capsys.readouterr())
+    assert (before, code) == (0, 0), first[-400:] + said[-400:]
+    assert "no object of it has" not in said
+
+
+@pytest.mark.parametrize("command", [each.replace(" --env prod", "") for each in IN_AN_ENVIRONMENT])
+def test_the_contract_without_its_overlay_is_still_refused(
+    work: Path, capsys: Any, command: str
+) -> None:
+    _with_the_part_in_an_overlay(work, PREVIEW)
+
+    assert main(command.split()) != 0
+    assert ext.PRIVACY in "".join("".join(capsys.readouterr()).split())
+
+
+def test_a_pipeline_is_written_when_an_environment_uses_the_name(work: Path, capsys: Any) -> None:
+    """Which environment it runs is chosen in the pipeline. A name that none uses is refused."""
+    _with_the_part_in_an_overlay(work, PREVIEW)
+    command = "generate ci contract.fluid.yaml --system github --out out/ci.yml".split()
+
+    assert main(command) == 0, "".join(capsys.readouterr())
+    (work / "overlays" / "prod.yaml").write_text("name: Trips\n", encoding="utf-8")
+    capsys.readouterr()
+    assert main(command) != 0
+    assert ext.PRIVACY in "".join("".join(capsys.readouterr()).split())
+
+
+def test_the_contract_alone_is_still_compared(work: Path, capsys: Any) -> None:
+    """An overlay that brings a privacy block of its own changes the one of the contract."""
+    _with_the_part_in_an_overlay(work, PREVIEW)
+    block = {"extensions": {ext.PRIVACY: {"privacy": {"formalDpRequired": False}}}}
+    (work / "overlays" / "prod.yaml").write_text(yaml.safe_dump(block), encoding="utf-8")
+
+    for command in IN_AN_ENVIRONMENT[2:]:
+        assert main(command.split()) != 0
+        said = " ".join("".join(capsys.readouterr()).split())
+        assert "privacy block" in said, said[-400:]

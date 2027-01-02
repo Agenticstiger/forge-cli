@@ -51,12 +51,13 @@
 - **An extension of Forge that `requiredExtensions` lists and that no object of the contract has
   is refused**, by every command that acts on the contract and by the library. The refusal names
   the extensions of the contract that Forge does not read: one of them is probably the one that
-  was meant.
+  was meant. Where the extension stands in an overlay alone, the contract is right with that
+  `--env`, and refused without it.
 
 - **An extension that is named like one of Forge and for what `privacy` or `profiles` holds is
   refused**, by every command that reads a contract, with the right name: a slip of the pen,
-  `forge.privacy`, or `io.github.agenticstiger.forge.masking`. One of another owner, such as
-  `org.example.privacy`, is a warning that Forge does not read it, where the same object has none
+  `forge.privacy`, or `io.github.agenticstiger.forge.masking`. One of another owner or product,
+  such as `org.example.privacy` or `io.github.agenticstiger.flux.masking`, is a warning that Forge does not read it, where the same object has none
   of Forge.
 
 - **An `extensions` that is no object is refused** by every command that acts on the contract, as
