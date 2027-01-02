@@ -105,6 +105,30 @@ _UNQUOTED_VALUE_PATHS = frozenset(
     }
 )
 
+
+def holds_alert(path: Sequence[Any]) -> bool:
+    """Whether ``path`` of a contract stands under ``alerts``: at the place of 0.7.7 or in an
+    extension, in an entry of ``environments`` too. No value there is shown, whatever fails:
+    an alert route may have an address or a key pasted into any of its fields."""
+    steps = [str(step) for step in path]
+    if steps[:1] == ["environments"]:
+        steps = steps[2:]
+    if steps[:1] == ["extensions"]:
+        steps = steps[2:]
+    return steps[:1] == ["alerts"]
+
+
+def _unexpected_alert_keys(error: Any) -> str:
+    """jsonschema's words for keys that an object under ``alerts`` does not take, without one
+    that may be an address or a secret."""
+    from fluid_build.alerts.routes import KEY_NOT_SHOWN, shown_key
+
+    keys = _unexpected_keys(error)
+    said = [shown if (shown := shown_key(key)) == KEY_NOT_SHOWN else repr(shown) for key in keys]
+    verb = "was" if len(said) == 1 else "were"
+    return f"Additional properties are not allowed ({', '.join(said)} {verb} unexpected)"
+
+
 #: Validators whose jsonschema message names only keys, never a value.
 _KEY_ONLY_VALIDATORS = frozenset({"required", "additionalProperties"})
 
@@ -193,7 +217,10 @@ def _schema_error_text(error: Any) -> str:
         # none of them. An undescribed rule keeps jsonschema's message, which the
         # compat gate pins for the stable schemas.
         return str(error.schema["description"])
-    if not any(part in _UNQUOTED_VALUE_PATHS for part in error.absolute_path):
+    alerts = holds_alert(path)
+    if alerts and error.validator == "additionalProperties":
+        return _unexpected_alert_keys(error)
+    if not alerts and not any(part in _UNQUOTED_VALUE_PATHS for part in error.absolute_path):
         return str(error.message)
     if error.validator in _KEY_ONLY_VALIDATORS:
         return str(error.message)
@@ -371,6 +398,15 @@ def _quoted_key(key: Any) -> str:
     return ascii(cut)
 
 
+def _named_key(error: Any, key: Any) -> str:
+    """:func:`_quoted_key` of ``key``, which the object of ``error`` does not take."""
+    if holds_alert(list(error.absolute_path)):
+        from fluid_build.alerts.routes import shown_key
+
+        return _quoted_key(shown_key(key))
+    return _quoted_key(key)
+
+
 def _describe_one(error: Any, where: str, seen_required: set) -> List[str]:
     """The lines for one error; every word is a schema constant or a key name.
 
@@ -401,7 +437,7 @@ def _describe_one(error: Any, where: str, seen_required: set) -> List[str]:
             close = difflib.get_close_matches(str(key), known, n=1)
             hint = f"; did you mean {_quoted_key(close[0])}?" if close else ""
             listing = f" (known: {', '.join(known)}{hint})" if known else ""
-            lines.append(f"{here}: unknown key {_quoted_key(key)}{listing}")
+            lines.append(f"{here}: unknown key {_named_key(error, key)}{listing}")
         return lines
     if kind == "enum":
         return [f"{here}: must be one of [{', '.join(ascii(v) for v in rule)}]"]
@@ -525,6 +561,11 @@ def schema_error_pointer(error: Any) -> str:
         value = error.validator_value
         if isinstance(value, dict) and list(value) == ["required"]:
             key = next((k for k in value["required"] if k in error.instance), None)
+    if key is not None and holds_alert(path):
+        from fluid_build.alerts.routes import shown_key
+
+        if shown_key(key) != str(key):  # the object, not a key that may be a secret
+            key = None
     return json_pointer([*path, key] if key is not None else path)
 
 

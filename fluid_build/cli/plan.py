@@ -1688,6 +1688,8 @@ def _alert_route_errors(contract: Dict[str, Any], result: Any) -> List[str]:
         pointer = message_pointer(message, contract)
         if not pointer:
             continue
+        # The schema judged the written contract: a route in an extension stands there.
+        pointer = _written_places.pointer(pointer, contract)
         for schema_message in list(result.errors):
             _event, at, _fix = result.issue_meta.get(schema_message, ("", "", ""))
             if at == pointer or at.startswith(pointer + "/"):
@@ -1697,12 +1699,14 @@ def _alert_route_errors(contract: Dict[str, Any], result: Any) -> List[str]:
 
 
 def _without_alert_values(result: Any) -> List[str]:
-    """``result``'s errors with each one under ``/alerts`` reduced to where it is: the schema's
-    message quotes the value that did not match, and an alert option can hold a secret."""
+    """``result``'s errors with each one under ``alerts``, at either of its places, reduced to
+    where it is: an alert option can hold a secret."""
+    from fluid_build.schema_manager import holds_alert
+
     out: List[str] = []
     for message in result.errors:
         _event, at, _fix = result.issue_meta.get(message, ("", "", ""))
-        if at == "/alerts" or at.startswith("/alerts/"):
+        if holds_alert(at.split("/")[1:]):
             out.append(
                 f"{at} does not match the contract schema (value not shown); "
                 "run `fluid validate` for the check that names it"
