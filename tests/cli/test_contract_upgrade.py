@@ -6,9 +6,7 @@ part that an extension of Forge holds moved there, and nothing else of the text 
 
 from __future__ import annotations
 
-import builtins
 import json
-import logging
 import os
 from pathlib import Path
 from typing import Any, Dict
@@ -19,7 +17,7 @@ import yaml
 from fluid_build import _forge_extensions as ext
 from fluid_build._schema_versions import BUNDLED_VERSIONS
 from fluid_build.cli import main
-from fluid_build.cli.contract_upgrade import UpgradeRefused, plan_upgrade
+from fluid_build.cli.contract_upgrade import plan_upgrade
 from fluid_build.loader import compose_contract
 
 pytestmark = [pytest.mark.unit, pytest.mark.own_version]
