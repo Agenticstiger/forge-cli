@@ -31,6 +31,13 @@
             - {column: started_on, strategy: shift, params: {maxDays: 90}}
   ```
 
+- **The schema refuses a member of `params` that `scale`, `shift` or `permute` does not have**,
+  such as `salt` or `maxFactor`. The schema of 0.7.7 takes it, and there only `fluid validate` and
+  a landing refuse it.
+
+- **A finding of `fluid validate --format json` about a mask of the extension points to that
+  mask**: `/exposes/0/extensions/io.github.agenticstiger.forge.privacy/masking/1`.
+
 - **The masks of the core and those of the extension are one list.** `maskingPositions` says
   where the ones of the extension stand in it; without it they stand at the end.
 

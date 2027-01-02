@@ -689,6 +689,9 @@ def test_a_contract_rule_finding_carries_its_check_code(run) -> None:
 # message_pointer and json_pointer
 # ---------------------------------------------------------------------------
 
+_NAME = "io.github.agenticstiger.forge.privacy"
+_HELD = f"/exposes/0/extensions/{_NAME}"
+
 
 @pytest.mark.parametrize(
     ("message", "pointer"),
@@ -707,6 +710,40 @@ def test_a_contract_rule_finding_carries_its_check_code(run) -> None:
 )
 def test_message_pointer_finds_the_place_a_message_names(message: str, pointer: str) -> None:
     assert message_pointer(message, BASE, default="/fallback") == pointer
+
+
+@pytest.mark.parametrize(
+    ("message", "pointer"),
+    [
+        (f"exposes[a].extensions.{_NAME}.masking[1].column: no", f"{_HELD}/masking/1/column"),
+        (f"exposes[0].extensions.{_NAME}.masking: day (shift)", f"{_HELD}/masking"),
+        (f"exposes[0].extensions.{_NAME}: not read", _HELD),
+        (f"exposes[0].extensions.{_NAME}-v2.masking: no", f"{_HELD}-v2/masking"),
+        (f"exposes[0].extensions.{_NAME}.nothing: no", _HELD),
+        (f"x.yaml:3 (exposes[0].extensions.{_NAME}.masking[0]): no", f"{_HELD}/masking/0"),
+        ("exposes[0].extensions.com.example.other: no", "/exposes/0/extensions"),
+        ("exposes[0].headers.x: no", "/exposes/0/headers/x"),
+        ("exposes[0].headers.x.y/z: no", "/exposes/0/headers/x"),
+        ("exposes[0].headers.x.1st: no", "/exposes/0/headers/x.1st"),
+    ],
+)
+def test_a_pointer_goes_through_a_key_that_has_dots(message: str, pointer: str) -> None:
+    held = {"masking": [{"column": "day"}, {"column": "fee"}]}
+    extensions = {_NAME: held, f"{_NAME}-v2": held}
+    headers = {"x": 1, "x.1st": 2}
+    document = {"exposes": [{"exposeId": "a", "extensions": extensions, "headers": headers}]}
+
+    assert message_pointer(message, document, default="/fallback") == pointer
+
+
+def test_the_place_of_a_secret_goes_through_a_key_that_has_dots() -> None:
+    from fluid_build._validation_issues import path_pointer
+
+    document = {"builds": [{"headers": {"x.api/key": {"secretRef": "env:A"}}}]}
+
+    found = path_pointer("builds[0].headers.x.api/key.secretRef", document)
+
+    assert found == "/builds/0/headers/x.api~1key/secretRef"
 
 
 def test_json_pointer_escapes_tilde_and_slash() -> None:

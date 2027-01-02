@@ -568,6 +568,39 @@ def test_validate_names_the_list_in_which_the_mask_stands(work: Path) -> None:
     assert said.startswith(f"exposes[trips].extensions.{ext.PRIVACY}.masking: scale, shift ")
     (unnamed,) = [i["message"] for i in issues if "names no params.family" in i["message"]]
     assert unnamed.startswith(f"exposes[trips].extensions.{ext.PRIVACY}.masking: day (shift) ")
+    held = f"/exposes/0/extensions/{ext.PRIVACY}/masking"
+    at = {issue["message"]: issue["pointer"] for issue in issues}
+    assert at[said] == held
+    assert at[unnamed] == f"{held}/1", "the mask that the message names by its column"
+
+
+@pytest.mark.parametrize(
+    "params, old",
+    [({"maxDays": 1}, False), ({"maxDays": 1}, True)],
+    ids=["extension", "0.7.7"],
+)
+def test_validate_points_to_the_mask_that_is_refused(
+    work: Path, params: Dict[str, Any], old: bool
+) -> None:
+    product = old_product() if old else new_product()
+    trips = product["exposes"][0]
+    masks = (
+        trips["policy"]["privacy"]["masking"]
+        if old
+        else trips["extensions"][ext.PRIVACY]["masking"]
+    )
+    number = next(i for i, mask in enumerate(masks) if mask["column"] == "day")
+    masks[number]["params"].update(params)
+    write(work, product)
+
+    assert main("validate contract.fluid.yaml --report report.json".split()) != 0
+
+    issues = json.loads(Path("report.json").read_text(encoding="utf-8"))["issues"]
+    (at,) = [i["pointer"] for i in issues if "is below" in i["message"]]
+    if old:
+        assert at == "/exposes/0/policy/privacy/masking", "as before"
+    else:
+        assert at == f"/exposes/0/extensions/{ext.PRIVACY}/masking/{number}"
 
 
 # ── fluid diff ────────────────────────────────────────────────────────────────

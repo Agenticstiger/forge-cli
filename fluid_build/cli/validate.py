@@ -2244,8 +2244,9 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
     removed elsewhere can re-key the release. Read from the raw contract: no masking import.
     """
     warnings: List[str] = []
+    at: Dict[str, str] = {}
     for expose in _dict_exposes(contract):
-        for rule in _masking_rule_list(expose):
+        for index, rule in enumerate(_masking_rule_list(expose)):
             if not isinstance(rule, dict) or rule.get("strategy") not in _DISTORTIONS:
                 continue
             params = rule.get("params")
@@ -2255,6 +2256,7 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
                     f"{rule.get('column')} ({rule.get('strategy')}) names no params.family; "
                     "name the family to keep its parameters across edits of the contract"
                 )
+                at[warnings[-1]] = _mask_pointer(contract, expose, index)
     if warnings:
         _add_findings(
             validation_result,
@@ -2266,6 +2268,7 @@ def _distortion_family_check(validation_result: ValidationResult, contract: Dict
             anchor="exposes",
             fix="Name the family in params.family, so the rule keeps its parameters when the "
             "contract is edited.",
+            at=at,
         )
 
 
@@ -2323,11 +2326,12 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
         by_id = {e.expose_id: e for e in _model.build(contract) if e.expose_id}
     except Exception:  # noqa: BLE001 - a contract that cannot be read is reported elsewhere
         return
+    at: Dict[str, str] = {}
     for expose in _dict_exposes(contract):
         found = by_id.get(expose.get("exposeId"))
         if found is None:
             continue
-        for rule in _masking_rule_list(expose):
+        for index, rule in enumerate(_masking_rule_list(expose)):
             if not isinstance(rule, dict) or rule.get("strategy") != "permute":
                 continue
             column = rule.get("column")
@@ -2344,6 +2348,7 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
                     "refuses it: a permutation of two levels has one form that moves both, "
                     "known without the secret"
                 )
+                at[notes[-1]] = _mask_pointer(contract, expose, index)
     if notes:
         _add_findings(
             validation_result,
@@ -2354,6 +2359,7 @@ def _distortion_levels_check(validation_result: ValidationResult, contract: Dict
             notes,
             anchor="exposes",
             fix="Declare at least three levels for the column, or use another strategy for it.",
+            at=at,
         )
 
 
@@ -2378,6 +2384,18 @@ def _masking_rule_list(expose: Dict[str, Any]) -> List[Any]:
     privacy = policy.get("privacy") if isinstance(policy, dict) else None
     rules = privacy.get("masking") if isinstance(privacy, dict) else None
     return rules if isinstance(rules, list) else []
+
+
+def _mask_pointer(contract: Mapping[str, Any], expose: Dict[str, Any], index: int) -> str:
+    """The JSON Pointer of the mask at ``index`` of ``expose``, which the message names by its
+    column alone. Before FLUID 0.8 none: the place of the message stays as it was."""
+    from fluid_build._schema_versions import from_08_on
+    from fluid_build._validation_issues import json_pointer
+
+    if not from_08_on(contract.get("fluidVersion")):
+        return ""
+    position = next(i for i, each in enumerate(contract["exposes"]) if each is expose)
+    return json_pointer(["exposes", position, "policy", "privacy", "masking", index])
 
 
 def _distortions_at(expose: Dict[str, Any]) -> str:
@@ -2420,6 +2438,7 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
     )
 
     errors: List[str] = []
+    at: Dict[str, str] = {}
     for expose in _dict_exposes(contract):
         for index, rule in enumerate(_masking_rule_list(expose)):
             if not isinstance(rule, dict) or rule.get("strategy") not in (
@@ -2440,6 +2459,7 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
             except MaskingPolicyError as exc:
                 place = rules_place(expose, index)  # of the rule in the contract, not in ``single``
                 errors.append(str(exc).replace("policy.privacy.masking", place, 1))
+                at[errors[-1]] = _mask_pointer(contract, expose, index)
     if errors:
         _add_findings(
             validation_result,
@@ -2451,6 +2471,7 @@ def _distortion_rule_check(validation_result: ValidationResult, contract: Dict[s
             anchor="exposes",
             fix="Change the rule's params to what the message names (the band, a bound, the "
             "family or the secret source).",
+            at=at,
         )
 
 
@@ -3378,6 +3399,7 @@ def _check_secret_refs(validation_result: ValidationResult, contract: Mapping[st
     A schema error at the same pointer is dropped for the lint's: a 0.7.7
     ``$defs.secretRef`` only says that no scheme's pattern matched.
     """
+    from fluid_build._validation_issues import path_pointer
     from fluid_build.secrets.contract import lint_secret_refs
 
     try:
@@ -3391,7 +3413,7 @@ def _check_secret_refs(validation_result: ValidationResult, contract: Mapping[st
         )
         return
     for finding in findings:
-        pointer = "/" + finding.site.pointer.replace("[", ".").replace("]", "").replace(".", "/")
+        pointer = path_pointer(finding.site.pointer, contract)
         if finding.error is not None:
             _drop_schema_errors_at(validation_result, pointer)
         for problem, add in (
@@ -3845,6 +3867,7 @@ def _add_findings(
     *,
     anchor: str = "",
     fix: str = "",
+    at: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Record a check's messages, each tagged with the check (``event``) and its pointer.
 
@@ -3853,7 +3876,8 @@ def _add_findings(
 
     The pointer is the place the message names (``exposes[orders] ...`` is
     ``/exposes/0``), else ``anchor``, the top-level block the check reads, when the
-    contract has one. ``fluid validate --format json`` reports both in ``issues[]``.
+    contract has one. ``at`` holds the pointer of a message whose check knows more than the
+    message says. ``fluid validate --format json`` reports both in ``issues[]``.
     """
     from fluid_build._validation_issues import anchor as _anchor
     from fluid_build._validation_issues import message_pointer
@@ -3863,21 +3887,21 @@ def _add_findings(
         validation_result.add_error(
             msg,
             event=event,
-            pointer=message_pointer(msg, contract, default),
+            pointer=(at or {}).get(msg) or message_pointer(msg, contract, default),
             fix=fix or None,
         )
     for msg in warnings:
         validation_result.add_warning(
             msg,
             event=event,
-            pointer=message_pointer(msg, contract, default),
+            pointer=(at or {}).get(msg) or message_pointer(msg, contract, default),
             fix=fix or None,
         )
     for msg in notes:
         validation_result.add_note(
             msg,
             event=event,
-            pointer=message_pointer(msg, contract, default),
+            pointer=(at or {}).get(msg) or message_pointer(msg, contract, default),
             fix=fix or None,
         )
 
