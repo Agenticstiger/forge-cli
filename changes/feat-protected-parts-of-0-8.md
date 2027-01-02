@@ -46,8 +46,14 @@
   the extensions of the contract that Forge does not read: one of them is probably the one that
   was meant.
 
-- **An extension whose name is nearly `privacy` or `profiles` of Forge is refused**, by every
-  command that reads a contract, with the right name.
+- **An extension that is named like one of Forge and for what `privacy` or `profiles` holds is
+  refused**, by every command that reads a contract, with the right name: a slip of the pen,
+  `forge.privacy`, or `io.github.agenticstiger.forge.masking`. One of another owner, such as
+  `org.example.privacy`, is a warning that Forge does not read it, where the same object has none
+  of Forge.
+
+- **An `extensions` that is no object is refused** by every command that acts on the contract, as
+  `fluid validate` refuses it.
 
 - **An export, a catalog entry and a page say as much as of 0.7.7**: that a column is masked and
   how, that an output is a data profile, and who else writes one. They hold no setting of a mask.

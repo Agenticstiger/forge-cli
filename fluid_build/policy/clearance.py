@@ -216,6 +216,11 @@ def _entry(contract: Mapping[str, Any], entry: Mapping[str, Any], name: str) -> 
 
     extensions = ("extensions",) if reads_open_names(contract) else ()
     _unknown_keys(entry, name, (*KNOWN_KEYS, *extensions))
+    if not isinstance(entry.get("extensions", {}), Mapping):
+        raise _invalid(
+            f"consumer {name!r} states an extensions that is no object, where its audience and "
+            "clearance would stand"
+        )
     refuse_unread(entry)
     return Consumer(
         name=name,

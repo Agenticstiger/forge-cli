@@ -310,6 +310,78 @@ def test_a_library_refuses_it(wrong: str) -> None:
             entry(product)
 
 
+@pytest.mark.parametrize("value", [None, [], "text"], ids=["null", "list", "text"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "profile contract.fluid.yaml --allow-non-dp-release --consumer city --expose-id trips "
+        "--source data/trips.csv --out p.json",
+        "mcp output-port serve contract.fluid.yaml --expose-id trips --consumer city",
+        "validate contract.fluid.yaml",
+    ],
+)
+def test_a_consumer_whose_extensions_are_no_object_gets_nothing(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, command: str, value: Any
+) -> None:
+    started: List[Any] = []
+    monkeypatch.setattr(
+        "fluid_build.output_ports.mcp.run_stdio", lambda **kwargs: started.append(kwargs) or 0
+    )
+    product = new_product()
+    product["consumers"][0]["extensions"] = value
+    write(work, product)
+
+    assert main(command.split()) != 0
+
+    said = "".join(capsys.readouterr())
+    assert started == [] and not Path("p.json").exists()
+    assert "consumers" in said and "extensions" in said
+
+
+def test_a_program_gets_no_answer_about_such_a_consumer() -> None:
+    from fluid_build.policy import clearance
+
+    contract = {"fluidVersion": PREVIEW, "consumers": [{"name": "a", "extensions": None}]}
+
+    with pytest.raises(clearance.ClearanceError) as caught:
+        clearance.consumer(contract, "a")
+    assert caught.value.event == "consumer_declaration_invalid"
+
+
+@pytest.mark.parametrize("at", ["output", "consumer"])
+@pytest.mark.parametrize("command", ["validate", "plan", "serve", "profile"])
+def test_one_object_with_the_wrong_name_is_enough(
+    work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, caplog: Any, command: str, at: str
+) -> None:
+    """The rest of the contract has the right name, and its list too."""
+    monkeypatch.setattr("fluid_build.loader._NOTED_OVERLAY_MERGE_WARNINGS", set())
+    started: List[Any] = []
+    monkeypatch.setattr(
+        "fluid_build.output_ports.mcp.run_stdio", lambda **kwargs: started.append(kwargs) or 0
+    )
+    product = new_product()
+    owner = product["exposes"][0] if at == "output" else product["consumers"][0]
+    owner["extensions"]["forge.privacy"] = owner["extensions"].pop(ext.PRIVACY)
+    argv = {
+        "validate": "validate contract.fluid.yaml",
+        "plan": "plan contract.fluid.yaml --out plan.json",
+        "serve": "mcp output-port serve contract.fluid.yaml --expose-id trips --consumer city",
+        "profile": "profile contract.fluid.yaml --allow-non-dp-release --consumer city "
+        "--expose-id trips --source data/trips.csv --out p.json",
+    }[command].split()
+    write(work, product)
+
+    assert main(argv) != 0
+    assert started == []
+    assert f"Write{ext.PRIVACY}" in "".join("".join(capsys.readouterr()).split())
+
+    owner["extensions"]["org.example.privacy"] = owner["extensions"].pop("forge.privacy")
+    write(work, product)
+    main(argv)
+    said = "".join(capsys.readouterr()) + caplog.text
+    assert "org.example.privacy" in said, "named, as it may be somebody's own"
+
+
 def _written_to_the_engines() -> Dict[str, Callable[[Dict[str, Any]], Any]]:
     """Entries that take a contract, or a piece of it, that nobody has read."""
     from fluid_build.build_runners._masking import masking_rules

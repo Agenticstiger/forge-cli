@@ -21,6 +21,7 @@ the contract, and one nested too deeply is refused. Standard library only, as
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Hashable
 from dataclasses import dataclass
@@ -35,6 +36,7 @@ from typing import (
     List,
     Mapping,
     Optional,
+    Set,
     Tuple,
     Union,
 )
@@ -912,35 +914,78 @@ def _nearest(said: str, known: Mapping[str, str], least: float) -> Optional[str]
     return known[near[0]] if near else None
 
 
-def _protecting_meant(name: str) -> Optional[str]:
-    """The extension that protects whose name ``name``, one that Forge does not read, nearly is."""
+@lru_cache(maxsize=1)
+def _words_of_protection() -> Dict[str, str]:
+    """``{word: the extension}`` of what the extensions that protect hold, in lower case: each
+    member, and the objects that none but them stand at. What another extension holds too, and a
+    member that the core has as well, says nothing."""
+    words: Dict[str, str] = {}
+    others = {
+        text
+        for name, kinds in _table().items()
+        if name not in protecting()
+        for kind, parts in kinds.items()
+        for text in (kind.split("/")[0], *(member for part in parts for member in part.members))
+    }
+    for name in sorted(protecting()):
+        words[name[len(_FAMILY) + 1 :]] = name
+        for kind, parts in _table()[name].items():
+            kept = [m for p in parts if not isinstance(p, _Value) for m in p.members]
+            for word in (kind.split("/")[0], *kept):
+                if word not in others and word != "contract":
+                    words[word.casefold()] = name
+    return words
+
+
+def _own_topic(said: str) -> Optional[str]:
+    """What ``said``, a name in lower case, names as an extension of Forge: the part after
+    Forge's own name, also where that is cut short, such as ``forge.privacy``. ``None`` for a
+    name that somebody else may own."""
+    if said.startswith(_FAMILY):
+        return said[len(_FAMILY) :].strip(" .-_/")
+    *owner, topic = said.split(".")
+    own = _FAMILY.split(".")
+    cut = {each.strip() for each in owner} <= set(own) and (not owner or own[-1] in owner)
+    return topic.strip(" -_/") if own[2] in said or cut else None
+
+
+def _protecting_meant(name: str, content: Any) -> Optional[str]:
+    """The extension that protects for which ``name``, one that Forge does not read, was meant,
+    going by the name and, where it is one of Forge's, by what ``content`` holds."""
     said, every, guards = name.casefold(), sorted(names()), protecting()
-    topics = {each[len(_FAMILY) + 1 :]: each for each in every}
-    if said.startswith(_FAMILY) or _FAMILY.split(".")[2] in said:
-        topic = said[len(_FAMILY) :] if said.startswith(_FAMILY) else said.rsplit(".", 1)[-1]
-        topic = topic.strip(" .-_/")
-        for text, each in topics.items():
-            if each in guards and text in topic:
-                return each
-        meant = _nearest(topic, topics, _NEAR)
-    else:
+    topic = _own_topic(said)
+    if topic is None:
         meant = _nearest(said, {each: each for each in every}, _NEAR_WHOLE)
-    return meant if meant in guards else None
+        return meant if meant in guards else None
+    words = _words_of_protection()
+    for word, each in words.items():
+        if word in topic:
+            return each
+    meant = _nearest(topic, {each[len(_FAMILY) + 1 :]: each for each in every}, _NEAR)
+    if meant in guards:
+        return meant
+    meant = _nearest(topic, words, _NEAR_WHOLE)
+    if meant is None and isinstance(content, Mapping):
+        meant = next(
+            (words[str(m).casefold()] for m in content if str(m).casefold() in words), None
+        )
+    return meant
 
 
 def misnamed(contract: Any) -> List[Tuple[Steps, str]]:
     """``(its path, what to say)`` of each extension in a contract of 0.8.0 whose name is nearly
-    that of one of Forge that protects. FLUID lets a tool pass over a name that it does not know;
+    that of one of Forge that protects, or is Forge's own, cut short or not, and names what one
+    of them holds. FLUID lets a tool pass over a name that it does not know;
     here that would pass over what the author wanted hidden, so Forge refuses the name."""
     if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
         return []
     found: List[Tuple[Steps, str]] = []
-    for path, _content in _extensions(contract):
-        meant = None if path[-1] in names() else _protecting_meant(str(path[-1]))
+    for path, content in _extensions(contract):
+        meant = None if path[-1] in names() else _protecting_meant(str(path[-1]), content)
         if meant is not None:
             said = (
-                "this version of Forge reads no extension of this name, and it is nearly the name "
-                f"of one that protects data. Write {meant}."
+                "this version of Forge reads no extension of this name, and it reads like one of "
+                f"Forge that protects data. Write {meant}."
             )
             found.append((path, said))
     return found
@@ -977,7 +1022,9 @@ def unread(contract: Any) -> List[Tuple[Steps, str]]:
     """``(its path, what to say)`` of what a contract of 0.8.0 says in an extension of Forge and
     nothing reads: an extension of a name that this version does not know (a slip of the pen, or
     one of a later version; FLUID lets a tool pass over one that the contract does not require),
-    and a topic of a binding that is no Kafka topic. What is refused is not here (:func:`misnamed`).
+    and a topic of a binding that is no Kafka topic; and an extension of somebody else that is
+    named for what one of Forge protects (:func:`_named_for_protection`). What is refused is not
+    here (:func:`misnamed`).
     """
     if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
         return []
@@ -994,6 +1041,47 @@ def unread(contract: Any) -> List[Tuple[Steps, str]]:
             f"this version of Forge reads no extension of this name, so it has no effect. {meant}"
         )
         found.append((path, said))
+    return [*found, *_named_for_protection(contract, refused)]
+
+
+def _named_for_protection(contract: Any, refused: Set[Steps]) -> List[Tuple[Steps, str]]:
+    """``(its path, what to say)`` of each extension that is named for the topic of one of Forge
+    that protects, such as ``org.example.privacy``, at an object that could have that one and has
+    it not. It may be another tool's, which Forge passes over, or the author took it for Forge's."""
+    found: List[Tuple[Steps, str]] = []
+    topics = {name[len(_FAMILY) + 1 :]: name for name in sorted(protecting())}
+    for path, _content in _extensions(contract):
+        if path[-1] in names() or path in refused:
+            continue
+        said = set(re.split(r"[^a-z0-9]+", str(path[-1]).casefold()))
+        for topic, ours in topics.items():
+            owner = contract
+            for step in path[:-2]:
+                owner = owner[step]
+            if not {topic, topic.rstrip("s")} & said or ours in owner["extensions"]:
+                continue
+            if _kind(path[:-2]) in _table()[ours]:
+                why = (
+                    "Forge does not read this extension, so for Forge it hides and limits nothing "
+                    f"here. If it was meant as the one of Forge, write {ours}."
+                )
+                found.append((path, why))
+    return found
+
+
+def _no_objects(contract: Any) -> List[Steps]:
+    """The path of each ``extensions`` of ``contract``, one of 0.8.0, that is no object: what its
+    author wanted there is not known, and it would be passed over."""
+    if not isinstance(contract, Mapping) or not at_least(contract.get("fluidVersion"), SINCE):
+        return []
+    found: List[Steps] = []
+
+    def note(kind: str, node: Any, path: Steps) -> Any:
+        if isinstance(node, Mapping) and not isinstance(node.get("extensions", {}), Mapping):
+            found.append((*path, "extensions"))
+        return node
+
+    _each(contract, note)
     return found
 
 
@@ -1009,12 +1097,14 @@ def for_engines(contract: Any) -> Any:
             something that the contract does not have, or has to stand in
             ``requiredExtensions`` and does not; ``requiredExtensions`` lists one that no object
             has (:func:`unused`); or an extension is nearly named as one of Forge that protects
-            (:func:`misnamed`).
+            (:func:`misnamed`), or an ``extensions`` is no object.
     """
     if _marked(contract):
         # Read and judged before. An engine may hold a part of such a contract, without the
         # build or the output that has an extension of the list.
         return _put_back(contract)
+    for path in _no_objects(contract):
+        raise ExtensionNotRead(path, "this is an object, with each extension under its name.")
     for path, said in misnamed(contract):
         raise ExtensionNotRead(path, said)
     read = _put_back(contract)

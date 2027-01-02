@@ -21,15 +21,8 @@ from tests.protected_product import PREVIEW, new_product, old_product, write
 
 pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
-#: Names that somebody may have meant as the privacy extension, and that are no slip of its name.
-MEANT = [
-    "forge.privacy",
-    "io.github.forge.privacy",
-    "org.fluid.privacy",
-    "io.github.agenticstiger.forge.masking",
-    "io.github.agenticstiger.forge.clearance",
-    "io.github.agenticstiger.forge.consumers",
-]
+#: Names that somebody may have meant as the privacy extension, and that somebody else may own.
+MEANT = ["org.fluid.privacy", "com.example.masks"]
 
 
 def unprotected(under: str = "") -> Dict[str, Any]:
@@ -201,7 +194,7 @@ COMMANDS = [
 ]
 
 
-@pytest.mark.parametrize("under", ["", MEANT[0], MEANT[3]], ids=["nowhere", "forge", "masking"])
+@pytest.mark.parametrize("under", ["", *MEANT], ids=["nowhere", "privacy", "masks"])
 @pytest.mark.parametrize("command", COMMANDS)
 def test_every_command_refuses_it(
     work: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any, command: str, under: str
@@ -273,6 +266,7 @@ def _entries() -> Dict[str, Callable[[Dict[str, Any]], Any]]:
 
 
 @pytest.mark.parametrize("entry", _entries())
+@pytest.mark.usefixtures("in_a_scratch_directory")
 def test_a_library_refuses_it(entry: str) -> None:
     call = _entries()[entry]
 

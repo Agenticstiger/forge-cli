@@ -479,6 +479,15 @@ def test_a_name_of_forge_that_it_does_not_read_is_told(name: str, meant: str) ->
         ("io.github.agenticstiger.forge.privacy ", ext.PRIVACY),
         ("io.github.agenticstiger.forge.profile", ext.PROFILES),
         ("io.github.agenticstigerforge.profiles", ext.PROFILES),
+        ("forge.privacy", ext.PRIVACY),
+        ("io.github.forge.privacy", ext.PRIVACY),
+        ("agenticstiger.forge.profile", ext.PROFILES),
+        ("privacy", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.masking", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.maskng", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.clearance", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.consumers", ext.PRIVACY),
+        ("io.github.agenticstiger.forge.hidden", ext.PRIVACY),  # for what it holds
     ],
 )
 @pytest.mark.parametrize("where", ["contract", "consumer", "output", "environment"])
@@ -499,7 +508,7 @@ def test_a_name_that_is_nearly_one_that_protects_is_refused(
     assert path == (*owner, "extensions", name) and said.endswith(f"Write {meant}.")
     assert ext.unread(new) == [], "said once"
     assert said in _refused(new)
-    assert ext.for_findings(new) is new, "a check that only reports says it itself"
+    assert ext.as_written(ext.for_findings(new)) == new, "a check that only reports says it"
     assert ext.for_engines({**new, "fluidVersion": "0.7.7"}) == {**new, "fluidVersion": "0.7.7"}
 
 
@@ -519,6 +528,65 @@ def test_another_name_is_passed_over_as_fluid_lets_a_tool_do(name: str) -> None:
 
     assert ext.misnamed(new) == []
     assert ext.for_engines(new) is new
+
+
+@pytest.mark.parametrize("name", ["packaging", "operation", "streams2", "alerts", "contracts"])
+def test_a_name_of_forge_that_says_nothing_of_protection_is_told(name: str) -> None:
+    new = _contract({"extensions": {f"io.github.agenticstiger.forge.{name}": {"note": 1}}})
+
+    assert ext.misnamed(new) == [] and len(ext.unread(new)) == 1
+    assert ext.for_engines(new) is new
+
+
+@pytest.mark.parametrize(
+    "name, ours",
+    [
+        ("org.example.privacy", ext.PRIVACY),
+        ("io.github.privacy", ext.PRIVACY),  # of somebody of this name there
+        ("org.example.forge.privacy", ext.PRIVACY),
+        ("com.acme.privacy-rules.v2", ext.PRIVACY),
+        ("org.example.profiles", ext.PROFILES),
+        ("org.example.profile", ext.PROFILES),
+    ],
+)
+def test_an_extension_of_somebody_else_that_is_named_for_protection_is_told(
+    name: str, ours: str
+) -> None:
+    """A tool may pass over it, and the author may have meant the one of Forge: said where the
+    object has none of ours, and refused nowhere."""
+    new = _contract({"extensions": {name: {"masking": []}}})
+
+    ((path, said),) = ext.unread(new)
+
+    assert path == ("exposes", 0, "extensions", name) and said.endswith(f"write {ours}.")
+    assert ext.misnamed(new) == [] and ext.for_engines(new) is new
+    assert ext.unread({**new, "fluidVersion": "0.7.7"}) == []
+    new["exposes"][0]["extensions"][ours] = {"contributorKey": ["a"]}
+    assert ext.unread(new) == []
+    binding = _contract({"binding": {"extensions": {name: {}}}})
+    assert ext.unread(binding) == [], "ours has no place at a binding"
+    assert len(ext.unread(_contract({}, consumers=[{"extensions": {name: {}}}]))) == (
+        ours == ext.PRIVACY
+    )
+
+
+@pytest.mark.parametrize("value", [None, [], ["a"], "a text", 0])
+def test_extensions_that_are_no_object_are_refused_wherever_one_may_stand(value: Any) -> None:
+    held = {"extensions": value}
+    column = {"name": "a", "fields": [{"name": "b", **held}]}
+    for new, at in (
+        (_contract({}, **held), ""),
+        (_contract(held), "/exposes/0"),
+        (_contract({"binding": held}), "/exposes/0/binding"),
+        (_contract({"contract": {"schema": [column]}}), "/exposes/0/contract/schema/0/fields/0"),
+        (_contract({}, consumers=[held]), "/consumers/0"),
+        (_contract({}, consumes=[held]), "/consumes/0"),
+        (_contract({}, builds=[held]), "/builds/0"),
+    ):
+        assert _refused(new).startswith(f"{at}/extensions: this is an object")
+        assert ext.as_written(ext.for_findings(new)) == new
+        older = {**new, "fluidVersion": "0.7.7"}
+        assert ext.for_engines(older) is older
 
 
 def test_a_refusal_cuts_a_name_that_is_too_long_to_read() -> None:
