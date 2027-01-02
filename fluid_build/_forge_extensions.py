@@ -954,8 +954,11 @@ def _own_topic(said: str) -> Optional[str]:
 
 def _of_a_sibling(said: str) -> bool:
     """Whether ``said``, a name that is none of Forge's (:func:`_own_topic`), is of another
-    product of the same owner, such as ``io.github.agenticstiger.flux.masking``."""
-    return _FAMILY.split(".")[2] in said.split(".")
+    product of the same owner, such as ``io.github.agenticstiger.flux.masking``. One that has
+    Forge's name in its owner too is a slip, such as ``com.github.agenticstiger.forge.privacy``."""
+    *owner, _topic = said.split(".")
+    _io, _github, ours, product = _FAMILY.split(".")
+    return ours in owner and product not in owner
 
 
 def _protecting_meant(name: str, content: Any) -> Optional[str]:
