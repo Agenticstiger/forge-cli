@@ -266,7 +266,7 @@ def test_incremental_append_adds_files_and_reads_its_cursor_across_partitions(tm
 
 
 @pytest.mark.parametrize("version", ["0.7.7", "0.8.0-preview.1"])
-@pytest.mark.parametrize("folder", ["orders#1", "{orders}", "orders ü"])
+@pytest.mark.parametrize("folder", ["orders#1", "{orders}", "orders ü", "bücher/日本"])
 def test_a_folder_whose_name_looks_like_a_pattern_keeps_its_position(tmp_path, folder, version):
     """The files of a run were given to the reader by name, which takes a name for a pattern: the
     run failed after its rows had landed, and the next one brought them again."""
@@ -278,11 +278,6 @@ def test_a_folder_whose_name_looks_like_a_pattern_keeps_its_position(tmp_path, f
         location={**path, "partitionBy": ["order_date", "region"]},
     )
     contract["fluidVersion"] = version
-    if not folder.isascii() and duckdb.__version__.startswith("1."):
-        rc, record = _run(tmp_path, contract)
-        assert rc == 1 and not (tmp_path / "lake").exists()
-        assert "into another folder. Install DuckDB 2.0 or later" in json.dumps(record)
-        return
     rows = list(ROWS)
     for number, region in ((4, "eu"), (5, "a b"), (6, "x#y"), (7, "{z}"), (8, "ü%")):
         _source(tmp_path, rows=rows)
@@ -296,6 +291,45 @@ def test_a_folder_whose_name_looks_like_a_pattern_keeps_its_position(tmp_path, f
     assert json.loads(cursor.read_text(encoding="utf-8"))["value"] == "80"
     # A folder lies below the one of its key, whatever the value is: eight rows, a file for each.
     assert len(_files(tmp_path / "lake" / folder)) == 8
+    assert len(_files(tmp_path / "lake")) == 8  # and none in a folder beside it
+
+
+@pytest.mark.parametrize(
+    "folder", ["orders ü", "cafè", "日本", "bücher", "Bücher/orders", "orders"]
+)
+def test_a_folder_named_with_any_letter_gets_its_partitions(tmp_path, folder):
+    """DuckDB before 2.0 takes a letter outside of ASCII off the end of the name, and wrote the
+    partitions of ``orders ü`` into ``orders ``, where nothing read them."""
+    path = {"path": f"lake/{folder}", "database": "sales", "table": "orders"}
+    contract = _contract(tmp_path, location={**path, "partitionBy": ["order_date", "region"]})
+    for _ in range(2):  # a full refresh replaces the files of the one before
+        rc, record = _run(tmp_path, contract)
+        assert rc == 0, record
+    assert len(_files(tmp_path / "lake" / folder)) == 3
+    assert len(_files(tmp_path / "lake")) == 3
+    assert [row[0] for row in _rows(tmp_path / "lake" / folder)] == ["o1", "o2", "o3"]
+
+
+@pytest.mark.parametrize(
+    "path, cut",
+    [
+        ("s3://lake/silver/orders ü", True),
+        ("s3://lake/silver/orders ü/", True),
+        ("s3://lake/日本", True),
+        ("s3://lake/bücher", False),
+        ("s3://lake/Bücher/orders/", False),
+        ("s3://lake/orders", False),
+    ],
+)
+def test_a_bucket_path_is_refused_only_where_duckdb_cuts_its_name(monkeypatch, path, cut):
+    from fluid_build.build_runners.duckdb import runner
+    from fluid_build.providers import _duckdb_sandbox
+
+    monkeypatch.setattr(_duckdb_sandbox, "duckdb_version", lambda _duckdb: (1, 5, 6))
+    said = runner._cut_by_duckdb(path)
+    assert ("whose name ends in a letter such as ü" in said) is cut
+    monkeypatch.setattr(_duckdb_sandbox, "duckdb_version", lambda _duckdb: (2, 0, 0))
+    assert runner._cut_by_duckdb(path) == ""
 
 
 @pytest.mark.parametrize(
