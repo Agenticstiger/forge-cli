@@ -488,6 +488,9 @@ def test_a_name_of_forge_that_it_does_not_read_is_told(name: str, meant: str) ->
         ("io.github.agenticstiger.forge.clearance", ext.PRIVACY),
         ("io.github.agenticstiger.forge.consumers", ext.PRIVACY),
         ("io.github.agenticstiger.forge.hidden", ext.PRIVACY),  # for what it holds
+        ("io.github.agenticstiger.masking", ext.PRIVACY),
+        ("io.github.agenticstiger.froge.privacy", ext.PRIVACY),
+        ("io.github.privacy", ext.PRIVACY),
     ],
 )
 @pytest.mark.parametrize("where", ["contract", "consumer", "output", "environment"])
@@ -521,6 +524,8 @@ def test_a_name_that_is_nearly_one_that_protects_is_refused(
         "io.github.agenticstiger.costs",
         "com.example.privacy",
         "org.example.forge.profiles",
+        "io.github.agenticstiger.flux.masking",
+        "io.github.agenticstiger.command-center.consumers",
     ],
 )
 def test_another_name_is_passed_over_as_fluid_lets_a_tool_do(name: str) -> None:
@@ -542,7 +547,11 @@ def test_a_name_of_forge_that_says_nothing_of_protection_is_told(name: str) -> N
     "name, ours",
     [
         ("org.example.privacy", ext.PRIVACY),
-        ("io.github.privacy", ext.PRIVACY),  # of somebody of this name there
+        ("io.github.agenticstiger.flux.masking", ext.PRIVACY),
+        ("io.github.agenticstiger.flux.privacy", ext.PRIVACY),
+        ("io.github.agenticstiger.command-center.clearance", ext.PRIVACY),
+        ("io.github.agenticstiger.command-center.consumers", ext.PRIVACY),
+        ("io.github.agenticstiger.flux.profiles", ext.PROFILES),
         ("org.example.forge.privacy", ext.PRIVACY),
         ("com.acme.privacy-rules.v2", ext.PRIVACY),
         ("org.example.profiles", ext.PROFILES),

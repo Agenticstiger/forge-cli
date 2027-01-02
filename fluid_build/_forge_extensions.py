@@ -941,14 +941,21 @@ def _words_of_protection() -> Dict[str, str]:
 
 def _own_topic(said: str) -> Optional[str]:
     """What ``said``, a name in lower case, names as an extension of Forge: the part after
-    Forge's own name, also where that is cut short, such as ``forge.privacy``. ``None`` for a
-    name that somebody else may own."""
+    Forge's own name, also where that is cut short or slipped, such as ``forge.privacy``.
+    ``None`` for a name that somebody else may own."""
     if said.startswith(_FAMILY):
         return said[len(_FAMILY) :].strip(" .-_/")
     *owner, topic = said.split(".")
-    own = _FAMILY.split(".")
-    cut = {each.strip() for each in owner} <= set(own) and (not owner or own[-1] in owner)
-    return topic.strip(" -_/") if own[2] in said or cut else None
+    own = {piece: piece for piece in _FAMILY.split(".")}
+    if all(_nearest(piece.strip(), own, _NEAR_WHOLE) for piece in owner):
+        return topic.strip(" -_/")
+    return None
+
+
+def _of_a_sibling(said: str) -> bool:
+    """Whether ``said``, a name that is none of Forge's (:func:`_own_topic`), is of another
+    product of the same owner, such as ``io.github.agenticstiger.flux.masking``."""
+    return _FAMILY.split(".")[2] in said.split(".")
 
 
 def _protecting_meant(name: str, content: Any) -> Optional[str]:
@@ -957,6 +964,8 @@ def _protecting_meant(name: str, content: Any) -> Optional[str]:
     said, every, guards = name.casefold(), sorted(names()), protecting()
     topic = _own_topic(said)
     if topic is None:
+        if _of_a_sibling(said):
+            return None
         meant = _nearest(said, {each: each for each in every}, _NEAR_WHOLE)
         return meant if meant in guards else None
     words = _words_of_protection()
@@ -1049,19 +1058,21 @@ def unread(contract: Any) -> List[Tuple[Steps, str]]:
 def _named_for_protection(contract: Any, refused: Set[Steps]) -> List[Tuple[Steps, str]]:
     """``(its path, what to say)`` of each extension that is named for the topic of one of Forge
     that protects, such as ``org.example.privacy``, at an object that could have that one and has
-    it not. It may be another tool's, which Forge passes over, or the author took it for Forge's."""
+    it not. It may be another tool's, which Forge passes over, or the author took it for Forge's.
+    Of another product of Forge's owner each word for what they hold counts, such as ``masking``."""
     found: List[Tuple[Steps, str]] = []
     topics = {name[len(_FAMILY) + 1 :]: name for name in sorted(protecting())}
+    topics = {**topics, **{topic.rstrip("s"): name for topic, name in topics.items()}}
     for path, _content in _extensions(contract):
         if path[-1] in names() or path in refused:
             continue
-        said = set(re.split(r"[^a-z0-9]+", str(path[-1]).casefold()))
-        for topic, ours in topics.items():
-            owner = contract
-            for step in path[:-2]:
-                owner = owner[step]
-            if not {topic, topic.rstrip("s")} & said or ours in owner["extensions"]:
-                continue
+        name = str(path[-1]).casefold()
+        words = _words_of_protection() if _of_a_sibling(name) else topics
+        owner = contract
+        for step in path[:-2]:
+            owner = owner[step]
+        said = {words[word] for word in re.split(r"[^a-z0-9]+", name) if word in words}
+        for ours in sorted(said - set(owner["extensions"])):
             if _kind(path[:-2]) in _table()[ours]:
                 why = (
                     "Forge does not read this extension, so for Forge it hides and limits nothing "
