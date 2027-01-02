@@ -262,15 +262,15 @@ def test_a_column_of_json_takes_every_kind_of_value(
 
 
 @pytest.mark.parametrize("version", VERSIONS)
-def test_a_text_that_would_be_a_number_in_a_column_of_json(
-    work: Path, caplog: Any, version: str
+@pytest.mark.parametrize("later", ['"7"', '"abc"', "7.5", '["a"]'])
+def test_a_column_of_json_takes_a_later_value_of_any_kind(
+    work: Path, caplog: Any, later: str, version: str
 ) -> None:
-    """DuckDB reads a file with texts alone as text, and then ``"7"`` is 7 as ``JSON``."""
+    """DuckDB reads a file with texts alone as text, and then ``"7"`` was 7 as ``JSON``, and a word
+    ended the load."""
     first = '{"id": 1, "v": 5}\n{"id": 2, "v": "x"}'
-    code = _appended(work, version, first, '{"id": 3, "v": "7"}')
-    assert code == (1 if version == PREVIEW else 0)
-    assert len(landed()[1]) == (2 if version == PREVIEW else 3)
-    assert len(_told(caplog)) == (0 if version == PREVIEW else 1)
+    assert _appended(work, version, first, f'{{"id": 3, "v": {later}}}') == 0
+    assert [row[1] for row in landed()[1]] == ["5", '"x"', later] and _told(caplog) == []
 
 
 @pytest.mark.parametrize("version", VERSIONS)

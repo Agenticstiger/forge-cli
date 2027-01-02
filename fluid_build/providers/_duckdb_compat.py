@@ -57,6 +57,7 @@ from typing import (
     Dict,
     Iterator,
     List,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -168,6 +169,7 @@ def json_read(
     describe: Optional[Callable[[str], Sequence[Any]]] = None,
     *,
     adds: bool = True,
+    tells: bool = True,
 ) -> str:
     """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of the whole file where
     a field is null in every record DuckDB samples and has a value after them, and with those of
@@ -186,7 +188,8 @@ def json_read(
     the rows an earlier run landed too. Where the types of every record would change a column that
     the first ones read, the read stays as it was, with a warning that names the fields it leaves
     out. ``adds=False`` only gives the warning: an append would give the rows that an earlier run
-    landed the type of a value that comes late.
+    landed the type of a value that comes late. ``tells=False`` is for a caller that
+    looks at what is left out itself.
     """
     if reads_every_record(select_sql):
         return select_sql
@@ -196,7 +199,7 @@ def json_read(
             return con.execute(f"DESCRIBE {sql}").fetchall()
 
     sampled = {str(row[0]): str(row[1]) for row in describe(select_sql)}
-    if not _names_several_files(con, select_sql):
+    if not names_several_files(con, select_sql):
         unseen = [name for name, said in sampled.items() if _NO_VALUE_SEEN.search(said)]
         if not unseen:
             return select_sql
@@ -204,23 +207,25 @@ def json_read(
             # A scan for a value is some times faster than one for the types.
             if not _has_a_value(con, select_sql, unseen):
                 return select_sql
-    for shape in _SHAPES:
-        whole = f"{select_sql[:-1]}{shape}{_EVERY_RECORD}"
-        found = {str(row[0]): str(row[1]) for row in describe(whole)}
-        if found == sampled:
-            return select_sql
-        if _keeps_the_shape(sampled, found):
-            break
-    else:
+    every = types_of_every_record(select_sql, sampled, describe)
+    if every is None and not tells:
+        return select_sql
+    if every is None:
+        whole = f"{select_sql[:-1]}{_SHAPES[-1]}{_EVERY_RECORD}"
         _warn_sample_only(
-            [name for name in found if name not in sampled],
+            [str(row[0]) for row in describe(whole) if str(row[0]) not in sampled],
             "Many fields of these records are in few of them, and with every record DuckDB would "
             "read an object, or the whole record, as a map",
         )
         return select_sql
+    whole, found = every
+    if found == sampled:
+        return select_sql
     changes = _changes(sampled, found)
     if changes.late and not changes.others and adds:
         return whole
+    if not tells:
+        return select_sql
     if not changes.late and all(other.holds_all for other in changes.others):
         return select_sql  # the types of the first records hold every value, as they are
     other = next((one for one in changes.others if not one.holds_all), None)
@@ -262,7 +267,26 @@ EVERY_FIELD = ", field_appearance_threshold=0, map_inference_threshold=-1"
 _SHAPES = ("", ", field_appearance_threshold=0", EVERY_FIELD)
 
 
-def _keeps_the_shape(sampled: Dict[str, str], found: Dict[str, str]) -> bool:
+def types_of_every_record(
+    select_sql: str,
+    first: Mapping[str, str],
+    describe: Callable[[str], Sequence[Any]],
+    *,
+    maps: bool = False,
+) -> Optional[Tuple[str, Dict[str, str]]]:
+    """``select_sql``, a ``SELECT * FROM read_json(...)``, with the types of every record of every
+    file, and these types. ``None`` where DuckDB would then read as a map what is an object, or the
+    whole record, for the records that gave the types ``first``. With ``maps``, a map of these can
+    be an object in the types."""
+    for shape in _SHAPES:
+        whole = f"{select_sql[:-1]}{shape}{_EVERY_RECORD}"
+        found = {str(row[0]): str(row[1]) for row in describe(whole)}
+        if _keeps_the_shape(first, found):
+            return whole, found
+    return (whole, found) if maps and first.keys() <= found.keys() else None
+
+
+def _keeps_the_shape(sampled: Mapping[str, str], found: Mapping[str, str]) -> bool:
     """Whether each column of ``sampled`` is in ``found``, its objects and maps what they were."""
     return all(
         name in found and _objects_and_maps(said) <= _objects_and_maps(found[name])
@@ -369,7 +393,7 @@ def _plain_types(said: str) -> Dict[Tuple[str, ...], str]:
 _SEVERAL = re.compile(r"[^(]*\((\[|'(?!https?:)(?:[^']|'')*[*?\[](?:[^']|'')*')", re.IGNORECASE)
 
 
-def _names_several_files(con: Any, select_sql: str) -> bool:
+def names_several_files(con: Any, select_sql: str) -> bool:
     """Whether the read of ``select_sql`` names more than one file, by a list or a pattern."""
     named = _SEVERAL.match(select_sql)
     if not named:

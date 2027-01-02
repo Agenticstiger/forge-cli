@@ -23,7 +23,7 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build._errors import SchemaDriftError  # noqa: E402
-from fluid_build.build_runners.duckdb import _declared_types  # noqa: E402
+from fluid_build.build_runners.duckdb import _declared_types, _late_read  # noqa: E402
 from fluid_build.providers._duckdb_sandbox import duckdb_version  # noqa: E402
 
 from .test_duckdb_csv_declared_types import (  # noqa: E402
@@ -399,30 +399,16 @@ class TestJsonFiles:
 
     @pytest.mark.parametrize("columns", [{"id": "integer"}, {"id": "integer", "late": "string"}])
     def test_a_key_that_first_comes_late_is_not_dropped(
-        self, work: Path, capsys, caplog, columns: Dict[str, str]
+        self, work: Path, columns: Dict[str, str]
     ) -> None:
-        """Where DuckDB itself stops at it, the run does; where its guess sees the key (1.5.0),
-        the column lands."""
+        """DuckDB ends its read of one file at it, so the run reads every record there."""
         many = "".join(f'{{"id": {n}}}\n' for n in range(30_000))
         put("parcels.ndjson", many + '{"id": 30000, "late": "zebracorn"}\n')
-        con = duckdb.connect()
-        try:
-            con.execute("COPY (SELECT * FROM read_json_auto('parcels.ndjson')) TO 'plain.parquet'")
-            sees_it = True
-        except duckdb.Error:
-            sees_it = False
-        finally:
-            con.close()
         document = contract("0.8.0-preview.1", columns=columns, streams=["parcels.ndjson"])
-        try:
-            code = load(document, work)
-        except SchemaDriftError:
-            code = 1
-        if sees_it and code == 0:
-            assert "late" in _file("out/loans.parquet")[0]
-        else:
-            assert code == 1 and nothing_landed(work)
-        assert "zebracorn" not in said(capsys, caplog, work)
+        assert load(document, work) == 0
+        types, rows = _file("out/loans.parquet")
+        assert types["late"] == "VARCHAR" and len(rows) == 30_001
+        assert sorted(row[1] for row in rows if row[1] is not None) == ["zebracorn"]
 
     @pytest.mark.parametrize("version", VERSIONS)
     def test_fields_that_come_only_in_the_first_records_stop_nothing(
@@ -547,24 +533,32 @@ class TestJsonFiles:
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("among", ["small", "null", "absent"])
     @pytest.mark.parametrize(
-        ("landed", "small", "late"),
+        ("landed", "small", "late", "fits"),
         [
-            ("9007199254740993", "7", "5.0"),
-            ("9007199254740993", "7", "3.7"),
-            ("9007199254740993", "7", '"none"'),
-            ("9007199254740993", "7", "true"),
-            ("9007199254740993", "7", "-3"),
-            ('"2026-01-01"', '"2026-01-02"', '"2026-01-02T10:00:00"'),
-            ('"x"', '"y"', "5"),
-            ("[1]", "[2]", '["z"]'),
-            ('{"a": 1}', '{"a": 2}', '{"a": "z", "b": 1}'),
+            ("9007199254740993", "7", "5.0", "5"),
+            ("9007199254740993", "7", "3.7", None),
+            ("9007199254740993", "7", '"none"', None),
+            ("9007199254740993", "7", "true", None),
+            ("9007199254740993", "7", "-3", "-3"),
+            ('"2026-01-01"', '"2026-01-02"', '"2026-01-02T10:00:00"', None),
+            ('"x"', '"y"', "5", "5"),
+            ("[1]", "[2]", '["z"]', None),
+            ('{"a": 1}', '{"a": 2}', '{"a": "z", "b": 1}', None),
         ],
     )
     def test_an_append_of_several_files_leaves_the_rows_of_an_earlier_run(
-        self, work: Path, caplog, version: str, landed: str, small: str, late: str, among: str
+        self,
+        work: Path,
+        caplog,
+        version: str,
+        landed: str,
+        small: str,
+        late: str,
+        fits: Optional[str],
+        among: str,
     ) -> None:
         """A type that one later value gives the column would be that of the earlier rows too, and a
-        double holds no 9007199254740993."""
+        double holds no 9007199254740993. A value that the table can hold as it is lands."""
         if among == "null" and not DUCKDB_2:
             pytest.skip("DuckDB 1.5 gives a field without a value the type JSON, as ever")
         for number in range(3):
@@ -586,26 +580,33 @@ class TestJsonFiles:
         assert types == before[0]
         assert [row for row in rows if row[0] < 100] == before[1]
         assert len(rows) == (3 if code else 43)
-        if among != "small" and DUCKDB_2:
-            (line,) = lines(caplog, "duckdb.json.sample_only")
-            assert "late_fields=1 (v). An incremental load keeps the types" in line
+        told = lines(caplog, "duckdb.late_values.left_out")
+        if code and among == "absent" and not DUCKDB_2:
+            return  # 1.5 ends its read at a field that the first files do not have
+        if fits:
+            assert code == 0 and told == []
+            assert str(dict(rows)[139]) == fits
+        elif code == 0:  # before FLUID 0.8 the run goes on, and says what it leaves out
+            assert version in BEFORE and len(told) == 1 and "column 'v'" in told[0]
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize("mode", ["full_refresh", "incremental_append"])
-    def test_a_full_refresh_takes_a_late_field_and_an_append_says_it(
-        self, work: Path, caplog, version: str, mode: str
+    @pytest.mark.parametrize("more", [{}, {"note": "string"}], ids=["not declared", "declared"])
+    def test_a_full_refresh_and_an_append_take_a_late_field(
+        self, work: Path, caplog, version: str, mode: str, more: Dict[str, str]
     ) -> None:
+        """Before FLUID 0.8 an append adds only a column that the contract declares. DuckDB 1.5
+        ended at the field, and there it lands."""
         for number in range(40):
             late = ', "note": "late"' if number == 39 else ""
             put(f"in/p{number:02d}.ndjson", f'{{"id": {number}{late}}}\n')
-        document = contract(version, columns={"id": "bigint"}, streams=["in/*.ndjson"], mode=mode)
-        code = load(document, work)
-        said = lines(caplog, "duckdb.json.sample_only late_fields=1 (note)")
-        if mode == "full_refresh":
-            assert code == 0 and not said
-            assert sorted(_file("out/loans.parquet")[1])[-1] == (39, "late")
-        else:
-            assert len(said) == 1 and code == int(not DUCKDB_2)  # 1.5 stops at an unknown key
+        columns = {"id": "bigint", **more}
+        document = contract(version, columns=columns, streams=["in/*.ndjson"], mode=mode)
+        before = version in BEFORE and DUCKDB_2
+        taken = bool(more) or mode == "full_refresh" or not before
+        assert load(document, work) == 0
+        assert sorted(_file("out/loans.parquet")[1])[-1] == ((39, "late") if taken else (39,))
+        assert len(lines(caplog, "duckdb.late_values.left_out")) == (0 if taken else 1)
 
     @pytest.mark.parametrize("version", VERSIONS)
     @pytest.mark.parametrize(
@@ -740,7 +741,7 @@ class TestJsonFiles:
         def fails(*_args: Any, **_options: Any) -> str:
             raise duckdb.IOException("the address of zebracorn did not answer")
 
-        monkeypatch.setattr(_declared_types, "json_read", fails)
+        monkeypatch.setattr(_late_read, "json_read", fails)
         put("parcels.ndjson", _nulls("returned", 3))
         document = contract(version, columns={"id": "bigint"}, streams=["parcels.ndjson"])
         assert load(document, work) == 0
@@ -766,8 +767,9 @@ class TestJsonFiles:
 
         def second_read_is_later(*args: Any) -> Any:
             sql, taken = real(*args)
-            assert sql.count("parcels.ndjson', columns=") == 1
-            return sql.replace("parcels.ndjson', columns=", "later.ndjson', columns="), taken
+            text = "parcels.ndjson', records=true, columns="
+            assert sql.count(text) == 1
+            return sql.replace(text, text.replace("parcels", "later")), taken
 
         monkeypatch.setattr(_declared_types, "_typed_json", second_read_is_later)
         assert load(document, work) == 1

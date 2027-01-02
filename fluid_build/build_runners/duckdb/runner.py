@@ -80,6 +80,7 @@ from fluid_build.providers._duckdb_sandbox import (
     secure_duckdb_connect,
     workspace_grant,
 )
+from fluid_build.providers._duckdb_types import quoted
 from fluid_build.providers._object_store_policy import (
     ObjectStoreNotAllowedError,
     check_object_store_location,
@@ -113,7 +114,8 @@ from .._source_format import (
     stream_address,
     stream_format,
 )
-from . import _declared_types, _glue_partitions, _rows_alone
+from . import _declared_types, _glue_partitions, _late_read, _late_values, _rows_alone
+from ._late_csv import CSV_QUOTE
 
 if TYPE_CHECKING:
     from fluid_build.api.state import Cursor
@@ -1240,7 +1242,7 @@ def _union_select(
     path = quote_ansi_string_literal(out_path)
     if fmt == "csv":
         # Text round-trips as text: ``007`` and ``01234`` must not come back as integers.
-        old = f"SELECT * FROM read_csv({path}, header = true, all_varchar = true)"
+        old = f"SELECT * FROM read_csv({path}, all_varchar = true, {_CSV_AS_WRITTEN})"
         names = [d[0] for d in con.execute(f"SELECT * FROM {new_relation} LIMIT 0").description]
         cols = ", ".join(
             f'CAST("{n.replace(chr(34), chr(34) * 2)}" AS VARCHAR) AS "{n.replace(chr(34), chr(34) * 2)}"'
@@ -1280,15 +1282,23 @@ def _union_select(
                 doc=doc_url(),
                 code="incremental_append_json_undeclared_column",
             )
-        spec = ", ".join(f"{quote_ansi_string_literal(n)}: '{t}'" for n, t in declared.items())
+        # Each of these is written back as it is in the file, beside the new values as JSON.
+        described = con.execute(f"DESCRIBE SELECT * FROM {new_relation}").fetchall()
+        new_types = {str(row[0]): str(row[1]) for row in described}
+        kept = _declared_types.kept_as_they_are(con, path, declared, new_types)
+        read_as = {**declared, **dict.fromkeys(kept, "JSON")}
+        spec = ", ".join(f"{quote_ansi_string_literal(n)}: '{t}'" for n, t in read_as.items())
         old = (
             f"SELECT * FROM read_json({path}, format = 'newline_delimited', "
             f"columns = {{{spec}}})"
         )
-        new = f"SELECT * FROM {new_relation}"
+        columns = [quoted(n) for n in names if n in kept]
+        as_json = ", ".join(f"to_json({column}) AS {column}" for column in columns)
+        new = f"SELECT *{f' REPLACE ({as_json})' if as_json else ''} FROM {new_relation}"
     else:
         old = f"SELECT * FROM read_parquet({path})"
         new = f"SELECT * FROM {new_relation}"
+        old, new = _declared_types.beside_json(con, old, new, declared_columns)
         _declared_types.refuse_changing_append(con, old, new, declared_columns, stops)
     return f"{old} UNION ALL BY NAME {new}"
 
@@ -1380,7 +1390,7 @@ def _old_rows_sql(path: str, fmt: str, json_columns: Optional[Dict[str, str]]) -
     text, json by its declared types, parquet as stored."""
     lit = quote_ansi_string_literal(path)
     if fmt == "csv":
-        return f"SELECT * FROM read_csv({lit}, header = true, all_varchar = true)"
+        return f"SELECT * FROM read_csv({lit}, all_varchar = true, {_CSV_AS_WRITTEN})"
     if fmt in ("json", "ndjson"):
         spec = ", ".join(
             f"{quote_ansi_string_literal(n)}: '{t}'" for n, t in (json_columns or {}).items()
@@ -1548,6 +1558,10 @@ def _append_to_file(
 
 #: The file extension DuckDB gives a partition's files, by reader.
 _READER_EXT = {"read_parquet": "parquet", "read_csv_auto": "csv", "read_json_auto": "json"}
+#: How ``COPY`` writes a CSV file, told to the reader of it: from the first rows alone, DuckDB
+#: takes a file whose only text in quotes comes further down for one without quotes, and a file of
+#: one column with ``a;b`` in it for one of two.
+_CSV_AS_WRITTEN = f"header = true, delim = ',', {CSV_QUOTE}"
 
 
 def _partition_glob(out_path: str, keys: Sequence[str], ext: str) -> str:
@@ -1560,10 +1574,11 @@ def _partition_glob(out_path: str, keys: Sequence[str], ext: str) -> str:
 def _landed_relation(out_path: str, reader: str, partition_by: Sequence[str]) -> str:
     """``reader(...)`` over what a stream landed: the file, or the partition files of
     the table's layout, with the partition columns read back from their paths."""
+    told = f", {_CSV_AS_WRITTEN}" if reader == "read_csv_auto" else ""
     if not partition_by:
-        return f"{reader}({quote_ansi_string_literal(out_path)})"
+        return f"{reader}({quote_ansi_string_literal(out_path)}{told})"
     files = _partition_glob(out_path, partition_by, _READER_EXT.get(reader, "parquet"))
-    return f"{reader}({quote_ansi_string_literal(files)}, hive_partitioning = true)"
+    return f"{reader}({quote_ansi_string_literal(files)}, hive_partitioning = true{told})"
 
 
 def _list_files(ctx: RunContext, con: Any, pattern: str) -> List[str]:
@@ -1625,7 +1640,8 @@ def _landed_relation_of(
             if on_s3:
                 refuse_unreadable_names(files)
             names = ", ".join(quote_ansi_string_literal(name) for name in files)
-            return f"{reader}([{names}], hive_partitioning = true)"
+            told = f", {_CSV_AS_WRITTEN}" if reader == "read_csv_auto" else ""
+            return f"{reader}([{names}], hive_partitioning = true{told})"
     return _landed_relation(out_path, reader, partition_by)
 
 
@@ -2054,17 +2070,94 @@ def _select_for_stream(con: Any, ctx: RunContext, stream: str) -> str:
     """The ``SELECT`` of ``stream`` on ``con``, the run's connection with the source attached,
     with the declared types where they apply (:mod:`._declared_types`)."""
     select_sql = _source_select(con, ctx, stream)
-    if _declared_types.reader_of(ctx, stream) is None:
+    reader = _declared_types.reader_of(ctx, stream)
+    if reader is None:
         return select_sql  # a source with its own types: the contract is not asked
-    return _declared_types.select_as_declared(
+    expose = _build_expose(ctx)
+    read_sql = _declared_types.select_as_declared(
         con,
         ctx,
         stream,
         select_sql,
         lambda: _source_select(con, ctx, _first_stream(ctx)),
-        _build_expose(ctx),
+        expose,
         _json_column_type,
     )
+    if reader == "sqlite":
+        return read_sql  # a table has one type for a column
+    return _late_read.whole_read(_stream(con, ctx, stream, reader), select_sql, read_sql)
+
+
+def _stream(con: Any, ctx: RunContext, stream: str, reader: str) -> _late_read.Stream:
+    return _late_read.Stream(
+        con=con,
+        ctx=ctx,
+        name=stream,
+        reader=reader,
+        expose=_build_expose(ctx),
+        map_type=_json_column_type,
+        cursor=(ctx.source.cursor_field or "").lower(),
+        watched=_watched_columns(ctx),
+        table=functools.partial(_table_of, ctx, stream),
+    )
+
+
+def _watched_columns(ctx: RunContext) -> FrozenSet[str]:
+    """The columns, lower-cased, that something stands on: the cursor, a mask, a partition, a check.
+    A late value of them changes none of the others (:mod:`._late_values`)."""
+    from .._acquisition_common import own_build_properties
+    from .._masking import masked_column_types
+
+    try:
+        properties = own_build_properties(ctx, "duckdb")
+    except ValueError:  # the run is refused for it, and a fingerprint alone needs no gate
+        properties = {}
+    gates = (properties.get("quality") or {}).get("gates") or []
+    gates = [gate for gate in gates if _is_checked(gate)]
+    names = [
+        ctx.source.cursor_field or "",
+        *masked_column_types(_build_expose(ctx)),
+        *_partition_columns(ctx),
+        *(str(gate.get("column") or "") for gate in gates),
+        *(str(name) for gate in gates for name in gate.get("columns") or []),
+    ]
+    return frozenset(name.split(".")[0].lower() for name in names if name)
+
+
+def _table_of(ctx: RunContext, stream: str) -> _late_values.Table:
+    """What an incremental load of ``stream`` adds rows to, as far as it is known without asking a
+    cloud: a Parquet file has types, and a CSV file or one that is not there yet has none. The rows
+    of a CSV or JSON file stay as they are (:func:`_union_select`), and a JSON file takes declared
+    columns only. The look has a connection of its own: the one of the schema gate cannot read the
+    place."""
+    fmt = (ctx.sink.format or "parquet").lower()
+    if (
+        ctx.source.mode is not AcquisitionMode.INCREMENTAL_APPEND
+        or _partition_columns(ctx)
+        or _bigquery_target(ctx) is not None
+        or _is_databricks_binding(ctx)
+    ):
+        return _late_values.Table(None)
+    path = _resolve_destination_path(ctx, stream, fmt, Path(ctx.workdir) / "out")
+    if _is_remote_uri(path):
+        return _late_values.Table(None)
+    if fmt in ("json", "ndjson"):
+        declared = ((_build_expose(ctx) or {}).get("contract") or {}).get("schema") or []
+        names = {str(c["name"]).lower() for c in declared if isinstance(c, dict) and c.get("name")}
+        return _late_values.Table({}, frozenset(names), "JSON")
+    if fmt == "csv":
+        return _late_values.Table({}, None, "VARCHAR")
+    if not Path(path).is_file():
+        return _late_values.Table({})
+    read = f"SELECT * FROM read_parquet({quote_ansi_string_literal(path)})"
+    con = _connect_for_destination(ctx)
+    try:
+        types = _declared_types.types_of_values(con, read)
+    except Exception:  # noqa: BLE001 - the append itself says why the file cannot be read
+        return _late_values.Table(None)
+    finally:
+        con.close()
+    return _late_values.Table(types)
 
 
 def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
@@ -2077,9 +2170,10 @@ def _source_select(con: Any, ctx: RunContext, stream: str) -> str:
         opts = dict(ctx.source.reader.options) if ctx.source.reader else {}
         build = _build_select_for_http if kind == "http" else _build_select_for_filesystem
         select_sql = build(uri, fmt, opts)
-        if _declared_types.reader_of(ctx, stream) == "json":
-            return _declared_types.json_of_every_record(con, ctx, stream, select_sql)
-        return select_sql
+        reader = _declared_types.reader_of(ctx, stream)
+        if reader not in ("csv", "json"):
+            return select_sql
+        return _late_read.first_read(_stream(con, ctx, stream, reader), select_sql)
     if kind == "postgres":
         select_sql = _build_select_for_postgres(
             stream, alias=_postgres_alias_for_build(ctx.build_id)
@@ -2248,6 +2342,35 @@ def _late_split_plan(ctx: RunContext) -> Optional[Tuple[str, float]]:
     return column, float(policy["allowed_lateness_seconds"])
 
 
+def _rows_to_split(con: Any, path: str, fmt: str, event_time_column: str) -> str:
+    """The ``SELECT`` of the landed file at ``path`` (a SQL literal) for the split of its late rows.
+    The file is written again from it, so a value of a CSV or JSON file is taken as it is there, and
+    not as the type that DuckDB guesses: the text ``10.50`` would come back as ``10.5``. Only the
+    event time is DuckDB's own, which knows more spellings of a date than a cast, and the offset of
+    a time."""
+    if fmt == "csv":
+        guessed = f"SELECT * FROM read_csv_auto({path}, {_CSV_AS_WRITTEN})"
+        as_written = f"SELECT * FROM read_csv({path}, all_varchar = true, {_CSV_AS_WRITTEN})"
+    elif fmt in ("json", "ndjson"):
+        guessed = json_read(con, f"SELECT * FROM read_json_auto({path})")
+        described = con.execute(f"DESCRIBE {guessed}").fetchall()
+        listed = ", ".join(f"{quote_ansi_string_literal(str(r[0]))}: 'JSON'" for r in described)
+        as_written = (
+            f"SELECT * FROM read_json({path}, format = 'newline_delimited', columns = {{{listed}}})"
+        )
+    else:
+        return f"SELECT * FROM read_parquet({path})"
+    names = [str(row[0]) for row in con.execute(f"DESCRIBE {guessed}").fetchall()]
+    found = [name for name in names if name.lower() == event_time_column.lower()]
+    if not found:
+        return guessed  # the splitter says so, and nothing is written again
+    column = quoted(found[0])
+    return (
+        f"SELECT v.* REPLACE (w.{column} AS {column}) "
+        f"FROM ({as_written}) AS v POSITIONAL JOIN ({guessed}) AS w"
+    )
+
+
 def _enforce_late_arrival_split(
     ctx: RunContext,
     stream_results: List[StreamResult],
@@ -2318,10 +2441,7 @@ def _enforce_late_arrival_split(
                 # overwrite the main file + write the late-events file.
                 quoted_main = quote_ansi_string_literal(str(main_path_obj))
                 quoted_late = quote_ansi_string_literal(str(late_path_obj))
-                landed_rows = f"SELECT * FROM {reader_func}({quoted_main})"
-                if reader_func == "read_json_auto":
-                    # The file is written again from what is read here.
-                    landed_rows = json_read(con, landed_rows)
+                landed_rows = _rows_to_split(con, quoted_main, fmt, event_time_column)
                 con.execute(f"CREATE OR REPLACE TABLE __la_main AS {landed_rows}")
                 # The splitter appends to a side table that exists. The stream before this one
                 # left its late rows there, and maybe other columns.
@@ -2370,7 +2490,12 @@ def _enforce_late_arrival_split(
                         str(late_path_obj),
                         fmt,
                         "__la_side",
-                        _json_append_columns(ctx) if fmt in ("json", "ndjson") else None,
+                        # As the values of this run are read: each as it is in the file.
+                        (
+                            dict.fromkeys(_json_append_columns(ctx), "JSON")
+                            if fmt in ("json", "ndjson")
+                            else None
+                        ),
                         ctx.run_id,
                         lock_dir,
                         stops=_declared_types.stops_at_a_changed_value(ctx),
@@ -2562,6 +2687,13 @@ def unchecked_gates(gates: List[Dict[str, Any]]) -> List[str]:
             if not _build_quality_predicates([gate])[0]:
                 unchecked.append(_gate_name(_gate_entry(index, gate)))
     return unchecked
+
+
+def _is_checked(gate: Dict[str, Any]) -> bool:
+    try:
+        return bool(_build_quality_predicates([gate])[0])
+    except ValueError:  # a name that cannot be used: the run refuses it
+        return True
 
 
 def _gate_failures(
@@ -4335,9 +4467,7 @@ def _count_file_rows(path: str, sink_format: str) -> int:
     ]
     con = secure_duckdb_connect(":memory:", allow=DuckDBAllowlist.none().with_paths(path))
     try:
-        row = first_row(
-            con.execute(f"SELECT COUNT(*) FROM {reader}({quote_ansi_string_literal(path)})")
-        )
+        row = first_row(con.execute(f"SELECT COUNT(*) FROM {_landed_relation(path, reader, ())}"))
     finally:
         con.close()
     return int(row[0]) if row else 0

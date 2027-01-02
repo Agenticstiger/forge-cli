@@ -1,7 +1,8 @@
 # Copyright 2025 Agentics Transformation Limited
 # SPDX-License-Identifier: Apache-2.0
 
-"""The types that DuckDB names, such as ``STRUCT(id BIGINT, tags VARCHAR[])``, as trees."""
+"""The types that DuckDB names, such as ``STRUCT(id BIGINT, tags VARCHAR[])``, as trees, and the
+names of columns in its SQL."""
 
 from __future__ import annotations
 
@@ -13,6 +14,12 @@ from typing import Any, Dict, List, Tuple, Union
 Tree = Union[str, Tuple[Any, ...]]
 NO_VALUE = '"NULL"'
 _PART = re.compile(r'"(?:[^"]|"")*"|\[\d*\]|[(),]|[^\s(),"\[\]]+')
+
+
+def quoted(name: str) -> str:
+    """``name``, a column of a source, in the SQL of DuckDB, whatever is in it: the header of a
+    spreadsheet can hold a line end. (``quote_identifier_for`` refuses such a name.)"""
+    return '"' + name.replace('"', '""') + '"'
 
 
 def tree_of(said: str) -> Tree:
