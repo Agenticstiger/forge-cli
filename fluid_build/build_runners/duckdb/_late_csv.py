@@ -34,7 +34,7 @@ from typing import (
     Tuple,
 )
 
-from fluid_build.providers._duckdb_compat import first_row, names_several_files
+from fluid_build.providers._duckdb_compat import first_row, names_several_files, one_row
 from fluid_build.providers._duckdb_types import quoted as _column
 from fluid_build.providers._sql_safety import quote_ansi_string_literal as _quoted
 
@@ -419,6 +419,9 @@ def by_name(con: Any, select_sql: str) -> List[str]:
     return [with_option(f"{call}{off})", ", ".join(["union_by_name=true", *way])) for way in ways]
 
 
+_NO_PATTERN = re.compile(r"\[([*?\[])\]")
+
+
 def as_a_file(name: str) -> str:
     """``name``, as DuckDB lists it, in its SQL, where ``a[1].csv`` is a pattern for ``a1.csv``."""
     return _quoted(glob.escape(name))
@@ -451,15 +454,57 @@ def sizes_of(con: Any, files: Sequence[str]) -> Dict[str, int]:
     return {file: found.get(file, 1) for file in files}
 
 
+def lines_before_the_header(con: Any, select_sql: str) -> int:
+    """How many lines DuckDB leaves out before the header of the first of several files, where the
+    read does not say it. DuckDB 2.0 leaves out as many of a later file that has none."""
+    call, options = _call_and_options(select_sql)
+    said = re.search(r", skip\s*:?=", options, re.IGNORECASE)
+    if said or is_on(select_sql, "union_by_name") or not names_several_files(con, select_sql):
+        return 0
+    return _lines_of(con, _first_file(con, call.split("(", 1)[1]), options)
+
+
+def rows_of(con: Any, select_sql: str) -> int:
+    return int(one_row(con.execute(f"SELECT count(*) FROM ({select_sql})"))[0])  # nosec B608
+
+
+def files_that_lose_rows(con: Any, select_sql: str, rows: int) -> List[str]:
+    """The later files without a line before their header, where the read has fewer rows, ``rows``,
+    than the one by name, in which each file is read with its own."""
+    call, options = _call_and_options(select_sql)
+    later = _files(con, call.split("(", 1)[1])[1:]
+    bare = [file for file in later if not _lines_of(con, as_a_file(file), options)]
+    return bare if bare and rows < rows_of(con, by_name(con, select_sql)[0]) else []
+
+
+def _lines_of(con: Any, file: str, options: str) -> int:
+    asked = f"SELECT SkipRows FROM sniff_csv({file}{options})"  # nosec B608
+    return int((first_row(con.execute(asked)) or (0,))[0])
+
+
+def _files(con: Any, files: str, most: str = "") -> List[str]:
+    """The names of ``files``, the argument of a read, which is no URL."""
+    if files.startswith("["):  # as :func:`files_with_a_byte` writes them
+        rows = con.execute(f"SELECT unnest({files}){most}").fetchall()  # nosec B608
+        return [_NO_PATTERN.sub(r"\1", str(row[0])) for row in rows]
+    rows = con.execute(f"SELECT file FROM glob({files}){most}").fetchall()  # nosec B608
+    return [str(row[0]) for row in rows]
+
+
+def _first_file(con: Any, files: str) -> str:
+    """The first of ``files``, the argument of a read, in SQL. A URL is one file."""
+    if re.match(r"'https?:", files, re.IGNORECASE):
+        return files
+    return as_a_file((_files(con, files, " LIMIT 1") or [""])[0])
+
+
 def _of_the_first_file(con: Any, files: str, options: str) -> Dict[str, str]:
     """What DuckDB finds out about the first of ``files``, the argument of a read, as the options of
     one, but for what ``options`` name."""
-    listed = f"unnest({files})" if files.startswith("[") else f"file FROM glob({files})"
     try:
-        file = first_row(con.execute(f"SELECT {listed} LIMIT 1"))  # nosec B608
         sniffed = con.execute(
             f"SELECT {', '.join(_DIALECT)} "  # nosec B608
-            f"FROM sniff_csv({as_a_file(str(file[0] if file else ''))}{options})"
+            f"FROM sniff_csv({_first_file(con, files)}{options})"
         )
         found = first_row(sniffed) or ()
     except Exception:  # noqa: BLE001 - the read by name then finds it out, or fails

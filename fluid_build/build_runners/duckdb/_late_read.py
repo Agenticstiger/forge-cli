@@ -171,6 +171,7 @@ def _json_as_a_whole(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Wh
 
 def _csv_as_written(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Why]]:
     con, ctx = stream.con, stream.ctx
+    select_sql = _with_every_row(stream, select_sql)
     declared = _declared_types.declared_ducks(stream.expose, stream.map_type)
     numbers = frozenset(name for name, duck in declared.items() if _declared_types.is_number(duck))
     folders = _declared_types.folder_keys(con, ctx, stream.name, "csv")
@@ -198,6 +199,47 @@ def _csv_as_written(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Why
     # What a DESCRIBE of it would say: it is not asked, as that fetches a URL once more.
     _declared_types.described_as(ctx, sql, stream.describe(select_sql), late.taken)
     return sql, late.left
+
+
+def _with_every_row(stream: Stream, select_sql: str) -> str:
+    """The read of several CSV files of which the first one has lines before its header. Where
+    DuckDB leaves out as many of a file that has none, each file is read with its own lines from
+    FLUID 0.8 on, and before that a warning names the files."""
+    con = stream.con
+    lines = _late_csv.lines_before_the_header(con, select_sql)
+    if not lines:
+        return select_sql
+    try:
+        rows = twice(lambda: _late_csv.rows_of(con, select_sql))
+    except Exception:  # noqa: BLE001 - the run's own read says why
+        return select_sql
+    files = _late_csv.files_that_lose_rows(con, select_sql, rows)
+    if not files:
+        return select_sql
+    what = (
+        f"file {named(files)}: {lines} line(s) at the start are left out, as in the first "
+        "file, which has them before its header. Here they are the header and rows."
+    )
+    way_out = "Take them out of the first file, or write as many in each file."
+    if not stream.newer:
+        LOG.warning(
+            "duckdb.csv.lines_left_out stream=%s %s %s From FLUID 0.8 on each file is read with "
+            "its own.",
+            stream.name,
+            what,
+            way_out,
+        )
+        return select_sql
+    sql = _late_csv.by_name(con, select_sql)[0]
+    first, every = types_of(stream.describe(select_sql)), types_of(stream.describe(sql))
+    # A date that the later file writes otherwise is a text by name.
+    dates = [name for name, said in first.items() if said.startswith(("DATE", "TIME"))]
+    if all(every.get(name) == first[name] for name in dates):
+        return sql
+    raise DeclaredValueError(
+        f"{what} Nothing of stream '{stream.name}' was written and its position did not move. "
+        f"{way_out}"
+    )
 
 
 def _file_names(ctx: Any) -> List[str]:
