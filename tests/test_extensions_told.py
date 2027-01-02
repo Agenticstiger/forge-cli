@@ -8,7 +8,6 @@ contract that was told lists the names and holds none."""
 from __future__ import annotations
 
 import copy
-import json
 import logging
 import socket
 from pathlib import Path
