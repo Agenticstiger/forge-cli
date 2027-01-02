@@ -162,7 +162,7 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for variable, value in {
         "HOME": str(tmp_path / "home"),
         "COLUMNS": "200",
-        "DMM_API_KEY": "example-key-not-real",
+        "DMM_API_KEY": "example-key-not-real",  # pragma: allowlist secret - made up
         "FLUID_DISTORTION_MARKERENV": SECRET,
         "FLUID_DISTORTION_SECRET": SECRET,
         "AWS_EC2_METADATA_DISABLED": "true",
