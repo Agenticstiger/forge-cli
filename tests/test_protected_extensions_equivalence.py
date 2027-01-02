@@ -308,6 +308,7 @@ def test_the_port_starts_for_the_same_consumers(
 
 
 @pytest.mark.parametrize("written", [True, False], ids=["as written", "for the engines"])
+@pytest.mark.usefixtures("in_a_scratch_directory")
 def test_the_port_answers_the_same_in_a_program(tmp_path: Path, written: bool) -> None:
     pytest.importorskip("mcp")
     from fluid_build.output_ports.mcp import OutputPortMcpServer, OutputPortPolicy
