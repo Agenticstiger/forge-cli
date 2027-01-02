@@ -29,7 +29,7 @@ from tests.build_runners.test_sink_changes import _contract as sink_contract
 from tests.spark.conftest import CONTRACT as SPARK_STREAM
 from tests.spark.package_fixtures import PACKAGE_CONTRACT
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 ROOT = Path(__file__).parents[1]
 PREVIEW = "0.8.0-preview.1"

@@ -22,7 +22,7 @@ from fluid_build.cli import main
 from tests.build_runners.test_sink_changes import _contract as cdc_contract
 from tests.spark.conftest import CONTRACT as SPARK_STREAM
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 PREVIEW = "0.8.0-preview.1"
 STREAMS, SPARK, KAFKA = ext.STREAMS, ext.SPARK, ext.KAFKA

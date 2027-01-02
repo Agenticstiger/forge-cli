@@ -26,7 +26,7 @@ from fluid_build.streaming.compiler import lane_config, managed_builds
 from tests.spark.conftest import CONTRACT as SPARK_STREAM
 from tests.test_stream_extensions_equivalence import _topics
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 ROOT = Path(__file__).parents[1]
 PREVIEW = "0.8.0-preview.1"
