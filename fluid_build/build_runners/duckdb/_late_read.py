@@ -157,6 +157,9 @@ def first_read(stream: Stream, select_sql: str) -> str:
 
 def _json_as_a_whole(stream: Stream, select_sql: str) -> Tuple[str, Dict[str, Why]]:
     """The read of every record, where it only has more than ``select_sql``."""
+    select_sql = _declared_types.columns_of_records(
+        stream.con, stream.ctx, stream.name, select_sql, stream.expose
+    )
     sql = select_sql
     if not stream.adds:
         sql = json_read(stream.con, select_sql, stream.describe, tells=False)

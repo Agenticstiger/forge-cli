@@ -211,7 +211,7 @@ def json_read(
     if every is None and not tells:
         return select_sql
     if every is None:
-        whole = f"{select_sql[:-1]}{_SHAPES[-1]}{_EVERY_RECORD}"
+        whole = f"{select_sql[:-1]}{shapes(select_sql)[-1]}{_EVERY_RECORD}"
         _warn_sample_only(
             [str(row[0]) for row in describe(whole) if str(row[0]) not in sampled],
             "Many fields of these records are in few of them, and with every record DuckDB would "
@@ -263,8 +263,27 @@ def _warn_sample_only(late: Sequence[str], why: str) -> None:
 #: however few records have it and however many there are. By default DuckDB makes one ``MAP`` of
 #: those whose fields are in fewer than a tenth of the records on average, and of more than 200.
 EVERY_FIELD = ", field_appearance_threshold=0, map_inference_threshold=-1"
+#: The option with which a field is one also where it is in few records.
+IN_FEW_RECORDS = ", field_appearance_threshold=0"
 #: What is tried for the types of every record, until the columns are those of the sample.
-_SHAPES = ("", ", field_appearance_threshold=0", EVERY_FIELD)
+_SHAPES = ("", IN_FEW_RECORDS, EVERY_FIELD)
+
+
+#: The option with which each of more than 200 fields is one, where they are in many records.
+MANY_FIELDS = ", map_inference_threshold=1000000000"
+
+
+def objects_of(select_sql: str) -> str:
+    """``select_sql``, the read of a JSON file, with each record as it is, in a column ``json``. No
+    value of it is cast, so none of another kind ends the read."""
+    return re.sub(r"read_json(?:_auto)?\(", "read_json_objects(", select_sql, count=1)
+
+
+def shapes(select_sql: str) -> Sequence[str]:
+    """What can be added to ``select_sql``, the read of a JSON file, for other columns."""
+    if IN_FEW_RECORDS in select_sql:
+        return _SHAPES[:1]
+    return _SHAPES[:-1] if MANY_FIELDS in select_sql else _SHAPES
 
 
 def types_of_every_record(
@@ -278,7 +297,7 @@ def types_of_every_record(
     file, and these types. ``None`` where DuckDB would then read as a map what is an object, or the
     whole record, for the records that gave the types ``first``. With ``maps``, a map of these can
     be an object in the types."""
-    for shape in _SHAPES:
+    for shape in shapes(select_sql):
         whole = f"{select_sql[:-1]}{shape}{_EVERY_RECORD}"
         found = {str(row[0]): str(row[1]) for row in describe(whole)}
         if _keeps_the_shape(first, found):
@@ -574,12 +593,15 @@ def storage_compat_config(version: Tuple[int, int, int]) -> Dict[str, str]:
 
 __all__ = [
     "EVERY_FIELD",
+    "IN_FEW_RECORDS",
+    "MANY_FIELDS",
     "NO_ROWS_TO_WRITE",
     "STORAGE_COMPATIBILITY_VERSION",
     "first_row",
     "has_no_value",
     "json_read",
     "json_view",
+    "objects_of",
     "one_row",
     "query_relation",
     "reads_every_record",

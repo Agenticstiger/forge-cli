@@ -26,10 +26,11 @@ from fluid_build._errors import FluidUserError
 from fluid_build._schema_versions import from_08_on
 from fluid_build.api.schema import EvolutionAction, SchemaColumn, SchemaPolicy
 from fluid_build.providers._duckdb_compat import (
-    EVERY_FIELD,
+    MANY_FIELDS,
     has_no_value,
     names_several_files,
     reads_every_record,
+    shapes,
     types_of_every_record,
 )
 from fluid_build.providers._duckdb_types import (
@@ -178,6 +179,53 @@ def without_a_row(expose: Optional[Mapping[str, Any]], map_type: MapType) -> Opt
 
 
 _NO_ROW = " WHERE false"
+
+
+def is_one_map(con: Any, ctx: Any, select_sql: str) -> bool:
+    """Whether ``select_sql``, the read of a JSON source, gives one map of each record, in a column
+    ``json``. A field of that name can be a map too, and then DuckDB finds records."""
+    rows = [(str(row[0]), str(row[1])) for row in describe(con, ctx, select_sql)]
+    if len(rows) != 1 or rows[0][0] != "json" or not rows[0][1].startswith("MAP("):
+        return False
+    try:
+        describe(con, ctx, f"{select_sql[:-1]}, records=true)")
+    except Exception:  # noqa: BLE001 - it expects records, and there are none
+        return True
+    return False
+
+
+def columns_of_records(
+    con: Any, ctx: Any, stream: str, select_sql: str, expose: Optional[Mapping[str, Any]]
+) -> str:
+    """``select_sql``, the read of a JSON source, with a column for each key of its records where
+    the contract declares columns and DuckDB makes one map of a record, as it has more than 200
+    keys. A record stays a map where these are data, each of them in few records, or where the
+    contract declares no column. A warning says so then."""
+
+    declared = [name.lower() for name, _said in _columns(expose)]
+    if "json" in declared or not is_one_map(con, ctx, select_sql):
+        return select_sql
+    of_each_key = f"{select_sql[:-1]}{MANY_FIELDS})"
+    if is_one_map(con, ctx, of_each_key):
+        why = (
+            "DuckDB takes the keys for data, as each of them is in few records, or one is empty. No "
+            "declared column is read. Put these keys into one object of the record, and declare "
+            "that as json."
+        )
+    elif declared:
+        return of_each_key
+    else:
+        why = (
+            "DuckDB does that with more than 200 keys. Declare the columns in the expose's "
+            "contract.schema."
+        )
+    LOG.warning(
+        "duckdb.json.records_as_map stream=%s: a record lands in one column 'json', as a map of "
+        "its keys. %s",
+        stream,
+        why,
+    )
+    return select_sql
 
 
 def has_no_row(select_sql: str) -> bool:
@@ -945,7 +993,7 @@ def _types_over_the_first_files(
 ) -> Dict[str, str]:
     """``{column: type}`` over every record of the files that DuckDB looks at."""
     types: Dict[str, str] = {}
-    for shape in ("", EVERY_FIELD):
+    for shape in dict.fromkeys(("", shapes(select_sql)[-1])):
         rows = describe(con, ctx, f"{select_sql[:-1]}{shape}, sample_size=-1)")
         types = {str(r[0]): str(r[1]) for r in rows}
         if types.keys() >= guesses.keys():
