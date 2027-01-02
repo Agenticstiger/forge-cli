@@ -105,7 +105,12 @@ def test_the_schema_and_the_table_have_the_same_members(name: str) -> None:
         declared = set()
         for member, shape in defs[where]["properties"].items():
             nested = member == "airflow"
-            declared |= {f"{member}/{n}" for n in shape["properties"]} if nested else {member}
+            if nested:  # one that the schema refuses whatever it says is no part
+                declared |= {
+                    f"{member}/{n}" for n, s in shape["properties"].items() if "not" not in s
+                }
+            else:
+                declared.add(member)
         assert declared == rows
 
 
@@ -120,7 +125,6 @@ OLD_PLACES = [
         ext.OPERATIONS,
         ("airflow", "poolPerOutputTable"),
     ),
-    (("orchestration", "airflow", "taskRunner"), (), ext.OPERATIONS, ("airflow", "taskRunner")),
     (
         ("builds", 0, "execution", "orchestration", "airflow", "taskRunner"),
         ("builds", 0),
@@ -185,8 +189,12 @@ def test_the_containers_are_no_tool_part(version: str) -> None:
 # ── an Airflow setting needs its orchestrator ─────────────────────────────────
 
 
-def _with_runner(at: str, orchestration: Any) -> Dict[str, Any]:
-    content = {ext.OPERATIONS: {"airflow": {"taskRunner": {"kind": "bash"}}}}
+#: An Airflow setting that each object may have.
+_SETTING = {"contract": {"poolPerOutputTable": True}, "build": {"taskRunner": {"kind": "bash"}}}
+
+
+def _with_setting(at: str, orchestration: Any) -> Dict[str, Any]:
+    content = {ext.OPERATIONS: {"airflow": dict(_SETTING[at])}}
     if at == "contract":
         contract: Dict[str, Any] = {"fluidVersion": PREVIEW, "extensions": content}
         if orchestration is not None:
@@ -200,28 +208,29 @@ def _with_runner(at: str, orchestration: Any) -> Dict[str, Any]:
 
 @pytest.mark.parametrize("at", ["contract", "build"])
 @pytest.mark.parametrize("orchestration", [None, {}, {"mode": "generated"}], ids=str)
-def test_a_task_runner_without_an_engine_is_refused(at: str, orchestration: Any) -> None:
-    contract = _with_runner(at, orchestration)
+def test_an_airflow_setting_without_an_engine_is_refused(at: str, orchestration: Any) -> None:
+    contract = _with_setting(at, orchestration)
 
     with pytest.raises(ext.ExtensionNotRead) as refused:
         ext.for_engines(contract)
 
     owner = () if at == "contract" else ("builds", 0)
-    assert refused.value.path == (*owner, "extensions", ext.OPERATIONS, "airflow", "taskRunner")
+    (member,) = _SETTING[at]
+    assert refused.value.path == (*owner, "extensions", ext.OPERATIONS, "airflow", member)
     place = "orchestration" if at == "contract" else "execution.orchestration"
     assert f"this needs {place}.engine" in refused.value.why
 
 
 @pytest.mark.parametrize("at", ["contract", "build"])
 def test_an_engine_makes_no_schedule_of_its_own(at: str) -> None:
-    contract = _with_runner(at, {"engine": "airflow"})
+    contract = _with_setting(at, {"engine": "airflow"})
 
     read = ext.for_engines(contract)
 
     node = read if at == "contract" else read["builds"][0]["execution"]
     assert node["orchestration"] == {
         "engine": "airflow",
-        "airflow": {"taskRunner": {"kind": "bash"}},
+        "airflow": _SETTING[at],
     }
     assert ext.as_written(read) == contract
 
@@ -257,7 +266,7 @@ def test_the_parents_that_a_part_needs_are_made_and_taken_away_again() -> None:
 @pytest.mark.parametrize(
     "content, said",
     [
-        ({"airflow": []}, "airflow: this is an object, with poolPerOutputTable or taskRunner."),
+        ({"airflow": []}, "airflow: this is an object, with poolPerOutputTable."),
         ({"airflow": {"dagId": "x"}}, "airflow/dagId: this extension has no such member here."),
         ({"taskRunner": {}}, "taskRunner: this extension has no such member here."),
     ],
@@ -357,3 +366,100 @@ def test_an_unknown_container_before_0_8_is_refused_as_it_was() -> None:
     assert errors and "packaging (invalid-container-kind)" in errors[0] and warnings == []
     with pytest.raises(PackagingError):
         resolve_packaging(contract)
+
+
+# ── a task runner of the contract ─────────────────────────────────────────────
+
+_OF_A_BUILD = (
+    "a task runner is not read at the contract: it is a field of a build, "
+    f"builds[].extensions.{ext.OPERATIONS}.airflow.taskRunner"
+)
+
+
+def _runner_of_the_contract(at: str) -> Dict[str, Any]:
+    runner = {"kind": "bash"}
+    contract: Dict[str, Any] = {
+        "fluidVersion": PREVIEW,
+        "kind": "DataProduct",
+        "id": "bike_trips",
+        "name": "Bike trips",
+        "metadata": {"owner": {"team": "bike-data"}},
+        "exposes": [],
+        "orchestration": {"engine": "airflow"},
+    }
+    if at == "old place":
+        contract["orchestration"]["airflow"] = {"taskRunner": runner}
+    else:
+        contract["extensions"] = {ext.OPERATIONS: {"airflow": {"taskRunner": runner}}}
+    return contract
+
+
+def test_a_task_runner_of_the_contract_is_told_its_place_at_the_old_one() -> None:
+    contract = _runner_of_the_contract("old place")
+
+    ((path, what),) = tool_parts(contract)
+
+    said = message(contract, path, what)
+    assert said == f"/orchestration/airflow/taskRunner: {_OF_A_BUILD}."
+    assert ext.into_extensions({**contract, "fluidVersion": "0.7.7"}) == (
+        {**contract, "fluidVersion": "0.7.7"},
+        [],
+    )
+
+
+def test_a_task_runner_in_the_extension_of_the_contract_is_told_the_same() -> None:
+    contract = _runner_of_the_contract("extension")
+    at = f"/extensions/{ext.OPERATIONS}/airflow/taskRunner"
+
+    result = FluidSchemaManager().validate_contract(copy.deepcopy(contract), offline_only=True)
+
+    assert not result.is_valid
+    (said,) = [error for error in result.errors if "taskRunner" in error]
+    assert said.startswith(at) and _OF_A_BUILD in said, result.errors
+    with pytest.raises(ext.ExtensionNotRead) as refused:
+        ext.for_engines(contract)
+    assert str(refused.value) == f"{at}: {_OF_A_BUILD}"
+
+
+# ── what a move leaves behind ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "old, left",
+    [
+        (
+            {"builds": [{"execution": {"runtime": {"resources": {"computeClass": "s"}}}}]},
+            {"builds": [{}]},
+        ),
+        (
+            {"builds": [{"execution": {"runtime": {"platform": "snowflake", "resources": {}}}}]},
+            {"builds": [{"execution": {"runtime": {"platform": "snowflake", "resources": {}}}}]},
+        ),
+        ({"exposes": [{"iceberg": {"maintenance": {"backend": "glue"}}}]}, {"exposes": [{}]}),
+        (
+            {"orchestration": {"engine": "a", "airflow": {"poolPerOutputTable": True}}},
+            {"orchestration": {"engine": "a"}},
+        ),
+        ({"builds": [{"properties": {"sink": {"changes": "apply"}}}]}, {"builds": [{}]}),
+        (
+            {"builds": [{"properties": {"parameters": {"flink": {"management": "session"}}}}]},
+            {"builds": [{}]},
+        ),
+    ],
+    ids=["resources", "an object that was empty", "iceberg", "airflow", "sink", "flink"],
+)
+def test_a_move_leaves_no_object_that_it_alone_emptied(old: Any, left: Any) -> None:
+    old = {"fluidVersion": "0.7.7", **old}
+
+    new, stayed = ext.into_extensions(old)
+
+    assert stayed == []
+    held = json.loads(json.dumps(new))
+    for node in (held, *held.get("builds", []), *held.get("exposes", [])):
+        node.pop("extensions", None)
+    assert held == {"fluidVersion": "0.7.7", **left}
+    back = {**new, "fluidVersion": PREVIEW}
+    required = [name for name, _place in ext.required_by(back)]
+    if required:
+        back["requiredExtensions"] = required
+    assert ext.as_written(ext.for_engines(back)) == back

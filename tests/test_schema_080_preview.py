@@ -209,6 +209,9 @@ def test_the_base_contract_is_right(manager: FluidSchemaManager, version: str) -
     assert _schema_versions.why_not_act(_contract(version)) is None
 
 
+#: An old place that no extension holds, as no version read anything there.
+_OF_A_BUILD = "orchestration/airflow/taskRunner"
+
 #: The parts an extension of Forge holds, by the place of 0.7.7, and the extension.
 _HELD = {
     "exposes/*/contract/dq/rules/*/type": DATA_RULES,
@@ -227,7 +230,6 @@ _HELD = {
     "exposes/*/contract/schema/*/protobuf": KAFKA,
     "alerts": OPERATIONS,
     "orchestration/airflow/poolPerOutputTable": OPERATIONS,
-    "orchestration/airflow/taskRunner": OPERATIONS,
     "builds/*/execution/orchestration/airflow/poolPerOutputTable": OPERATIONS,
     "builds/*/execution/orchestration/airflow/taskRunner": OPERATIONS,
     "exposes/*/iceberg/maintenance": OPERATIONS,
@@ -252,7 +254,9 @@ def test_a_tool_part_at_its_old_place_stops_in_its_own_words(
         errors = [_tool_parts.message(contract, path, name)]
     assert len(errors) == 1, errors
     assert errors[0].startswith(f"{at}: ")
-    if place in _HELD:  # a part Forge reads: where it stands now
+    if place == _OF_A_BUILD:
+        assert "a task runner is not read at the contract" in errors[0]
+    elif place in _HELD:  # a part Forge reads: where it stands now
         owners = {"builds": "/builds/0/", "exposes": "/exposes/0/"}
         owner = owners.get(place.split("/")[0], "/")
         assert f"stands in the extension {_HELD[place]}, at {owner}" in errors[0]
@@ -418,6 +422,8 @@ def test_fluid_validate_refuses_a_part_the_schema_lets_through(
         if place in _HELD
         else "comes back as an extension of Forge"
     )
+    if place == _OF_A_BUILD:
+        wanted = "it is a field of a build"
     assert wanted in "".join(said.split()) or wanted in said, said
     assert "(1 error(s))" in said, said
 

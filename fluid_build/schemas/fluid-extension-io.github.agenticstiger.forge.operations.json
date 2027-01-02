@@ -598,7 +598,7 @@
           "type": "object",
           "additionalProperties": false,
           "minProperties": 1,
-          "description": "Settings of Airflow, as `orchestration.airflow` of 0.7.7 had them.",
+          "description": "The settings of Airflow for the product.",
           "properties": {
             "poolPerOutputTable": {
               "type": "boolean",
@@ -606,59 +606,8 @@
               "description": "When true, the generated DAG puts each task that writes an output table in a one-slot Airflow pool named after the table (pool_slots 1), so two DAGs that write the same table do not run together. The locking is Airflow's own pool. A build that writes more than one table (a build with no outputs writes every expose) is refused by validate and by the DAG renderer: declare one output per build or split it. `fluid schedule-sync --airflow-url` creates the pools Airflow lacks (and never changes one that exists); without it the generate and sync reports print the `airflow pools set` lines. Off by default: nothing changes in a DAG unless it is set."
             },
             "taskRunner": {
-              "type": "object",
-              "description": "Where this build's scheduled `fluid apply` task runs when `fluid generate schedule` (or `generate artifacts --emit schedule`) writes an Airflow DAG: `bash` (default) on the Airflow worker, `container` in a DockerOperator, `kubernetes` in a KubernetesPodOperator. `image` is the image that holds the checkout and `fluid`, pinned by digest (`name@sha256:<64 hex>`); a tag is refused. Read per build, so one DAG file set may mix kinds. A `--task-kind` or `--task-image` flag beats this block, and `--task-kind bash` turns it off. An image named here must be listed in the operator's FLUID_SCHEDULE_IMAGE_ALLOWLIST (deny unless listed); `--task-image` is exempt. The namespace, Secret, service account, user and variable names are never read from the contract: they stay `--task-*` flags, and `kubernetes` still needs `--task-namespace`. Only the Airflow `fluid apply` DAGs read it; generating for another scheduler is refused. An overlay may set a per-environment digest. `release` (container or kubernetes only) is the absolute path, inside the image, of a sealed release folder: the apply task then runs `fluid apply <release>` from that release instead of the project checkout, and a verify task (`fluid runs verify-release <release>`) runs before it; `fluid apply <release>` verifies the release again. How the release gets into the image (baked in, or mounted) is the operator's. A keepalive or maintenance task needs the checkout, so a release with one is refused. `--task-release` overrides it; it is a path, not a secret, and is not covered by the image allowlist.",
-              "additionalProperties": false,
-              "properties": {
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "bash",
-                    "container",
-                    "kubernetes"
-                  ],
-                  "default": "bash"
-                },
-                "image": {
-                  "type": "string",
-                  "maxLength": 255,
-                  "pattern": "^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?/)?[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}(?![\\s\\S])",
-                  "description": "The image, by digest: name@sha256:<64 lowercase hex>. The operator's allowlist matches the registry path, not the digest, so whoever can push to a listed path can have a contract run that image. An entry without a registry host, such as acme/tool, names docker.io/acme/tool as Docker reads it; a private registry needs a dot, a port or the name localhost."
-                },
-                "release": {
-                  "type": "string",
-                  "maxLength": 512,
-                  "pattern": "^/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*/?(?![\\s\\S])",
-                  "description": "The sealed release folder inside the image, an absolute path whose segments hold only letters, digits, `_`, `.` and `-` and do not start with `.` or `-`. The apply task runs `fluid apply <release>` and a verify task runs first."
-                }
-              },
-              "if": {
-                "anyOf": [
-                  {
-                    "required": [
-                      "image"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "release"
-                    ]
-                  }
-                ]
-              },
-              "then": {
-                "required": [
-                  "kind"
-                ],
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "container",
-                      "kubernetes"
-                    ]
-                  }
-                }
-              }
+              "not": {},
+              "description": "a task runner is not read at the contract: it is a field of a build, builds[].extensions.io.github.agenticstiger.forge.operations.airflow.taskRunner."
             }
           }
         },

@@ -1057,11 +1057,18 @@ def extension_errors(contract: Mapping[str, Any]) -> List[Tuple[Any, Optional[st
         schema = json.loads(path.read_text(encoding="utf-8"))
         errors = schema_validator(schema).iter_errors(contract)
         found.extend(sorted(errors, key=lambda e: [str(step) for step in e.absolute_path]))
-    # ``not: {}`` is how a schema says that the extension does not belong there.
-    return [
-        (error, no_place(tuple(error.absolute_path)) if error.validator_value == {} else None)
-        for error in found
-    ]
+    return [(error, _why_not_there(error)) for error in found]
+
+
+def _why_not_there(error: Any) -> Optional[str]:
+    """What to say of ``error`` where a schema of an extension refuses anything at all
+    (``not: {}``): that the extension does not belong there, or why its member does not."""
+    if error.validator_value != {}:
+        return None
+    why = error.schema.get("description")
+    if why and why != "Not a place of this extension.":
+        return str(why)
+    return no_place(tuple(error.absolute_path))
 
 
 def required_extension_errors(contract: Any) -> List[Tuple[str, str]]:

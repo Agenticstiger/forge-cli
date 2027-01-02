@@ -57,6 +57,15 @@ OPERATIONS = "io.github.agenticstiger.forge.operations"
 #: The extension of the compute class of a Snowflake build.
 SNOWFLAKE = "io.github.agenticstiger.forge.snowflake"
 
+#: What to say of a task runner that the contract itself has: no version reads one there.
+TASK_RUNNER_OF_A_BUILD = (
+    "a task runner is not read at the contract: it is a field of a build, "
+    f"builds[].extensions.{OPERATIONS}.airflow.taskRunner"
+)
+#: Why a member of an extension is not read at an object that has no such part: by the
+#: extension, its member and the one below it.
+_ELSEWHERE = {(OPERATIONS, "airflow", "taskRunner"): TASK_RUNNER_OF_A_BUILD}
+
 #: How the name of each extension of Forge begins.
 _FAMILY = "io.github.agenticstiger.forge"
 
@@ -295,7 +304,14 @@ class _Member:
         if not self._here(node):
             return node
         value = _get(node, self.old)
-        return _with(_without(node, self.old), ("extensions", name, *self.new), value)
+        node = _without(node, self.old)
+        # What the move alone emptied goes. An output's ``contract`` stays: 0.8.0 refuses one
+        # that promises nothing, which is for a person to settle.
+        for end in range(len(self.old) - 1, 0, -1):
+            if self.old[:end] == ("contract",) or _get(node, self.old[:end]) != {}:
+                break
+            node = _without(node, self.old[:end])
+        return _with(node, ("extensions", name, *self.new), value)
 
 
 @dataclass(frozen=True)
@@ -843,6 +859,7 @@ def _refuse_unknown_members(content: Mapping[str, Any], parts: List[_Part], here
         for name in held:
             if name not in inside:
                 why = f"this extension has no such member here. It has {', '.join(inside)}."
+                why = _ELSEWHERE.get((here[-1], member, name), why)
                 raise ExtensionNotRead((*here, member, name), why)
 
 

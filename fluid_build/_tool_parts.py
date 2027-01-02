@@ -172,8 +172,10 @@ def pointer(path: Path) -> str:
 
 def message(contract: Mapping[str, Any], path: Path, name: str) -> str:
     """What a person reads about one part: where it stands, why it is refused, what to do."""
-    from ._forge_extensions import place_in_extension
+    from ._forge_extensions import TASK_RUNNER_OF_A_BUILD, place_in_extension
 
+    if path == ("orchestration", "airflow", "taskRunner"):
+        return f"{pointer(path)}: {TASK_RUNNER_OF_A_BUILD}."
     version = str(contract.get("fluidVersion"))[:64]
     stands = place_in_extension(contract, path)
     if stands is not None:

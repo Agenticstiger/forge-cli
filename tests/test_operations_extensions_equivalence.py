@@ -30,7 +30,7 @@ from tests.cli._schedule_dag_fixtures import DEMO_CONTRACT
 from tests.iac.test_iac_aws_iceberg_metadata import CONTRACT as GLUE_TABLE
 from tests.test_stream_extensions_equivalence import _OPERATOR, _put_back, _without_copies
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 ROOT = Path(__file__).parents[1]
 PREVIEW = "0.8.0-preview.1"
@@ -452,10 +452,19 @@ def test_the_same_output_of_compute(
         capsys.readouterr()
         code = main("compute resolve contract.fluid.yaml --json".split())
         said[form] = (code, _alike(capsys.readouterr().out, folder))
-    assert said["new"] == said["old"]
+    # A 0.8.0 file has the class in the extension, and the answer names it there; nothing else
+    # of the answer differs.
+    code, answer = said["new"]
+    for build in forms(name)[0].get("builds", []):
+        old_place = f"builds[{build['id']}].execution.runtime.resources"
+        new_place = f"builds[{build['id']}].extensions.{ext.SNOWFLAKE}.computeClass"
+        assert f'"{old_place}"' not in answer
+        answer = answer.replace(new_place, old_place)
+    assert (code, answer) == said["old"]
     assert said["old"][0] == 0
     if name == "compute-class":
         assert "transform-small" in said["old"][1] and "DEV_TRANSFORM_XS" in said["old"][1]
+        assert f"extensions.{ext.SNOWFLAKE}.computeClass" in said["new"][1]
 
 
 def test_a_task_runner_of_the_contract_is_refused_in_both_forms(
@@ -476,4 +485,5 @@ def test_a_task_runner_of_the_contract_is_refused_in_both_forms(
         (said[form],) = [i["message"] for i in report["issues"] if i["severity"] == "error"]
 
     assert "orchestration.airflow.taskRunner is not read" in said["old"]
-    assert said["new"].startswith(f"extensions.{ext.OPERATIONS}.airflow.taskRunner is not read")
+    assert "a task runner is not read at the contract" in said["new"]
+    assert f"builds[].extensions.{ext.OPERATIONS}.airflow.taskRunner" in said["new"]

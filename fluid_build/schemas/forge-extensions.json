@@ -83,12 +83,6 @@
           "needs": "orchestration/engine"
         },
         {
-          "at": "contract",
-          "old": "orchestration/airflow/taskRunner",
-          "new": "airflow/taskRunner",
-          "needs": "orchestration/engine"
-        },
-        {
           "at": "builds/*",
           "old": "execution/orchestration/airflow/poolPerOutputTable",
           "new": "airflow/poolPerOutputTable",

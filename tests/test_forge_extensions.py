@@ -132,12 +132,13 @@ def _build(rng: random.Random, number: int) -> Dict[str, Any]:
     return build
 
 
-def _orchestration(rng: random.Random) -> Dict[str, Any]:
-    """An ``orchestration`` of 0.7.7, with the Airflow settings of the operations extension."""
+def _orchestration(rng: random.Random, *, runner: bool) -> Dict[str, Any]:
+    """An ``orchestration`` of 0.7.7, with the Airflow settings of the operations extension;
+    ``runner``: a build's, which alone may name a task runner."""
     airflow: Dict[str, Any] = {}
     if rng.random() < 0.5:
         airflow["poolPerOutputTable"] = rng.choice([True, False])
-    if rng.random() < 0.5:
+    if runner and rng.random() < 0.5:
         airflow["taskRunner"] = {"kind": rng.choice(["bash", "container"])}
     if rng.random() < 0.3:
         airflow["dagId"] = "loans"
@@ -153,11 +154,11 @@ def _operate(contract: Dict[str, Any], rng: random.Random) -> Dict[str, Any]:
         routes = [{"name": f"r{i}", "kind": "slack"} for i in _some(rng, 3)]
         contract["alerts"] = {"sla": "PT4H", "routes": routes}
     if rng.random() < 0.6:
-        contract["orchestration"] = _orchestration(rng)
+        contract["orchestration"] = _orchestration(rng, runner=False)
     for build in contract["builds"]:
         execution: Dict[str, Any] = {}
         if rng.random() < 0.4:
-            execution["orchestration"] = _orchestration(rng)
+            execution["orchestration"] = _orchestration(rng, runner=True)
         if rng.random() < 0.4:
             execution["runtime"] = {"resources": {"computeClass": rng.choice(["s", "l"])}}
             if rng.random() < 0.5:
