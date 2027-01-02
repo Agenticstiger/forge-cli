@@ -154,7 +154,7 @@ class Upgrade:
     #: What could not be looked at.
     notes: List[str]
     #: Each credential of the contract as it is written: masked in what is printed.
-    secrets: Tuple[str, ...]
+    secrets: Tuple[str, ...] = field(repr=False)
 
     def write(self) -> List[Tuple[Path, BaseException]]:
         """Write every file, or none: see :func:`_replace_all`."""
