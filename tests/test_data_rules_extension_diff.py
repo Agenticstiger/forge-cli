@@ -19,7 +19,7 @@ from fluid_build.api.changelog import compare_contracts
 from fluid_build.cli import main
 from tests.data_rules_product import PREVIEW, RULES, old_product
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 Product = Dict[str, Any]
 Edit = Callable[[Product], Any]

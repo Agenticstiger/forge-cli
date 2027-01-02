@@ -26,7 +26,7 @@ from fluid_build.forge.core.plan_digest import compute_contract_digest
 from fluid_build.schema_manager import FluidSchemaManager
 from tests.data_rules_product import PREVIEW, RULES, new_product, old_product, write_product
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 LOG = logging.getLogger(__name__)
 _HERE = f"/exposes/1/extensions/{RULES}"
@@ -112,9 +112,7 @@ class TestAMarkThatSomebodyWrote:
     """The form for the engines holds a mark that says how to take a part out again. One in a
     file is no mark, so it hides nothing."""
 
-    MARK = json.loads(
-        json.dumps({"at": "exposes/*", "made": [], "put": {}, "by": ext._BY_FORGE})
-    )
+    MARK = json.loads(json.dumps({"at": "exposes/*", "made": [], "put": {}, "by": ext._BY_FORGE}))
 
     def _product(self, check: str = "amount > 0") -> Dict[str, Any]:
         product = new_product()

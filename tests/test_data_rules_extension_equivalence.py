@@ -20,7 +20,7 @@ from tests.data_rules_product import RULES, new_product, old_product, write_prod
 
 pytest.importorskip("duckdb")
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.own_version]
 
 FORMS: Dict[str, Callable[[], Dict[str, Any]]] = {"old": old_product, "new": new_product}
 

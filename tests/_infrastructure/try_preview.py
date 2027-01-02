@@ -7,23 +7,35 @@ a test reads from YAML or JSON is read as the version in ``FLUID_TRY_AS``.
     FLUID_TRY_AS=0.8.0-preview.1 pytest -p tests._infrastructure.try_preview tests/...
 
 It changes the reading in this process only, never the package: a command a test starts in a
-process of its own, and a contract a test writes as a Python mapping, keep their version.
+process of its own, and a contract a test writes as a Python mapping, keep their version. So do
+a version that this package does not know, and every contract of a test with the marker
+``own_version``: one that holds two versions against each other, or says what an older one does.
 """
 
 from __future__ import annotations
 
 import os
 import sys
-from typing import Any, Callable
+from typing import Any, Callable, Generator
+
+import pytest
 
 ENV = "FLUID_TRY_AS"
+MARKER = "own_version"
+
+#: Whether the test that runs now has :data:`MARKER`.
+_as_written = False
 
 
 def as_version(value: Any, version: str) -> Any:
-    """``value``, its ``fluidVersion`` set to ``version`` when it is a contract of 0.7."""
+    """``value``, its ``fluidVersion`` set to ``version`` when it is a contract of a 0.7 that
+    the package knows."""
+    from fluid_build._schema_versions import is_known
+
     if (
         isinstance(value, dict)
         and str(value.get("fluidVersion", "")).startswith("0.7")
+        and is_known(value["fluidVersion"])
         and ("exposes" in value or "id" in value)
     ):
         value["fluidVersion"] = version
@@ -32,7 +44,8 @@ def as_version(value: Any, version: str) -> Any:
 
 def _reading_as(read: Callable[..., Any], version: str) -> Callable[..., Any]:
     def reads(*args: Any, **kwargs: Any) -> Any:
-        return as_version(read(*args, **kwargs), version)
+        value = read(*args, **kwargs)
+        return value if _as_written else as_version(value, version)
 
     return reads
 
@@ -55,6 +68,16 @@ def pytest_configure(config: Any) -> None:
     version = os.environ.get(ENV)
     if version:
         install(version)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item) -> Generator[None, object, object]:
+    global _as_written
+    _as_written = item.get_closest_marker(MARKER) is not None
+    try:
+        return (yield)
+    finally:
+        _as_written = False
 
 
 def pytest_report_header(config: Any) -> str:
