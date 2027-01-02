@@ -3,6 +3,8 @@
 - **`fluid contract upgrade` moves a contract from FLUID 0.7.7 to the 0.8.0 preview.** It sets
   `fluidVersion`, moves the parts that an extension of Forge holds into that extension, in the
   contract, its `$ref` files and its overlays, and keeps every other byte with its comments.
+  Where a part cannot be moved as text, its object is written anew, or the whole file where
+  that is not enough, and the command names it and each comment that was not kept.
   The parts are the rules about data (invariants, condition rules, life cycles, the fewest
   children of a relationship, identifier formats and shared attributes); packages, streams,
   mappings, changes of a sink and managed Flink jobs; Spark settings; Kafka topics, schema

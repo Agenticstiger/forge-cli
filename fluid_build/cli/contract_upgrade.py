@@ -1622,6 +1622,11 @@ def _read_back(upgrade: Upgrade) -> None:
 # ── the command ──────────────────────────────────────────────────────────────
 
 
+def _unended(why: object) -> str:
+    """``why`` without the full stop at its end, for a sentence that goes on to end itself."""
+    return str(why).rstrip().rstrip(".")
+
+
 def _say(text: str) -> None:
     sys.stderr.write(shown_error(text) + "\n")
 
@@ -1720,10 +1725,10 @@ def run(args: Any, logger: logging.Logger) -> int:
         said_of_newest: List[str] = []
         upgrade = plan_upgrade(contract, out, said_of_newest)
     except UpgradeRefused as refused:
-        _say(f"Not upgraded: {refused}. Nothing was written.")
+        _say(f"Not upgraded: {_unended(refused)}. Nothing was written.")
         return 1
     except (OSError, RuntimeError, ValueError, RefResolutionError) as exc:
-        _say(f"Not upgraded: {exc}. Nothing was written.")
+        _say(f"Not upgraded: {_unended(exc)}. Nothing was written.")
         return 1
 
     if upgrade is None:
@@ -1746,7 +1751,7 @@ def run(args: Any, logger: logging.Logger) -> int:
     try:
         copies = upgrade.write()
     except (OSError, RuntimeError, ValueError, RefResolutionError) as exc:
-        _say(f"Not upgraded: {exc}. The files are as they were.")
+        _say(f"Not upgraded: {_unended(exc)}. The files are as they were.")
         return 1
     _summary(upgrade)
     for change in upgrade.changes:

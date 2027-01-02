@@ -560,6 +560,7 @@ def test_an_environments_block_that_cannot_be_applied_is_named(
     err = capsys.readouterr().err
     assert "'/environments/prod/exposes/0' names the output 'returns'" in err
     assert "which 0.7.7 passes over, and that would stop" in err
+    assert err.count(". Nothing was written.") == 1 and ".. Nothing" not in err
     assert _tree(folder) == before
 
 
