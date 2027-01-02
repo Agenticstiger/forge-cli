@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import builtins
 import copy
+import gc
 import io
 import json
 import os
@@ -295,7 +296,8 @@ def test_however_deep_the_caller_stands(left: int) -> None:
 
 
 def _seconds_for(entities: int) -> float:
-    """The time of the processor for a contract with so many entities, there and back."""
+    """The time of the processor for a contract with so many entities, there and back. Without
+    Python's garbage collector: with many tests behind it, one pass of it can take seconds."""
     names = [f"e{i}" for i in range(entities)]
     contract = _contract(
         {
@@ -303,23 +305,25 @@ def _seconds_for(entities: int) -> float:
             "extensions": {RULES: {"lifecycle": {name: {"activation": "a"} for name in names}}},
         }
     )
-    started = time.process_time()
-
-    read = api.expand_extensions(contract)
-    assert api.written_contract(read) == contract
-    ext.into_extensions({**read, "fluidVersion": "0.7.7"})
-
-    taken = time.process_time() - started
+    gc.disable()
+    try:
+        started = time.process_time()
+        read = api.expand_extensions(contract)
+        assert api.written_contract(read) == contract
+        ext.into_extensions({**read, "fluidVersion": "0.7.7"})
+        taken = time.process_time() - started
+    finally:
+        gc.enable()
     assert read["exposes"][0]["semantics"]["entities"][-1]["lifecycle"] == {"activation": "a"}
     return taken
 
 
 def test_ten_times_the_entities_take_ten_times_as_long() -> None:
     _seconds_for(200)  # what is loaded and kept once
-    few = _seconds_for(2_000)
+    few, many = (min(_seconds_for(n) for _ in range(3)) for n in (2_000, 20_000))
 
     # Ten times as long, and not a hundred times, on a slow machine too.
-    assert _seconds_for(20_000) < 40 * max(few, 0.01)
+    assert many < 40 * max(few, 0.01)
 
 
 def test_columns_that_one_alias_repeats_are_read_once() -> None:
