@@ -402,7 +402,7 @@ def _parsed(path: Path, data: bytes) -> Tuple[Any, bool]:
         try:
             json.loads(text)
             is_json = True
-        except ValueError:
+        except ValueError:  # not JSON: read as YAML below, whose error names the file and line
             pass
     if is_json:
         return load_json_unique(text, name=str(path)), True

@@ -18,6 +18,7 @@ was taken.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
@@ -60,6 +61,14 @@ def first_difference(left: Any, right: Any) -> Optional[Path]:
     return next(differences(left, right), None)
 
 
+def _both_nan(left: Any, right: Any) -> bool:
+    """Whether both are NaN. NaN equals nothing, not even itself, and two of them say the
+    same."""
+    if not (isinstance(left, float) and isinstance(right, float)):
+        return False
+    return math.isnan(left) and math.isnan(right)
+
+
 def differences(left: Any, right: Any, path: Path = ()) -> Iterator[Path]:
     """Each place where two documents differ: the value, or the member or entry that only one
     of them has."""
@@ -77,7 +86,7 @@ def differences(left: Any, right: Any, path: Path = ()) -> Iterator[Path]:
             yield from differences(one, other, (*path, index))
         if len(left) != len(right):
             yield (*path, min(len(left), len(right)))
-    elif type(left) is not type(right) or not (left == right or (left != left and right != right)):
+    elif type(left) is not type(right) or not (left == right or _both_nan(left, right)):
         yield path
 
 
