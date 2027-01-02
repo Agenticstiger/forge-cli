@@ -216,6 +216,7 @@ def _version_edits(text: str, tree: Any, old: Any, new: Any) -> List[Tuple[int, 
     """The edits of the two members of the root that an upgrade sets."""
     if not isinstance(new, dict):
         return []
+    old = old if isinstance(old, dict) else {}  # an overlay that holds comments alone
     edits: List[Tuple[int, int, str]] = []
     if new.get("fluidVersion") != old.get("fluidVersion"):
         node, _key = find_node(tree, ("fluidVersion",))
@@ -223,18 +224,44 @@ def _version_edits(text: str, tree: Any, old: Any, new: Any) -> List[Tuple[int, 
         written = f"{quote}{new['fluidVersion']}{quote}"
         edits.append((node.start_mark.index, node.end_mark.index, written))
     if new.get("requiredExtensions") != old.get("requiredExtensions"):
-        if "requiredExtensions" in old:
-            raise SpliceRefused("the contract lists requiredExtensions already")
-        _node, key = find_node(tree, ("fluidVersion",))
-        end = text.find("\n", key.end_mark.index)
-        column, newline = " " * key.start_mark.column, _newline(text)
-        lines = [f"{column}requiredExtensions:"]
-        lines += [f"{column}- {yaml_string(name)}" for name in new["requiredExtensions"]]
-        if end < 0:
-            edits.append((len(text), len(text), newline + newline.join(lines)))
-        else:
-            edits.append((end + 1, end + 1, newline.join(lines) + newline))
+        edits.append(_list_edit(text, tree, old, new["requiredExtensions"]))
     return edits
+
+
+def _list_edit(text: str, tree: Any, old: Any, listed: List[str]) -> Tuple[int, int, str]:
+    """The edit that makes ``requiredExtensions`` of the root say ``listed``: the names that a
+    list lacks are put at its end; a list that is new stands below ``fluidVersion``, or at the
+    end of a file that has none, such as an overlay."""
+    newline = _newline(text)
+    if "requiredExtensions" in old:
+        node, _key = find_node(tree, ("requiredExtensions",))
+        there = old["requiredExtensions"]
+        if not isinstance(there, list) or not there or listed[: len(there)] != there:
+            raise SpliceRefused("the list of requiredExtensions changes")
+        added = [yaml_string(name) for name in listed[len(there) :]]
+        if node.flow_style:
+            at = node.end_mark.index - 1  # before "]"
+            return at, at, "".join(f", {name}" for name in added)
+        dash = " " * node.start_mark.column
+        lines = "".join(f"{dash}- {name}{newline}" for name in added)
+        last = text.find("\n", content_end(text, node))
+        if last < 0:
+            return len(text), len(text), newline + lines.rstrip("\r\n")
+        return last + 1, last + 1, lines
+    if "fluidVersion" in old:
+        _node, key = find_node(tree, ("fluidVersion",))
+        column, at = key.start_mark.column, text.find("\n", key.end_mark.index)
+        at = len(text) if at < 0 else at + 1
+    else:
+        if tree is not None and tree.flow_style:
+            raise SpliceRefused("the file is written as one flow collection")
+        column = tree.value[0][0].start_mark.column if tree is not None else 0
+        at = len(text)
+    written = ["requiredExtensions:"] + [f"- {yaml_string(name)}" for name in listed]
+    block = "".join(f"{' ' * column}{line}{newline}" for line in written)
+    if at == len(text) and text and not text.endswith("\n"):
+        block = newline + block.rstrip("\r\n")
+    return at, at, block
 
 
 def _owners_anew(text: str, old: Any, new: Any, moves: Sequence[Move]) -> Tuple[str, List[str]]:

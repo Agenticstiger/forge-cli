@@ -1669,11 +1669,13 @@ from tests.cli._upgrade_corpus import (  # noqa: E402
 SEEDS = range(300)
 
 
-def _expected(old: Dict[str, Any]) -> Dict[str, Any]:
+def _expected(old: Dict[str, Any], kept: Any = ()) -> Dict[str, Any]:
+    """``old`` moved, with the list it needs; one that needs none keeps ``kept``, the list of
+    the contract, since a list cannot be empty."""
     new, left = ext.into_extensions(old)
     assert left == []
     new = {**new, "fluidVersion": NEWEST}
-    required = sorted(name for name, _place in ext.required_by(new))
+    required = sorted(name for name, _place in ext.required_by(new)) or list(kept)
     return {**new, "requiredExtensions": required} if required else new
 
 
@@ -1710,7 +1712,8 @@ def _kept_lines_are_there(old: str, new: str, movable: "set[int]") -> None:
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed: int) -> None:
-    made: Written = written_contract(random.Random(seed))
+    takes_away = seed % 10 == 9
+    made: Written = written_contract(random.Random(seed), capture=takes_away)
     path = tmp_path / "c.fluid.yaml"
     path.write_bytes(made.text.encode("utf-8"))
     nights = {"metadata": {"owner": {"team": "nights"}}}
@@ -1729,6 +1732,17 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
         _put(tmp_path, "night.yaml", "$ref: parts/night.yaml\n")
         _put(tmp_path, "parts/night.yaml", stricter)
     chosen_before = compose_contract(path, env).document if env else None
+    # One of ten: only the overlay has a part that asks for a list, on an output by its name.
+    # One of ten: the overlay takes it away, where the build applies changes no more.
+    asks = "desk" if seed % 10 == 0 else "quiet" if takes_away else None
+    if asks == "desk":
+        reader = {"name": "night_desk", "type": "application", "audience": "internal"}
+        change = {"consumers": [reader]}
+        _put(tmp_path, "c.fluid.desk.yaml", "# the desk\n" + yaml.safe_dump(change))
+    elif asks == "quiet":
+        change = {"builds": [{"id": "capture", "properties": {"sink": {"changes": "append"}}}]}
+        _put(tmp_path, "overlays/quiet.yaml", yaml.safe_dump(change))
+    asked_before = compose_contract(path, asks).document if asks else None
     # Every tenth has a second whole contract under a name of an overlay, with its own
     # overlay: one of ten with the same id, one of ten with another.
     second = tmp_path / "c.fluid.v2.yaml" if seed % 10 in (4, 8) else None
@@ -1759,14 +1773,20 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
         assert compose_contract(second).document == _expected(second_before[0])
         night = {k: v for k, v in second_before[1].items() if k != "environments"}
         assert compose_contract(second, "night").document == _expected(night)
+    listed = compose_contract(path).document.get("requiredExtensions", [])
     if env:
         chosen_before = {k: v for k, v in chosen_before.items() if k != "environments"}
-        assert compose_contract(path, env).document == _expected(chosen_before)
+        assert compose_contract(path, env).document == _expected(chosen_before, listed)
+    if asks == "desk":
+        assert (tmp_path / "c.fluid.desk.yaml").read_text().startswith("# the desk\n")
+    if asks:
+        asked_before = {k: v for k, v in asked_before.items() if k != "environments"}
+        assert compose_contract(path, asks).document == _expected(asked_before, listed)
     for env, entry in old.get("environments", {}).items():
         base = {key: value for key, value in old.items() if key != "environments"}
         overlay = nights if seed % 3 == 0 and env == "prod" else {}
         chosen = _merged(_merged(base, entry), overlay)
-        assert compose_contract(path, str(env)).document == _expected(chosen)
+        assert compose_contract(path, str(env)).document == _expected(chosen, listed)
         before, after = _leaves(_merged(base, overlay)), _leaves(chosen)
         said = upgrade.in_force[str(env)]
         changed = {at for at in {**before, **after} if before.get(at, at) != after.get(at, at)}
@@ -1783,6 +1803,133 @@ def test_a_made_up_contract_keeps_its_meaning_and_its_text(tmp_path: Path, seed:
         assert not change.lost
         _kept_lines_are_there(made.text, new_text, made.movable)
     assert plan_upgrade(path) is None, "a second run changes nothing"
+
+
+APPENDS = lambda: sink_contract(changes="append", primary_key=())  # noqa: E731
+APPLY = "builds:\n  - id: ingest\n    properties: {sink: {changes: apply}}\n"
+APPEND = "builds:\n  - id: ingest\n    properties: {sink: {changes: append}}\n"
+AUDIENCE = "consumers:\n  - {name: night_desk, type: application, audience: internal}\n"
+
+
+def _contract_with(folder: Path, made: Dict[str, Any], **overlays: str) -> Path:
+    for name, text in overlays.items():
+        _put(folder, f"overlays/{name}.yaml", text)
+    return _put(folder, "c.fluid.yaml", yaml.safe_dump(made, sort_keys=False))
+
+
+def _needs(path: Path, env: "str | None" = None) -> Any:
+    return compose_contract(path, env).document.get("requiredExtensions")
+
+
+class TestEachEnvironmentListsWhatItNeeds:
+    def test_a_stream_that_only_an_overlay_adds(self, folder: Path) -> None:
+        build = yaml.safe_load(yaml.safe_dump(STREAM["builds"][0]))
+        made = batch_contract()
+        outputs = [expose["exposeId"] for expose in made["exposes"]]
+        build.update(id="orders", outputs=outputs[:1])
+        overlay = "# live orders\n" + yaml.safe_dump({"builds": [build]}, sort_keys=False)
+        path = _contract_with(folder, made, prod=overlay)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _listed(path) == [] and _needs(path) is None
+        assert _needs(path, "prod") == [ext.STREAMS]
+        assert "# live orders\n" in (folder / "overlays" / "prod.yaml").read_text()
+
+    def test_one_that_an_overlay_takes_away(self, folder: Path) -> None:
+        made = {**sink_contract(changes="apply"), "privacy": {"minimumCell": 20}}
+        path = _contract_with(folder, made, prod=APPEND)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _needs(path) == [ext.PRIVACY, ext.STREAMS]
+        assert _needs(path, "prod") == [ext.PRIVACY]
+        assert _listed(folder / "overlays" / "prod.yaml") == [ext.PRIVACY]
+
+    def test_one_that_needs_none_keeps_the_list_of_the_contract(self, folder: Path) -> None:
+        """A list cannot be empty, so no overlay can take the whole list away."""
+        path = _contract_with(folder, sink_contract(changes="apply"), prod=APPEND)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _needs(path, "prod") == [ext.STREAMS]
+        assert "requiredExtensions" not in (folder / "overlays" / "prod.yaml").read_text()
+
+    def test_two_environments_that_need_different_lists(self, folder: Path) -> None:
+        path = _contract_with(folder, APPENDS(), prod=APPLY, dev=AUDIENCE)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _listed(path) == []
+        assert _needs(path, "prod") == [ext.STREAMS]
+        assert _needs(path, "dev") == [ext.PRIVACY]
+
+    def test_the_list_stands_in_the_file_of_a_ref(self, folder: Path) -> None:
+        part = _put(folder, "parts/prod.yaml", APPLY)
+        path = _contract_with(folder, APPENDS(), prod="$ref: ../parts/prod.yaml\n")
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert _listed(part) == [ext.STREAMS] and _needs(path, "prod") == [ext.STREAMS]
+
+    def test_beside_a_ref_it_is_not_clear_where(
+        self, folder: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _put(folder, "parts/name.yaml", "name: Loans in production\n")
+        _contract_with(folder, APPENDS(), prod="$ref: ../parts/name.yaml\n" + APPLY)
+        before = _tree(folder)
+
+        assert _run("c.fluid.yaml", "--write") == 1
+
+        err = capsys.readouterr().err
+        assert "overlays/prod.yaml: this overlay needs another requiredExtensions list" in err
+        assert _tree(folder) == before
+
+    def test_the_environments_block_cannot_hold_a_list(self, folder: Path) -> None:
+        """No contract gets here today: a part in that block is refused before. The list is
+        refused all the same, should one ever."""
+        from fluid_build.cli.contract_upgrade import _environment_lists
+
+        path = folder / "c.fluid.yaml"
+        said = {None: APPENDS(), "prod": sink_contract(changes="apply")}
+
+        with pytest.raises(UpgradeRefused) as refused:
+            _environment_lists(path, NEWEST, said, {}, {path: APPENDS()})
+
+        assert f"--env prod needs requiredExtensions ['{ext.STREAMS}']" in str(refused.value)
+        assert "overlays/prod.yaml or c.fluid.prod.yaml" in str(refused.value)
+
+    def test_a_list_that_the_author_wrote_gets_the_rest_at_its_end(self, folder: Path) -> None:
+        made = {**sink_contract(changes="apply"), "privacy": {"minimumCell": 20}}
+        made["requiredExtensions"] = ["com.example.costs"]
+        made["extensions"] = {"com.example.costs": {"centre": "library"}}
+        path = _contract_with(folder, made)
+        assert path.read_text().count("- com.example.costs\n") == 1
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        text = path.read_text()
+        assert _listed(path) == ["com.example.costs", ext.PRIVACY, ext.STREAMS]
+        assert f"- com.example.costs\n- {ext.PRIVACY}\n" in text
+
+    @pytest.mark.parametrize(
+        "base, overlay",
+        [
+            ({"airflow": {}}, {"airflow": {"poolPerOutputTable": True}}),
+            ({"airflow": {"poolPerOutputTable": True}}, {"airflow": {}}),
+        ],
+        ids=["the-base-wrote-it", "the-overlay-wrote-it"],
+    )
+    def test_an_empty_object_that_the_author_wrote_stays(
+        self, folder: Path, base: Dict[str, Any], overlay: Dict[str, Any]
+    ) -> None:
+        made = {**APPENDS(), "orchestration": {"engine": "airflow", **base}}
+        text = yaml.safe_dump({"orchestration": overlay})
+        path = _contract_with(folder, made, prod=text)
+
+        assert _run("c.fluid.yaml", "--write") == 0
+
+        assert compose_contract(path, "prod").document["orchestration"]["airflow"] == {}
 
 
 # ── what protects data ────────────────────────────────────────────────────────
@@ -2154,7 +2301,7 @@ class TestWhatTheMovedContractLists:
         assert _run("c.fluid.yaml", "--write") == 0
 
         assert _listed(overlay) == [ext.STREAMS]
-        assert _listed(path) == [ext.STREAMS]
-        for env in (None, "prod"):
-            assert compose_contract(path, env).document["requiredExtensions"] == [ext.STREAMS]
+        assert _listed(path) == []
+        assert compose_contract(path).document.get("requiredExtensions") is None
+        assert compose_contract(path, "prod").document["requiredExtensions"] == [ext.STREAMS]
         assert compose_contract(overlay).document["requiredExtensions"] == [ext.STREAMS]

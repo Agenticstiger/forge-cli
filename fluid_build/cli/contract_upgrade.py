@@ -20,6 +20,9 @@ overlay ``<contract>.<env>.yaml`` that is a whole contract with the ``id`` of th
 checked a second time, as the contract it is. With another ``id`` it is another contract, as
 one under a bare name, and neither it nor an overlay under its name is touched.
 
+Each environment lists in ``requiredExtensions`` what it needs: the contract its own list, and
+an overlay the whole list where its environment needs another.
+
 A part that no extension can take as it stands, such as the life cycle of two entities with one
 name, keeps the contract on 0.7.7. That version passes over the ``environments`` block, and the
 new one applies it: what changes by that is said.
@@ -47,7 +50,6 @@ from typing import (
     Collection,
     Dict,
     FrozenSet,
-    Iterable,
     Iterator,
     List,
     Mapping,
@@ -171,23 +173,13 @@ def target_version() -> str:
 # ── what moves ───────────────────────────────────────────────────────────────
 
 
-def _required(documents: Iterable[Any], version: str) -> List[str]:
-    """The extensions that a contract has to list which composes to each of ``documents``, one
-    of FLUID 0.7.7 for each environment, once their parts are moved."""
-    return sorted(
-        {
-            name
-            for document in documents
-            for name, _place in ext.required_by(_upgraded(document, version, []))
-        }
-    )
-
-
-def _listing(document: Any, required: List[str]) -> Any:
-    """``document`` with ``required`` in its ``requiredExtensions``."""
-    there = document.get("requiredExtensions") or []
-    added = [*there, *(name for name in required if name not in there)]
-    return {**document, "requiredExtensions": added}
+def _listed_for(document: Any, version: str) -> List[str]:
+    """What a contract has to list in ``requiredExtensions`` that composes to ``document``, one
+    of FLUID 0.7.7 or with its version alone changed, once its parts are moved: what its author
+    listed, and then what its parts ask for."""
+    listed = list(document.get("requiredExtensions") or [])
+    asked = sorted(name for name, _place in ext.required_by(_upgraded(document, version, [])))
+    return listed + [name for name in asked if name not in listed]
 
 
 def _needs_a_list(whole: Path, version: str) -> bool:
@@ -196,19 +188,122 @@ def _needs_a_list(whole: Path, version: str) -> bool:
     from fluid_build.loader import compose_contract
 
     try:
-        return bool(_required([compose_contract(whole).document], version))
+        return bool(_listed_for(compose_contract(whole).document, version))
     except Exception:  # noqa: BLE001 - said by the check of it as its own contract
         return False
 
 
-def _upgraded(document: Any, version: str, required: List[str]) -> Any:
-    """What an environment that composed to ``document`` has to compose to."""
+def _upgraded(document: Any, version: str, listed: List[str]) -> Any:
+    """What an environment that composed to ``document`` has to compose to, which lists
+    ``listed`` in ``requiredExtensions``."""
     new, _left = ext.into_extensions(document)
     new = {**new, "fluidVersion": version}
-    if required:
-        there = new.get("requiredExtensions") or []
-        new["requiredExtensions"] = [*there, *(n for n in required if n not in there)]
+    if listed:
+        new["requiredExtensions"] = listed
     return new
+
+
+def _written_empties(node: Any, path: Steps = ()) -> Iterator[Steps]:
+    """The place of each empty object that a document holds."""
+    if node == {} and path:
+        yield path
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            yield from _written_empties(value, (*path, key))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            yield from _written_empties(value, (*path, index))
+
+
+def _with_empty(new: Any, old: Any, path: Steps) -> Any:
+    """``new`` with an empty object at ``path`` where ``old`` has something and the move left
+    nothing: its author wrote the object, so it stays."""
+    step, rest = path[0], path[1:]
+    if isinstance(new, dict) and isinstance(old, dict) and step in old:
+        if not rest:
+            return new if step in new else {**new, step: {}}
+        return {**new, step: _with_empty(new.get(step, {}), old[step], rest)}
+    if rest and isinstance(new, list) and isinstance(old, list) and isinstance(step, int):
+        if step < len(new) and step < len(old):
+            return [*new[:step], _with_empty(new[step], old[step], rest), *new[step + 1 :]]
+    return new
+
+
+def _list_holder(contract: Path, overlay: Path, documents: Mapping[Path, Any]) -> Path:
+    """The file of the overlay at ``overlay`` in which its members of the contract stand, where
+    its ``requiredExtensions`` goes: the overlay, or the file that its ``$ref`` brings in."""
+    from fluid_build.contract_refs import TEXT_REF_SUFFIXES
+
+    path = overlay
+    while True:
+        document = documents.get(path)
+        if not isinstance(document, Mapping) or "$ref" not in document:
+            return path
+        if "requiredExtensions" in document:
+            return path
+        ref = document["$ref"]
+        brings = isinstance(ref, str) and "#" not in ref
+        if len(document) > 1 or not brings or Path(ref).suffix.lower() in TEXT_REF_SUFFIXES:
+            raise UpgradeRefused(
+                f"{_one(os.path.relpath(path, contract.parent))}: this overlay needs another "
+                "requiredExtensions list than the contract, and at its $ref it is not clear "
+                "where the list stands. Write the members of the overlay in one file"
+            )
+        path = Path(os.path.normpath(path.resolve().parent / ref))
+
+
+def _environment_lists(
+    contract: Path,
+    version: str,
+    said: Mapping[Optional[str], Any],
+    overlays: Mapping[str, Path],
+    documents: Mapping[Path, Any],
+) -> Tuple[Dict[Optional[str], List[str]], Dict[Path, List[str]]]:
+    """``(what each environment lists, what each file is given)`` in ``requiredExtensions``.
+    ``said`` is what each environment composes to, and ``documents`` each file of the contract
+    and of its overlays. A list cannot be empty, so an environment that needs none keeps the
+    contract's."""
+    base = _listed_for(said[None], version)
+    lists: Dict[Optional[str], List[str]] = {None: base}
+    given: Dict[Path, List[str]] = {}
+    if base != (documents[contract].get("requiredExtensions") or []):
+        given[contract] = base
+    for env, document in said.items():
+        if env is None:
+            continue
+        needed = _listed_for(document, version)
+        overlay = overlays.get(env)
+        if overlay is None:  # the environments block alone, which holds no list
+            if needed and needed != base:
+                raise UpgradeRefused(
+                    f"--env {_one(env)} needs requiredExtensions {needed}, and the contract "
+                    f"lists {base}. An entry of the environments block cannot hold a list: give "
+                    f"env {_one(env)} an overlay file, overlays/{_one(env)}.yaml or "
+                    f"{_one(contract.stem)}.{_one(env)}{contract.suffix}, and upgrade again"
+                )
+            lists[env] = base
+            continue
+        declared = next(
+            (
+                documents[file.path]["requiredExtensions"]
+                for file in _with_refs(overlay, ())
+                if not file.mount and "requiredExtensions" in (documents.get(file.path) or {})
+            ),
+            None,
+        )
+        kept = base if declared is None else declared
+        lists[env] = needed or kept
+        # A whole contract that is also an overlay by its name has to list its own, too.
+        own = declared is None and bool(lists[env]) and _is_whole_overlay(contract, overlay)
+        if lists[env] != kept or (own and _needs_a_list(overlay, version)):
+            holder = _list_holder(contract, overlay, documents)
+            if given.setdefault(holder, lists[env]) != lists[env]:
+                raise UpgradeRefused(
+                    f"{_one(os.path.relpath(holder, contract.parent))} is used by two "
+                    "environments that need different requiredExtensions lists. Give each a "
+                    "file of its own"
+                )
+    return lists, given
 
 
 def _in_environments(document: Any, version: str, moves: List[Move]) -> Iterator[Tuple[str, str]]:
@@ -1127,15 +1222,28 @@ def _compared(
     files: Mapping[Path, _File],
     new: Mapping[Path, Any],
     data: Mapping[Path, bytes],
-    required: List[str],
-) -> Tuple[Dict[Optional[str], Any], Dict[Optional[str], Any]]:
+    said: Mapping[Optional[str], Any],
+    lists: Mapping[Optional[str], List[str]],
+) -> Dict[Optional[str], Any]:
     """Refuse unless each environment composes from the new files, ``new`` as documents and
-    ``data`` as the bytes of those that change, to what it said before, moved, and passes the
-    checks of ``version``. Returns what each said and what each has to say."""
+    ``data`` as the bytes of those that change, to what it ``said`` before, moved, with its
+    list of ``lists``, and passes the checks of ``version``. Returns what each has to say."""
     from fluid_build.schema_manager import FluidSchemaManager
 
-    said = _with_the_version_alone(contract, files, list(now.read), now.documents, version)
-    expected = {env: _upgraded(document, version, required) for env, document in said.items()}
+    expected: Dict[Optional[str], Any] = {}
+    of_the_base = list(_written_empties(now.documents[None]))
+    for env, document in said.items():
+        wanted = _upgraded(document, version, lists[env])
+        overlay = now.overlays.get(env or "")
+        of_the_env = [
+            path
+            for file in (_with_refs(overlay, ()) if overlay else ())
+            if not file.mount
+            for path in _written_empties(file.document)
+        ]
+        for path in (*of_the_base, *of_the_env):
+            wanted = _with_empty(wanted, document, path)
+        expected[env] = wanted
     try:
         built = _composed(target, list(now.read), new, data, contract, list(expected))
     except Exception as exc:  # noqa: BLE001 - reported; nothing is written
@@ -1155,7 +1263,7 @@ def _compared(
                 f"the new contract{where} does not pass the checks of fluidVersion "
                 f"{version}:{listed}{stray}"
             )
-    return said, expected
+    return expected
 
 
 def _check_as_its_own(
@@ -1180,9 +1288,9 @@ def _check_as_its_own(
             for path, file in files.items()
         }
         written = {path: new for path, new in data.items() if path == other or path in now.read}
-        # What the file lists, which it does for a part that needs it.
-        required = new[other].get("requiredExtensions") or []
-        _compared(other, other, version, now, files, new, written, required)
+        said = _with_the_version_alone(other, files, list(now.read), now.documents, version)
+        lists, _given = _environment_lists(other, version, said, now.overlays, new)
+        _compared(other, other, version, now, files, new, written, said, lists)
     except Exception as exc:  # noqa: BLE001 - whatever stops it, nothing is written
         env = _one(other.stem[len(contract.stem) + 1 :])
         raise UpgradeRefused(
@@ -1249,14 +1357,10 @@ def plan_upgrade(
                     moves.append((file.path, pointer(source), pointer(goes)))
             files[file.path], new[file.path], parts[file.path] = file, document, here
 
-    required = _required(old.values(), version)
-    if required:
-        new[contract] = _listing(new[contract], required)
-        # A whole contract that is also an overlay by its name has a list of its own. As an
-        # overlay that list stands for the contract's, so it is the same one.
-        for path in files:
-            if _is_whole_overlay(contract, path) and _needs_a_list(path, version):
-                new[path] = _listing(new[path], required)
+    said = _with_the_version_alone(contract, files, list(now.read), old, version)
+    lists, given = _environment_lists(contract, version, said, now.overlays, new)
+    for path, listed in given.items():
+        new[path] = {**(new[path] or {}), "requiredExtensions": listed}
     changes: Dict[Path, Change] = {}
     for path, file in files.items():
         if same(file.document, new[path]):
@@ -1276,7 +1380,7 @@ def plan_upgrade(
 
     # The check that decides: the new files say what the old ones said.
     data = {path: change.new for path, change in changes.items()}
-    said, expected = _compared(contract, target, version, now, files, new, data, required)
+    expected = _compared(contract, target, version, now, files, new, data, said, lists)
     for path in changes:
         if _is_whole_overlay(contract, path):
             _check_as_its_own(contract, path, version, data)

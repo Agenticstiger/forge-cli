@@ -11,7 +11,8 @@
   consumer and the masks that distort; placeholders; data profiles; and outside producers:
   every part of 0.7.7 that is a tool's. An object that the move leaves empty goes with it.
   `requiredExtensions` gets the extensions without which another tool would build something
-  else, and no others. Nothing is written unless the new
+  else, and no others; where an environment needs another list than the contract, its overlay
+  file gets the whole list. Nothing is written unless the new
   files compose to the same contract, for every environment, and pass the checks of the new
   version. FLUID 0.7.7 passes over the `environments` block of a contract and 0.8.0 applies it,
   so the command says what changes with each `--env`. Without `--write` or `--out` the change

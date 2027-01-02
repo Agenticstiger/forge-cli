@@ -25,11 +25,11 @@ _MOVES = {"invariants", "identifierFormat", "sharedAttribute", "lifecycle", "min
 _MOVES |= {"package", "stream", "mapping", "spark", "protobuf", "topic", "registry"}
 _MOVES |= {"alerts", "poolPerOutputTable", "taskRunner", "maintenance", "computeClass"}
 _MOVES |= {"audience", "clearance", "contributorKey", "sensitiveSums", "perturbation"}
-_MOVES |= {"placeholders", "profile", "producer"}
+_MOVES |= {"placeholders", "profile", "producer", "changes"}
 #: Members that go, or turn into ``{}``, when all they hold has moved.
 _HOLDERS = {"dq", "rules", "contract", "properties", "parameters", "iceberg"}
 _HOLDERS |= {"execution", "runtime", "resources", "orchestration", "airflow"}
-_HOLDERS |= {"policy", "privacy", "masking"}
+_HOLDERS |= {"policy", "privacy", "masking", "sink"}
 #: The masks that stand in an extension, in a list with those of the core.
 DISTORTING = ("scale", "shift", "permute")
 
@@ -376,8 +376,29 @@ def _environment(rng: random.Random, outputs: List[str]) -> Dict[str, Any]:
     return entry
 
 
-def written_contract(rng: random.Random) -> Written:
-    """A contract of 0.7.7 as a person might have written it, with something that moves."""
+def _capture_build() -> Dict[str, Any]:
+    """An acquisition build that applies changes, which a tool has to know."""
+    return {
+        "id": "capture",
+        "pattern": "acquisition",
+        "engine": "debezium",
+        "capabilities": ["cdc", "streaming"],
+        "properties": {
+            "source": {
+                "kind": "postgres",
+                "connection": {"host": "db", "port": 5432, "database": "library", "user": "u"},
+                "mode": "cdc",
+                "streams": ["public.loans"],
+            },
+            "sink": {"format": "iceberg", "changes": "apply"},
+        },
+        "outputs": ["out_0"],
+    }
+
+
+def written_contract(rng: random.Random, capture: bool = False) -> Written:
+    """A contract of 0.7.7 as a person might have written it, with something that moves. With
+    ``capture`` it has a build that applies changes too."""
     first = _expose(rng, "out_0")
     first["contract"].setdefault("invariants", [{"id": "always", "check": "loan_id > 0"}])
     contract: Dict[str, Any] = {
@@ -395,6 +416,8 @@ def written_contract(rng: random.Random) -> Written:
         }
     _other_parts(rng, contract)  # after the block, which changes none of what it adds
     protect(rng, contract)
+    if capture:
+        contract.setdefault("builds", []).append(_capture_build())
     writer = _Writer(rng)
     if rng.random() < 0.3:
         writer.line(writer.note(), False)
