@@ -595,15 +595,13 @@ class TestJsonFiles:
     def test_a_full_refresh_and_an_append_take_a_late_field(
         self, work: Path, caplog, version: str, mode: str, more: Dict[str, str]
     ) -> None:
-        """Before FLUID 0.8 an append adds only a column that the contract declares. DuckDB 1.5
-        ended at the field, and there it lands."""
+        """Before FLUID 0.8 an append adds only a column that the contract declares."""
         for number in range(40):
             late = ', "note": "late"' if number == 39 else ""
             put(f"in/p{number:02d}.ndjson", f'{{"id": {number}{late}}}\n')
         columns = {"id": "bigint", **more}
         document = contract(version, columns=columns, streams=["in/*.ndjson"], mode=mode)
-        before = version in BEFORE and DUCKDB_2
-        taken = bool(more) or mode == "full_refresh" or not before
+        taken = bool(more) or mode == "full_refresh" or version not in BEFORE
         assert load(document, work) == 0
         assert sorted(_file("out/loans.parquet")[1])[-1] == ((39, "late") if taken else (39,))
         assert len(lines(caplog, "duckdb.late_values.left_out")) == (0 if taken else 1)

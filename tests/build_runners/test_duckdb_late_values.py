@@ -339,8 +339,9 @@ def test_one_file_with_a_later_field_lands(
     work: Path, caplog: pytest.LogCaptureFixture, mode: str, version: str
 ) -> None:
     """DuckDB ends the read of one file at a field that its first 20,480 records do not have. An
-    incremental load of an earlier contract leaves it out, as the contract does not declare it."""
-    adds = version == PREVIEW or mode == "full_refresh"
+    incremental load of an earlier contract leaves it out, as the contract does not declare it.
+    DuckDB 1.5.0 takes the types of one file from all of its records, so there none comes late."""
+    adds = version == PREVIEW or mode == "full_refresh" or duckdb.__version__ == "1.5.0"
     rows = [{"id": n, "v": 5, "o": {"a": 1}} for n in range(MANY)]
     document = _document(version, "ndjson", mode=mode)
     for run in (0, 1):

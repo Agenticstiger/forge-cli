@@ -496,7 +496,9 @@ def test_an_append_whose_object_lacks_a_field_of_the_table(
     _records("in/a.ndjson", rows) if files == 1 else _files(rows)
     assert _ran(document, work) == 0
     types, held = _held()
-    if version == BEFORE:  # it adds no field to an object that the contract does not declare
+    # DuckDB 1.5.0 takes the types of one file from all of its records, so there none comes late.
+    comes_late = files > 1 or duckdb.__version__ != "1.5.0"
+    if version == BEFORE and comes_late:  # the contract does not declare the object
         assert types["o"].removesuffix("[]") == "STRUCT(a BIGINT, b BIGINT)"
         assert held[0][1] == value(a=1, b=2) and held[-1][1] == value(a=39, b=None)
         assert "column 'o' (only later records or files have a part of it" in _told(caplog)[0]
