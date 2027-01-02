@@ -512,12 +512,18 @@ class TestWhatSaidThatThereAreNone:
         ]
         assert said.endswith(f"at {new}.")
 
-    def test_a_part_the_table_does_not_know_keeps_today_s_words(self) -> None:
+    def test_a_part_that_no_extension_can_take_is_told_so(self) -> None:
+        """A condition in a rule that says it is another kind of rule."""
         from fluid_build._tool_parts import message
 
-        said = message({"fluidVersion": PREVIEW}, ("alerts",), "alerts")
+        rule = {"id": "a", "type": "completeness", "check": "amount > 0"}
+        output = {"contract": {"dq": {"rules": [rule]}}}
+        product = {"fluidVersion": PREVIEW, "exposes": [output]}
+        path = ("exposes", 0, "contract", "dq", "rules", 0, "check")
 
-        assert "does not read yet" in said and RULES not in said
+        said = message(product, path, "the condition of a quality rule")
+
+        assert "no extension of Forge can take it as it stands" in said and RULES not in said
 
 
 # ── what a catalog and the Command Center are sent ────────────────────────────
