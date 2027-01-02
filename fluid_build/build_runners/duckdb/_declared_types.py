@@ -1268,9 +1268,9 @@ def beside_json(con: Any, old_sql: str, new_sql: str, declared: Sequence[str]) -
 def _beside(was: Tree, now: Tree, held: Any, added: Any) -> Tuple[Tree, Tree]:
     """The types that a column gets in the file, which has it as ``was``, and in the new rows, which
     have it as ``now``. ``held`` and ``added`` are what :func:`structures` says of both."""
-    if held == "NULL":
+    if held == "NULL" and "HUGEINT" not in text_of(now):  # a Parquet file would round it
         return now, now
-    if added == "NULL" or was == "JSON":
+    if "NULL" in (held, added) or was == "JSON":
         return was, was
     if isinstance(was, str) or isinstance(now, str) or was[0] != now[0]:
         return was, now

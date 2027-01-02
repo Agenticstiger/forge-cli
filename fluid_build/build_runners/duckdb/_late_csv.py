@@ -70,7 +70,8 @@ _FORMATS = {
     _WITH_AN_OFFSET: ("timestampformat", "timestamp_format"),
 }
 #: The ``types`` of a read, as :func:`with_types` writes them, and one of them.
-_TYPES = re.compile(r", types=\{((?:'(?:[^']|'')*': '(?:[^']|'')*'(?:, )?)+)\}")
+_ONE_TYPE = "'(?:[^']|'')*': '(?:[^']|'')*'"
+_TYPES = re.compile(rf", types=\{{({_ONE_TYPE}(?:, {_ONE_TYPE})*)\}}")
 _TYPE = re.compile(r"'((?:[^']|'')*)': '((?:[^']|'')*)'")
 
 

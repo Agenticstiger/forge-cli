@@ -286,6 +286,22 @@ def test_a_time_that_would_get_quotes_beside_a_new_field(
     assert version == BEFORE or len(landed()[1]) == 1
 
 
+@pytest.mark.skipif(duckdb.__version__ >= "2", reason="it has no JSON for a column of nulls")
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("value", ["%s", '{"a": %s}'])
+def test_a_column_without_a_value_keeps_the_digits_of_a_later_number(
+    work: Path, value: str, version: str
+) -> None:
+    """DuckDB 1.5 writes it as JSON, which holds each digit. With numbers of both signs the new rows
+    have a type that a Parquet file does not, and DuckDB would write a DOUBLE."""
+    first = '{"id": 1, "v": %s}' % (value % "null")
+    later = "\n".join(
+        '{"id": %d, "v": %s}' % (number, value % text) for number, text in ((2, LARGE), (3, "-1"))
+    )
+    assert _appended(work, version, first, later) == 0
+    assert LARGE in str(landed()[1][1][1])
+
+
 @pytest.mark.parametrize("version", VERSIONS)
 def test_an_append_of_numbers_with_20_digits_lands_like_the_first_load(
     work: Path, caplog: Any, version: str

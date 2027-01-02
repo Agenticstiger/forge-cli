@@ -17,6 +17,7 @@ import pytest
 duckdb = pytest.importorskip("duckdb")
 
 from fluid_build._errors import SchemaDriftError  # noqa: E402
+from fluid_build.build_runners.duckdb._late_csv import _TYPES, with_types  # noqa: E402
 from fluid_build.providers._duckdb_sandbox import duckdb_version  # noqa: E402
 
 from .test_duckdb_csv_declared_types import contract, load, put, records  # noqa: E402
@@ -488,3 +489,14 @@ def test_a_file_over_http_is_fetched_once_more(
     checked = requests()
     monkeypatch.setattr(_late_read, "csv_as_written", lambda con, sql, *args: (sql, {}))
     assert checked == requests() + more
+
+
+def test_the_types_in_a_read_with_names_full_of_quotes() -> None:
+    """The header of a file gives the names. A pattern that can take a quote in two ways would try
+    every way, and each quote more would double the time."""
+    types = {"': '": "BIGINT", "a', 'b": "DOUBLE", "''": "VARCHAR"}
+    first = with_types("SELECT * FROM read_csv_auto('a.csv')", types)
+    both = with_types(first, {"c": "BOOLEAN", "''": "DATE"})
+    assert both.count("types={") == 1 and "'a'', ''b': 'DOUBLE'" in both
+    assert "'''''': 'DATE'" in both and "'''''': 'VARCHAR'" not in both
+    assert _TYPES.search(", types={'': '" + "'''': '" * 200) is None
